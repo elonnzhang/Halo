@@ -152,19 +152,25 @@ public enum ConfigDoctor {
         actions: [String: [HaloAction]],
         whitelist: [String],
         isAppInstalled: (String) -> Bool,
-        doesPathExist: (String) -> Bool = { _ in true }
+        doesPathExist: (String) -> Bool = { _ in true },
+        isCancelled: () -> Bool = { false }
     ) -> ConfigDoctorReport {
+        if isCancelled() { return ConfigDoctorReport(findings: []) }
+
         var findings: [ConfigDoctorFinding] = []
         var ownedAppTriggers: [String: String] = [:]
         var ownedDisplayTriggers: [ProfileDisplayTrigger: String] = [:]
 
         for profile in profiles {
+            if isCancelled() { return ConfigDoctorReport(findings: []) }
+
             // 1. Missing pinned apps + duplicate pin tracking
             var slotsByBundleID: [String: [Int]] = [:]
             var pinOrder: [String] = []
             var activePinnedSet: Set<String> = []
 
             for (slotIndex, maybeBundleID) in profile.pinnedBundleIDs.enumerated() {
+                if isCancelled() { return ConfigDoctorReport(findings: []) }
                 guard let bundleID = normalizedBundleID(maybeBundleID) else { continue }
                 activePinnedSet.insert(bundleID)
 
@@ -185,6 +191,7 @@ public enum ConfigDoctor {
 
             // 2. Duplicate pins within the same profile (preserving first-seen order)
             for bundleID in pinOrder {
+                if isCancelled() { return ConfigDoctorReport(findings: []) }
                 guard let indices = slotsByBundleID[bundleID], indices.count > 1 else { continue }
                 findings.append(.duplicatePin(
                     profileID: profile.id,
@@ -197,6 +204,7 @@ public enum ConfigDoctor {
             // 3. Stale overflow pins (uninstalled OR already pinned in the active wheel)
             var reportedStaleOverflow: Set<String> = []
             for rawBundleID in profile.overflowPinnedBundleIDs {
+                if isCancelled() { return ConfigDoctorReport(findings: []) }
                 guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
                 let isStale = !isAppInstalled(bundleID) || activePinnedSet.contains(bundleID)
                 if isStale, reportedStaleOverflow.insert(bundleID).inserted {
@@ -212,6 +220,7 @@ public enum ConfigDoctor {
             var reportedMissingTriggers: Set<String> = []
             var seenInstalledTriggers: Set<String> = []
             for rawBundleID in profile.triggerBundleIDs {
+                if isCancelled() { return ConfigDoctorReport(findings: []) }
                 guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
                 if !isAppInstalled(bundleID) {
                     if reportedMissingTriggers.insert(bundleID).inserted {
@@ -236,6 +245,7 @@ public enum ConfigDoctor {
             }
 
             // 4b. Conflicting display auto-switch triggers (first profile wins)
+            if isCancelled() { return ConfigDoctorReport(findings: []) }
             if profile.displayTrigger != .any {
                 if let ownerProfileName = ownedDisplayTriggers[profile.displayTrigger] {
                     findings.append(.conflictingDisplayTrigger(
@@ -255,6 +265,7 @@ public enum ConfigDoctor {
         var reportedMissingActions: Set<String> = []
         var reportedBrokenActionIDs: [String: Set<UUID>] = [:]
         for rawBundleID in actions.keys.sorted() {
+            if isCancelled() { return ConfigDoctorReport(findings: []) }
             guard let list = actions[rawBundleID], !list.isEmpty,
                   let bundleID = normalizedBundleID(rawBundleID)
             else { continue }
@@ -264,7 +275,9 @@ public enum ConfigDoctor {
                 }
                 continue
             }
-            for action in list where isBrokenPayload(action, doesPathExist: doesPathExist) {
+            for action in list {
+                if isCancelled() { return ConfigDoctorReport(findings: []) }
+                guard isBrokenPayload(action, doesPathExist: doesPathExist) else { continue }
                 if reportedBrokenActionIDs[bundleID, default: []].insert(action.id).inserted {
                     findings.append(.brokenActionPayload(
                         bundleID: bundleID,
@@ -279,12 +292,14 @@ public enum ConfigDoctor {
         // 6. Missing whitelist apps (preserving list order, deduped)
         var reportedWhitelist: Set<String> = []
         for rawBundleID in whitelist {
+            if isCancelled() { return ConfigDoctorReport(findings: []) }
             guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
             if !isAppInstalled(bundleID), reportedWhitelist.insert(bundleID).inserted {
                 findings.append(.missingWhitelistApp(bundleID: bundleID))
             }
         }
 
+        if isCancelled() { return ConfigDoctorReport(findings: []) }
         return ConfigDoctorReport(findings: findings)
     }
 
@@ -317,14 +332,16 @@ public enum ConfigDoctor {
     public static func diagnose(
         preferences prefs: AppPreferences,
         isAppInstalled: (String) -> Bool,
-        doesPathExist: (String) -> Bool = { _ in true }
+        doesPathExist: (String) -> Bool = { _ in true },
+        isCancelled: () -> Bool = { false }
     ) -> ConfigDoctorReport {
         diagnose(
             profiles: prefs.profiles,
             actions: prefs.allActionBindings,
             whitelist: prefs.whitelistedBundleIDs,
             isAppInstalled: isAppInstalled,
-            doesPathExist: doesPathExist
+            doesPathExist: doesPathExist,
+            isCancelled: isCancelled
         )
     }
 

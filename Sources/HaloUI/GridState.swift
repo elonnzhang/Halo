@@ -1390,6 +1390,26 @@ public final class GridState: ObservableObject {
         )
     }
 
+    /// Pure predicate that trims surrounding whitespace from `bundleID` and
+    /// excludes `excludingBundleID` case-insensitively. Useful for events
+    /// (such as `didTerminateApplicationNotification`) where the process is
+    /// already terminated (`isTerminated == true` or `pid <= 0`).
+    nonisolated public static func normalizedExternalBundleID(
+        _ bundleID: String?,
+        excludingBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> String? {
+        guard let rawID = bundleID else { return nil }
+        let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !excluded.isEmpty,
+           trimmed.caseInsensitiveCompare(excluded) == .orderedSame
+        {
+            return nil
+        }
+        return trimmed
+    }
+
     /// Pure predicate that normalizes a running application's bundle identifier
     /// when it represents a live, non-terminated `.regular` macOS application
     /// with a valid positive process identifier, excluding `excludingBundleID`
@@ -1403,18 +1423,24 @@ public final class GridState: ObservableObject {
     ) -> String? {
         guard !isTerminated,
               activationPolicy == .regular,
-              processIdentifier > 0,
-              let rawID = bundleID
+              processIdentifier > 0
         else { return nil }
-        let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !excluded.isEmpty,
-           trimmed.caseInsensitiveCompare(excluded) == .orderedSame
-        {
-            return nil
-        }
-        return trimmed
+        return normalizedExternalBundleID(bundleID, excludingBundleID: excludingBundleID)
+    }
+
+    /// Convenience wrapper extracting live `.regular` app identity from an
+    /// `NSRunningApplication`.
+    nonisolated public static func normalizedLiveRegularBundleID(
+        _ app: NSRunningApplication,
+        excludingBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> String? {
+        normalizedLiveRegularBundleID(
+            bundleID: app.bundleIdentifier,
+            activationPolicy: app.activationPolicy,
+            isTerminated: app.isTerminated,
+            processIdentifier: app.processIdentifier,
+            excludingBundleID: excludingBundleID
+        )
     }
 
     /// Returns `true` when `app` is a live, non-terminated `.regular` macOS app
@@ -1424,31 +1450,24 @@ public final class GridState: ObservableObject {
         _ app: NSRunningApplication,
         excludingBundleID: String? = Bundle.main.bundleIdentifier
     ) -> Bool {
-        normalizedLiveRegularBundleID(
-            bundleID: app.bundleIdentifier,
-            activationPolicy: app.activationPolicy,
-            isTerminated: app.isTerminated,
-            processIdentifier: app.processIdentifier,
-            excludingBundleID: excludingBundleID
-        ) != nil
+        normalizedLiveRegularBundleID(app, excludingBundleID: excludingBundleID) != nil
     }
 
     /// Returns normalized bundle identifiers for all live, non-terminated
-    /// `.regular` macOS apps in `apps` (excluding `excludingBundleID`).
+    /// `.regular` macOS apps in `apps` (excluding `excludingBundleID` and any
+    /// bundle identifier present in `blocklist`).
     nonisolated public static func liveRegularRunningBundleIDs(
         from apps: [NSRunningApplication] = NSWorkspace.shared.runningApplications,
-        excludingBundleID: String? = Bundle.main.bundleIdentifier
+        excludingBundleID: String? = Bundle.main.bundleIdentifier,
+        blocklist: Set<String> = []
     ) -> Set<String> {
         var result: Set<String> = []
         result.reserveCapacity(apps.count)
         for app in apps {
             if let bundleID = normalizedLiveRegularBundleID(
-                bundleID: app.bundleIdentifier,
-                activationPolicy: app.activationPolicy,
-                isTerminated: app.isTerminated,
-                processIdentifier: app.processIdentifier,
+                app,
                 excludingBundleID: excludingBundleID
-            ) {
+            ), !blocklist.contains(bundleID) {
                 result.insert(bundleID)
             }
         }

@@ -85,6 +85,16 @@ public struct ProfileCardModel: Equatable, Sendable {
         isWindowOpen && profileIDs.contains(profileID)
     }
 
+    /// Whether an in-flight Profile Card export task should apply its final
+    /// side effects (clipboard write, confirmation UI, toast, or error alert).
+    public static func shouldApplyExportSideEffect(
+        isTaskCancelled: Bool,
+        isMatchingTaskID: Bool,
+        isWindowOpen: Bool
+    ) -> Bool {
+        !isTaskCancelled && isMatchingTaskID && isWindowOpen
+    }
+
     public init(
         profileName: String,
         slotCount: Int,

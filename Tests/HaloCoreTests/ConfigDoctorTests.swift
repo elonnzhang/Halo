@@ -1562,4 +1562,169 @@ final class ConfigDoctorTests: XCTestCase {
             ["com.two.Overflow", "com.five.Whitelist", "com.three.Trigger"]
         )
     }
+
+    // MARK: - Cooperative cancellation
+
+    func test_diagnose_whenAlreadyCancelled_returnsEmptyReportWithZeroProbes() {
+        let profile = BindingProfile(
+            name: "Main",
+            pinnedBundleIDs: ["com.missing.PinA", "com.missing.PinB", nil, nil],
+            overflowPinnedBundleIDs: ["com.missing.Overflow"],
+            slotCount: 4,
+            triggerBundleIDs: ["com.missing.Trigger"],
+            displayTrigger: .externalDisplay
+        )
+        let actions: [String: [HaloAction]] = [
+            "com.apple.Finder": [
+                HaloAction(label: "Gone", kind: .openFolder, payload: "/does/not/exist"),
+                HaloAction(label: "Bad", kind: .openURL, payload: "not-a-url"),
+            ],
+            "com.missing.Action": [
+                HaloAction(label: "Orphan", kind: .runShortcut, payload: "Run"),
+            ],
+        ]
+        let whitelist = ["com.missing.WhitelistA", "com.missing.WhitelistB"]
+
+        var installProbeCount = 0
+        var pathProbeCount = 0
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [profile],
+            actions: actions,
+            whitelist: whitelist,
+            isAppInstalled: { _ in
+                installProbeCount += 1
+                return false
+            },
+            doesPathExist: { _ in
+                pathProbeCount += 1
+                return false
+            },
+            isCancelled: { true }
+        )
+
+        XCTAssertTrue(report.isHealthy)
+        XCTAssertTrue(report.findings.isEmpty)
+        XCTAssertEqual(installProbeCount, 0)
+        XCTAssertEqual(pathProbeCount, 0)
+    }
+
+    @MainActor
+    func test_diagnose_preferencesOverload_whenAlreadyCancelled_returnsEmptyReportWithZeroProbes() {
+        let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.setPinnedBundleID("com.missing.Pin", at: 0)
+        prefs.whitelistedBundleIDs = ["com.missing.Whitelist"]
+        prefs.setActions(
+            [HaloAction(label: "Gone", kind: .openFolder, payload: "/does/not/exist")],
+            forBundleID: "com.apple.Finder"
+        )
+
+        var installProbeCount = 0
+        var pathProbeCount = 0
+
+        let report = ConfigDoctor.diagnose(
+            preferences: prefs,
+            isAppInstalled: { _ in
+                installProbeCount += 1
+                return false
+            },
+            doesPathExist: { _ in
+                pathProbeCount += 1
+                return false
+            },
+            isCancelled: { true }
+        )
+
+        XCTAssertTrue(report.isHealthy)
+        XCTAssertEqual(installProbeCount, 0)
+        XCTAssertEqual(pathProbeCount, 0)
+    }
+
+    func test_diagnose_whenCancelledMidScan_stopsProbingPromptlyAndReturnsEmptyReport() {
+        let profile = BindingProfile(
+            name: "Main",
+            pinnedBundleIDs: ["com.missing.Pin1", "com.missing.Pin2", "com.missing.Pin3", "com.missing.Pin4"],
+            overflowPinnedBundleIDs: ["com.missing.Overflow1", "com.missing.Overflow2"],
+            slotCount: 4,
+            triggerBundleIDs: ["com.missing.Trigger1", "com.missing.Trigger2"]
+        )
+        let actions: [String: [HaloAction]] = [
+            "com.apple.Finder": [
+                HaloAction(label: "Folder1", kind: .openFolder, payload: "/missing/one"),
+                HaloAction(label: "Folder2", kind: .openFolder, payload: "/missing/two"),
+            ],
+            "com.missing.Action": [
+                HaloAction(label: "Orphan", kind: .runShortcut, payload: "Run"),
+            ],
+        ]
+        let whitelist = ["com.missing.White1", "com.missing.White2"]
+
+        var cancelled = false
+        var probedBundleIDs: [String] = []
+        var pathProbeCount = 0
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [profile],
+            actions: actions,
+            whitelist: whitelist,
+            isAppInstalled: { bundleID in
+                probedBundleIDs.append(bundleID)
+                if probedBundleIDs.count == 2 {
+                    cancelled = true
+                }
+                return false
+            },
+            doesPathExist: { _ in
+                pathProbeCount += 1
+                return false
+            },
+            isCancelled: { cancelled }
+        )
+
+        XCTAssertTrue(report.isHealthy)
+        XCTAssertTrue(report.findings.isEmpty)
+        XCTAssertEqual(probedBundleIDs, ["com.missing.Pin1", "com.missing.Pin2"])
+        XCTAssertEqual(pathProbeCount, 0)
+    }
+
+    func test_diagnose_whenCancelledDuringActionPathProbes_skipsRemainingActionsAndWhitelist() {
+        let actions: [String: [HaloAction]] = [
+            "com.apple.Finder": [
+                HaloAction(label: "Folder1", kind: .openFolder, payload: "/missing/one"),
+                HaloAction(label: "Folder2", kind: .openFolder, payload: "/missing/two"),
+                HaloAction(label: "Folder3", kind: .openFolder, payload: "/missing/three"),
+            ],
+            "com.apple.Safari": [
+                HaloAction(label: "Folder4", kind: .openFolder, payload: "/missing/four"),
+            ],
+        ]
+        let whitelist = ["com.missing.White1", "com.missing.White2"]
+
+        var cancelled = false
+        var probedBundleIDs: [String] = []
+        var probedPaths: [String] = []
+
+        let report = ConfigDoctor.diagnose(
+            profiles: [],
+            actions: actions,
+            whitelist: whitelist,
+            isAppInstalled: { bundleID in
+                probedBundleIDs.append(bundleID)
+                return bundleID.hasPrefix("com.apple.")
+            },
+            doesPathExist: { path in
+                probedPaths.append(path)
+                if probedPaths.count == 1 {
+                    cancelled = true
+                }
+                return false
+            },
+            isCancelled: { cancelled }
+        )
+
+        XCTAssertTrue(report.isHealthy)
+        XCTAssertTrue(report.findings.isEmpty)
+        XCTAssertEqual(probedBundleIDs, ["com.apple.Finder"])
+        XCTAssertEqual(probedPaths, ["/missing/one"])
+    }
 }

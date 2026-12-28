@@ -732,6 +732,28 @@ final class ProfileCardModelTests: XCTestCase {
         XCTAssertEqual(casesChecked, 10)
     }
 
+    func test_shouldApplyExportSideEffect_exhaustiveTruthTable() {
+        var combinationsChecked = 0
+        for isTaskCancelled in [false, true] {
+            for isMatchingTaskID in [false, true] {
+                for isWindowOpen in [false, true] {
+                    combinationsChecked += 1
+                    let expected = !isTaskCancelled && isMatchingTaskID && isWindowOpen
+                    XCTAssertEqual(
+                        ProfileCardModel.shouldApplyExportSideEffect(
+                            isTaskCancelled: isTaskCancelled,
+                            isMatchingTaskID: isMatchingTaskID,
+                            isWindowOpen: isWindowOpen
+                        ),
+                        expected,
+                        "Mismatch for isTaskCancelled=\(isTaskCancelled), isMatchingTaskID=\(isMatchingTaskID), isWindowOpen=\(isWindowOpen)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 8)
+    }
+
     func test_buildFromSnapshot_updatesSlotsAndCountsWhenRunningDockAppsChange() {
         let profile = BindingProfile(
             name: "Open Apps",

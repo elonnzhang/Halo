@@ -4475,4 +4475,123 @@ final class GridStateTests: XCTestCase {
             "com.halo.launcher"
         )
     }
+
+    private final class MockRunningApplication: NSRunningApplication, @unchecked Sendable {
+        private let simulatedBundleID: String?
+        private let simulatedPolicy: NSApplication.ActivationPolicy
+        private let simulatedTerminated: Bool
+        private let simulatedPID: pid_t
+
+        init(
+            bundleIdentifier: String?,
+            activationPolicy: NSApplication.ActivationPolicy = .regular,
+            isTerminated: Bool = false,
+            processIdentifier: pid_t = 1234
+        ) {
+            self.simulatedBundleID = bundleIdentifier
+            self.simulatedPolicy = activationPolicy
+            self.simulatedTerminated = isTerminated
+            self.simulatedPID = processIdentifier
+            super.init()
+        }
+
+        override var bundleIdentifier: String? { simulatedBundleID }
+        override var activationPolicy: NSApplication.ActivationPolicy { simulatedPolicy }
+        override var isTerminated: Bool { simulatedTerminated }
+        override var processIdentifier: pid_t { simulatedPID }
+    }
+
+    func test_normalizedExternalBundleID_trimsAndExcludesCaseInsensitively() {
+        // Trims surrounding whitespace and newlines for valid external bundle IDs.
+        XCTAssertEqual(
+            GridState.normalizedExternalBundleID(
+                "  com.apple.Safari \n\t ",
+                excludingBundleID: "com.halo.launcher"
+            ),
+            "com.apple.Safari"
+        )
+
+        // Rejects nil, empty, and whitespace-only bundle IDs.
+        for blank: String? in [nil, "", "   ", "\n\t "] {
+            XCTAssertNil(
+                GridState.normalizedExternalBundleID(
+                    blank,
+                    excludingBundleID: "com.halo.launcher"
+                )
+            )
+        }
+
+        // Rejects exact, mixed-case, and whitespace-padded self bundle IDs.
+        XCTAssertNil(
+            GridState.normalizedExternalBundleID(
+                "com.halo.launcher",
+                excludingBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertNil(
+            GridState.normalizedExternalBundleID(
+                "  COM.HALO.Launcher\t",
+                excludingBundleID: " com.halo.launcher \n"
+            )
+        )
+
+        // Allows any non-blank bundle ID when excludingBundleID is nil or blank.
+        XCTAssertEqual(
+            GridState.normalizedExternalBundleID("com.halo.launcher", excludingBundleID: nil),
+            "com.halo.launcher"
+        )
+        XCTAssertEqual(
+            GridState.normalizedExternalBundleID(" com.halo.launcher ", excludingBundleID: "   "),
+            "com.halo.launcher"
+        )
+    }
+
+    func test_liveRegularRunningBundleIDs_filtersSelfBlocklistNonPositivePIDAndInactiveApps() {
+        let apps: [NSRunningApplication] = [
+            // Valid live .regular apps (including surrounding whitespace).
+            MockRunningApplication(bundleIdentifier: "com.apple.Safari", activationPolicy: .regular, isTerminated: false, processIdentifier: 101),
+            MockRunningApplication(bundleIdentifier: "  com.apple.Notes \n", activationPolicy: .regular, isTerminated: false, processIdentifier: 102),
+            // Halo itself running with .regular policy while Settings/Studio is open (exact & mixed-case/padded).
+            MockRunningApplication(bundleIdentifier: "com.halo.launcher", activationPolicy: .regular, isTerminated: false, processIdentifier: 200),
+            MockRunningApplication(bundleIdentifier: " COM.HALO.Launcher ", activationPolicy: .regular, isTerminated: false, processIdentifier: 201),
+            // Blocklisted system processes (including padded variant).
+            MockRunningApplication(bundleIdentifier: "com.apple.loginwindow", activationPolicy: .regular, isTerminated: false, processIdentifier: 300),
+            MockRunningApplication(bundleIdentifier: " com.apple.dock ", activationPolicy: .regular, isTerminated: false, processIdentifier: 301),
+            // Non-positive PIDs.
+            MockRunningApplication(bundleIdentifier: "com.example.ZeroPID", activationPolicy: .regular, isTerminated: false, processIdentifier: 0),
+            MockRunningApplication(bundleIdentifier: "com.example.NegPID", activationPolicy: .regular, isTerminated: false, processIdentifier: -1),
+            MockRunningApplication(bundleIdentifier: "com.example.MinPID", activationPolicy: .regular, isTerminated: false, processIdentifier: pid_t.min),
+            // Terminated .regular app.
+            MockRunningApplication(bundleIdentifier: "com.example.Terminated", activationPolicy: .regular, isTerminated: true, processIdentifier: 400),
+            // Non-.regular activation policies.
+            MockRunningApplication(bundleIdentifier: "com.example.Accessory", activationPolicy: .accessory, isTerminated: false, processIdentifier: 401),
+            MockRunningApplication(bundleIdentifier: "com.example.Prohibited", activationPolicy: .prohibited, isTerminated: false, processIdentifier: 402),
+            // Nil / blank bundle IDs.
+            MockRunningApplication(bundleIdentifier: nil, activationPolicy: .regular, isTerminated: false, processIdentifier: 403),
+            MockRunningApplication(bundleIdentifier: "   \t\n ", activationPolicy: .regular, isTerminated: false, processIdentifier: 404),
+        ]
+
+        // Default empty blocklist keeps valid live .regular external apps including loginwindow/dock.
+        let withoutBlocklist = GridState.liveRegularRunningBundleIDs(
+            from: apps,
+            excludingBundleID: "com.halo.launcher"
+        )
+        XCTAssertEqual(
+            withoutBlocklist,
+            ["com.apple.Safari", "com.apple.Notes", "com.apple.loginwindow", "com.apple.dock"]
+        )
+
+        // Explicit blocklist removes matching normalized bundle IDs as well.
+        let withBlocklist = GridState.liveRegularRunningBundleIDs(
+            from: apps,
+            excludingBundleID: "  com.halo.launcher ",
+            blocklist: ["com.apple.loginwindow", "com.apple.dock"]
+        )
+        XCTAssertEqual(withBlocklist, ["com.apple.Safari", "com.apple.Notes"])
+
+        // Direct single-app helper agrees on self-.regular and pid <= 0 rejection.
+        XCTAssertFalse(GridState.isLiveRegularRunningApp(apps[2], excludingBundleID: "com.halo.launcher"))
+        XCTAssertFalse(GridState.isLiveRegularRunningApp(apps[6], excludingBundleID: "com.halo.launcher"))
+        XCTAssertTrue(GridState.isLiveRegularRunningApp(apps[0], excludingBundleID: "com.halo.launcher"))
+    }
 }

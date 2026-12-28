@@ -375,24 +375,29 @@ struct ProfileImportPreviewSheet: View {
     let onImport: (_ skipMissingApps: Bool) -> Void
 
     @State private var skipMissingApps = false
-    @State private var didSubmit = false
+    @State private var didFinish = false
     @State private var appNameCache: [String: String] = [:]
     @State private var appIconCache: [String: NSImage] = [:]
 
     private var preview: ProfileImportPreview { pending.preview }
 
-    private var canSubmitImport: Bool {
-        SettingsModalPresentationPolicy.canSubmitSheet(
+    private var canFinishImport: Bool {
+        SettingsModalPresentationPolicy.canFinishSheet(
             isMatchingSheetActive: true,
-            hasSubmitted: didSubmit,
-            isValid: true
+            hasFinished: didFinish
         )
     }
 
     private func submitImport() {
-        guard canSubmitImport else { return }
-        didSubmit = true
+        guard canFinishImport else { return }
+        didFinish = true
         onImport(skipMissingApps)
+    }
+
+    private func cancelImport() {
+        guard canFinishImport else { return }
+        didFinish = true
+        onCancel()
     }
 
     var body: some View {
@@ -424,13 +429,14 @@ struct ProfileImportPreviewSheet: View {
             Divider()
             HaloSheetFooter {
                 HStack(spacing: 8) {
-                    Button("Cancel", action: onCancel)
+                    Button("Cancel", action: cancelImport)
                         .compatGlassButtonStyle()
                         .keyboardShortcut(.cancelAction)
+                        .disabled(!canFinishImport)
                     Button("Import", action: submitImport)
                         .compatGlassProminentButtonStyle()
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!canSubmitImport)
+                        .disabled(!canFinishImport)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }
@@ -808,6 +814,7 @@ struct ProfileImportPreviewSheet: View {
 
 struct ConfigDoctorSheet: View {
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
@@ -820,6 +827,11 @@ struct ConfigDoctorSheet: View {
     @State private var cleanupTask: Task<Void, Never>?
     @State private var pendingCleanup: CleanupTarget?
     @State private var lastCleanupCount: Int?
+    @State private var isHostWindowOpen = true
+
+    private var isWindowCurrentlyOpen: Bool {
+        isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
+    }
 
     private struct CleanupTarget: Identifiable {
         let id = UUID()
@@ -922,16 +934,22 @@ struct ConfigDoctorSheet: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
-        .onAppear { rescan() }
+        .onAppear {
+            isHostWindowOpen = isWindowOpen
+            rescan()
+        }
         .onDisappear {
-            scanGeneration &+= 1
-            scanTask?.cancel()
-            scanTask = nil
-            cleanupTask?.cancel()
-            cleanupTask = nil
-            isScanning = false
-            isApplyingCleanup = false
-            pendingCleanup = nil
+            isHostWindowOpen = SettingsToastCenter.shared.isHostVisible
+            teardownTransientState()
+        }
+        .compatOnChange(of: isWindowOpen) { open in
+            isHostWindowOpen = open
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                teardownTransientState()
+            }
         }
         .alert(
             pendingCleanup?.title ?? "",
@@ -1087,8 +1105,19 @@ struct ConfigDoctorSheet: View {
         .settingsCardSurface(cornerRadius: SettingsRadius.control)
     }
 
+    private func teardownTransientState() {
+        scanGeneration &+= 1
+        scanTask?.cancel()
+        scanTask = nil
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        isScanning = false
+        isApplyingCleanup = false
+        pendingCleanup = nil
+    }
+
     private func performCleanup(_ target: CleanupTarget) {
-        guard !isApplyingCleanup else { return }
+        guard isWindowCurrentlyOpen, !isApplyingCleanup else { return }
         let currentReport = report
         let candidateInstallBundleIDs = ConfigDoctor.candidateInstallCheckBundleIDs(
             in: currentReport,
@@ -1115,6 +1144,7 @@ struct ConfigDoctorSheet: View {
         }
 
         if candidateInstallBundleIDs.isEmpty && candidatePaths.isEmpty {
+            guard isWindowCurrentlyOpen else { return }
             let result = ConfigDoctor.applyCleanup(
                 report: currentReport,
                 categories: target.categories,
@@ -1123,7 +1153,9 @@ struct ConfigDoctorSheet: View {
                 doesPathExist: { _ in true }
             )
             lastCleanupCount = result.totalFixed
-            rescan()
+            if isWindowCurrentlyOpen {
+                rescan()
+            }
             return
         }
 
@@ -1164,7 +1196,7 @@ struct ConfigDoctorSheet: View {
             } onCancel: {
                 probeWorker.cancel()
             }
-            guard !Task.isCancelled, scanGeneration == generation else { return }
+            guard !Task.isCancelled, scanGeneration == generation, isWindowCurrentlyOpen else { return }
             let result = ConfigDoctor.applyCleanup(
                 report: currentReport,
                 categories: target.categories,
@@ -1175,11 +1207,13 @@ struct ConfigDoctorSheet: View {
             lastCleanupCount = result.totalFixed
             isApplyingCleanup = false
             cleanupTask = nil
+            guard !Task.isCancelled, isWindowCurrentlyOpen else { return }
             rescan()
         }
     }
 
     private func rescan() {
+        guard isWindowCurrentlyOpen else { return }
         cleanupTask?.cancel()
         cleanupTask = nil
         isApplyingCleanup = false
@@ -1190,30 +1224,39 @@ struct ConfigDoctorSheet: View {
         let actions = prefs.allActionBindings
         let whitelist = prefs.whitelistedBundleIDs
         isScanning = true
-        scanTask = Task.detached(priority: .userInitiated) {
-            var installedCache: [String: Bool] = [:]
-            let diagnosed = ConfigDoctor.diagnose(
-                profiles: profiles,
-                actions: actions,
-                whitelist: whitelist,
-                isAppInstalled: { bundleID in
-                    if let cached = installedCache[bundleID] {
-                        return cached
-                    }
-                    let installed = ProfileTransferUI.isAppInstalled(bundleID)
-                    installedCache[bundleID] = installed
-                    return installed
-                },
-                doesPathExist: { NSWorkspaceActionRuntime.isPlainDirectory(atPath: $0) }
-            )
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard scanGeneration == generation else { return }
-                report = diagnosed
-                hasCompletedInitialScan = true
-                isScanning = false
-                scanTask = nil
+        scanTask = Task {
+            defer {
+                if scanGeneration == generation {
+                    isScanning = false
+                    scanTask = nil
+                }
             }
+            let scanWorker = Task.detached(priority: .userInitiated) { () -> ConfigDoctorReport in
+                var installedCache: [String: Bool] = [:]
+                return ConfigDoctor.diagnose(
+                    profiles: profiles,
+                    actions: actions,
+                    whitelist: whitelist,
+                    isAppInstalled: { bundleID in
+                        if let cached = installedCache[bundleID] {
+                            return cached
+                        }
+                        let installed = ProfileTransferUI.isAppInstalled(bundleID)
+                        installedCache[bundleID] = installed
+                        return installed
+                    },
+                    doesPathExist: { NSWorkspaceActionRuntime.isPlainDirectory(atPath: $0) },
+                    isCancelled: { Task.isCancelled }
+                )
+            }
+            let diagnosed = await withTaskCancellationHandler {
+                await scanWorker.value
+            } onCancel: {
+                scanWorker.cancel()
+            }
+            guard !Task.isCancelled, scanGeneration == generation, isWindowCurrentlyOpen else { return }
+            report = diagnosed
+            hasCompletedInitialScan = true
         }
     }
 

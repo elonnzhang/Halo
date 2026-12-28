@@ -942,10 +942,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var bundleID = lastFrontmostBundleID
         if bundleID == nil,
            let app = NSWorkspace.shared.frontmostApplication,
-           !app.isTerminated,
-           app.activationPolicy == .regular,
-           let bid = app.bundleIdentifier,
-           bid != Bundle.main.bundleIdentifier {
+           let bid = GridState.normalizedLiveRegularBundleID(app) {
             bundleID = bid
             if nameCache[bid] == nil, let name = app.localizedName {
                 nameCache[bid] = name
@@ -1051,16 +1048,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  let bid = app.bundleIdentifier,
-                  !bid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let name = app.localizedName
-            else { return }
-            // Only record real GUI apps the user can switch to.
-            // `loginwindow`, `WindowManager`, `Dock`, etc. emit activation
+            // Only record live external `.regular` GUI apps the user can switch
+            // to. `loginwindow`, `WindowManager`, `Dock`, etc. emit activation
             // notifications during lock/unlock and lockscreen transitions; if
             // we count them they trend high enough to land in the MFU top-N.
-            guard app.activationPolicy == .regular else { return }
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  let bid = GridState.normalizedLiveRegularBundleID(app),
+                  let name = app.localizedName
+            else { return }
             let bundleURL = app.bundleURL
             let activatedAt = ProcessInfo.processInfo.systemUptime
             // The notification fires on the queue we passed (.main), so
@@ -1069,7 +1064,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // isolation boundary (Notification + NSRunningApplication
             // are not Sendable).
             Task { @MainActor in
-                guard let self = self, bid != Bundle.main.bundleIdentifier else { return }
+                guard let self = self else { return }
                 self.enqueueIconWarmup(bundleID: bid, url: bundleURL)
                 PerfSignpost.measure("activation") {
                     self.handleActivation(bundleID: bid, name: name, activatedAt: activatedAt)
@@ -1084,15 +1079,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  let bid = app.bundleIdentifier,
-                  !bid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  let bid = GridState.normalizedExternalBundleID(app.bundleIdentifier)
             else { return }
             let isRegular = app.activationPolicy == .regular
+            let isLaunchedRegularAlive = GridState.isLiveRegularRunningApp(app)
             let localizedName = app.localizedName
-            let isAlive = !app.isTerminated
             let bundleURL = app.bundleURL
             Task { @MainActor in
-                guard let self, bid != Bundle.main.bundleIdentifier else { return }
+                guard let self else { return }
                 AppIconResolver.invalidateMissing(for: bid)
                 let isOnWheel = self.state.slots.contains(where: { $0.app?.bundleID == bid })
                 guard isRegular || isOnWheel else { return }
@@ -1103,7 +1097,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if isRegular {
                     self.handleRunningAppsChanged(
                         launchedBundleID: bid,
-                        isLaunchedRegularAlive: isAlive
+                        isLaunchedRegularAlive: isLaunchedRegularAlive
                     )
                 } else {
                     if LauncherSlotRefreshPolicy.shouldDeferRefresh(
@@ -1129,12 +1123,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  let bid = app.bundleIdentifier,
-                  !bid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  let bid = GridState.normalizedExternalBundleID(app.bundleIdentifier)
             else { return }
             let isRegular = app.activationPolicy == .regular
             Task { @MainActor in
-                guard let self, bid != Bundle.main.bundleIdentifier else { return }
+                guard let self else { return }
                 guard isRegular
                     || self.lastFrontmostBundleID == bid
                     || self.state.slots.contains(where: { $0.app?.bundleID == bid })
@@ -1301,14 +1294,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         summonRunningIDs = nil
         if let bid = terminatedBundleID, bid == lastFrontmostBundleID {
             let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
-                .contains { !$0.isTerminated && $0.activationPolicy == .regular }
+                .contains { GridState.isLiveRegularRunningApp($0) }
             if !stillRunning {
                 if let frontmost = NSWorkspace.shared.frontmostApplication,
-                   !frontmost.isTerminated,
-                   frontmost.activationPolicy == .regular,
-                   let frontBid = frontmost.bundleIdentifier,
-                   frontBid != bid,
-                   frontBid != Bundle.main.bundleIdentifier {
+                   let frontBid = GridState.normalizedLiveRegularBundleID(frontmost),
+                   frontBid != bid {
                     lastFrontmostBundleID = frontBid
                     if nameCache[frontBid] == nil, let name = frontmost.localizedName {
                         nameCache[frontBid] = name
@@ -1329,7 +1319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else if let bid = terminatedBundleID {
                 if state.gridState.runningBundleIDs.contains(bid) {
                     let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
-                        .contains { !$0.isTerminated && $0.activationPolicy == .regular }
+                        .contains { GridState.isLiveRegularRunningApp($0) }
                     if !stillRunning {
                         state.gridState.runningBundleIDs.remove(bid)
                     }
@@ -1435,10 +1425,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) -> [String] {
         let selfBundleID = Bundle.main.bundleIdentifier
         let candidates: [(bundleID: String, launchDate: Date?)] = runningApplications.compactMap { app in
-            guard !app.isTerminated,
-                  app.activationPolicy == .regular,
-                  let bid = app.bundleIdentifier,
-                  bid != selfBundleID,
+            guard let bid = GridState.normalizedLiveRegularBundleID(
+                app,
+                excludingBundleID: selfBundleID
+            ),
                   !UsageInsights.systemBundleBlocklist.contains(bid)
             else { return nil }
             return (bid, app.launchDate)
@@ -2377,17 +2367,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// if no activation notification has arrived yet since launch.
     private func currentNonHaloFrontmostBundleID() -> String? {
         if let lastFrontmostBundleID { return lastFrontmostBundleID }
-        if let origin = state.summonOriginBundleID,
-           origin != Bundle.main.bundleIdentifier {
+        if let origin = GridState.normalizedExternalBundleID(state.summonOriginBundleID) {
             return origin
         }
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              !app.isTerminated,
-              app.activationPolicy == .regular,
-              let bid = app.bundleIdentifier,
-              bid != Bundle.main.bundleIdentifier
-        else { return nil }
-        return bid
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return GridState.normalizedLiveRegularBundleID(app)
     }
 
     // MARK: - Grid mode (built-in ALL profile)
@@ -2422,14 +2406,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// app's properties costs ~13 ms after a run-loop turn, so callers
     /// that can wait read it off main.
     nonisolated private static func regularRunningBundleIDs() -> Set<String> {
-        Set(NSWorkspace.shared.runningApplications.compactMap { app -> String? in
-            guard !app.isTerminated,
-                  app.activationPolicy == .regular,
-                  let bundleID = app.bundleIdentifier,
-                  !UsageInsights.systemBundleBlocklist.contains(bundleID)
-            else { return nil }
-            return bundleID
-        })
+        GridState.liveRegularRunningBundleIDs(
+            from: NSWorkspace.shared.runningApplications,
+            excludingBundleID: Bundle.main.bundleIdentifier,
+            blocklist: UsageInsights.systemBundleBlocklist
+        )
     }
 
     private static func regularRunningBundleIDsOffMain() async -> Set<String> {

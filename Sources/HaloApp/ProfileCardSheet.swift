@@ -45,10 +45,12 @@ struct ProfileCardSheet: View {
     @State private var copiedFeedback = false
     @State private var copiedResetTask: Task<Void, Never>?
     @State private var isCopying = false
+    @State private var copyTask: Task<Void, Never>?
     @State private var copyTaskID = UUID()
     @State private var savedFeedback = false
     @State private var savedResetTask: Task<Void, Never>?
     @State private var isSaving = false
+    @State private var saveTask: Task<Void, Never>?
     @State private var saveTaskID = UUID()
     @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
@@ -188,6 +190,12 @@ struct ProfileCardSheet: View {
         }
         .compatOnChange(of: isWindowOpen) { open in
             isHostWindowOpen = open
+            if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
+                wasWindowOpen: !open,
+                isWindowOpen: open
+            ) {
+                cancelInFlightExports()
+            }
         }
         .task(id: cardWarmupKey) {
             await warmupMissingSlotIcons(for: cardWarmupKey.slotBundleIDs)
@@ -215,10 +223,16 @@ struct ProfileCardSheet: View {
         }
         .onDisappear {
             isSheetVisible = false
+            isHostWindowOpen = SettingsToastCenter.shared.isHostVisible
             copiedResetTask?.cancel()
             copiedResetTask = nil
             savedResetTask?.cancel()
             savedResetTask = nil
+            if SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(
+                isWindowOpen: isWindowCurrentlyOpen
+            ) {
+                cancelInFlightExports()
+            }
         }
     }
 
@@ -351,8 +365,9 @@ struct ProfileCardSheet: View {
     }
 
     private static func scanRunningDockBundleIDsOffMain() async -> [String] {
-        let worker = Task.detached(priority: .userInitiated) {
-            AppDelegate.orderedRunningDockBundleIDs()
+        let worker = Task.detached(priority: .userInitiated) { () -> [String] in
+            guard !Task.isCancelled else { return [] }
+            return AppDelegate.orderedRunningDockBundleIDs()
         }
         return await withTaskCancellationHandler {
             await worker.value
@@ -511,8 +526,24 @@ struct ProfileCardSheet: View {
         return cold
     }
 
+    private func cancelInFlightExports() {
+        copyTask?.cancel()
+        copyTask = nil
+        copyTaskID = UUID()
+        isCopying = false
+        saveTask?.cancel()
+        saveTask = nil
+        saveTaskID = UUID()
+        isSaving = false
+        copiedResetTask?.cancel()
+        copiedResetTask = nil
+        savedResetTask?.cancel()
+        savedResetTask = nil
+    }
+
     private func resolveExportSnapshotOffMain(_ snapshot: ExportSnapshot) async -> ExportSnapshot {
         var workingSnapshot = snapshot
+        guard !Task.isCancelled else { return workingSnapshot }
         var resolvedRunningDockIDs: [String]? = (workingSnapshot.profile.slotSource == .runningDockApps)
             ? cachedRunningDockIDs
             : nil
@@ -523,6 +554,7 @@ struct ProfileCardSheet: View {
             if resolvedRunningDockIDs == nil || resolvedRunningDockRevision != runningDockRevision {
                 let targetRevision = runningDockRevision
                 let scanned = await Self.scanRunningDockBundleIDsOffMain()
+                guard !Task.isCancelled else { return workingSnapshot }
                 resolvedRunningDockIDs = scanned
                 resolvedRunningDockRevision = targetRevision
                 let rebuilt = buildCardData(for: workingSnapshot.profile, runningDockIDs: scanned)
@@ -579,6 +611,7 @@ struct ProfileCardSheet: View {
             }
         }
 
+        guard !Task.isCancelled else { return workingSnapshot }
         let coldIcons = coldBundleIDs(for: workingSnapshot)
         let missingColors = missingColorBundleIDs(
             for: workingSnapshot.bundleIDsBySlot,
@@ -590,6 +623,7 @@ struct ProfileCardSheet: View {
                 coldIconBundleIDs: coldIcons,
                 missingColorBundleIDs: missingColors
             )
+            guard !Task.isCancelled else { return workingSnapshot }
             if !newlyExtracted.isEmpty {
                 applyExtractedColors(newlyExtracted)
             }
@@ -597,6 +631,7 @@ struct ProfileCardSheet: View {
             newlyExtracted = [:]
         }
 
+        guard !Task.isCancelled else { return workingSnapshot }
         let remainingMissingColors = missingColorBundleIDs(
             for: workingSnapshot.bundleIDsBySlot,
             profile: workingSnapshot.profile
@@ -675,7 +710,7 @@ struct ProfileCardSheet: View {
     }
 
     private func copyCardToClipboard() {
-        guard !isExportBusy else { return }
+        guard isWindowCurrentlyOpen, !isExportBusy else { return }
         let snapshot = makeExportSnapshot()
         let needsRunningScan = needsRunningDockScan
         let cold = coldBundleIDs(for: snapshot)
@@ -705,19 +740,32 @@ struct ProfileCardSheet: View {
 
         // Slow path: warm running Dock apps, cold icons, and missing OKLCH
         // colors off-main, then complete the user-initiated copy onto
-        // NSPasteboard even if the sheet is dismissed mid-warmup.
+        // NSPasteboard while Settings remains open, or cancel cleanly if
+        // Settings closes.
+        copyTask?.cancel()
         let taskID = UUID()
         copyTaskID = taskID
         isCopying = true
-        Task { @MainActor in
+        copyTask = Task { @MainActor in
             defer {
-                if isSheetVisible, copyTaskID == taskID {
+                if copyTaskID == taskID {
                     isCopying = false
+                    copyTask = nil
                 }
             }
             let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
+            guard ProfileCardModel.shouldApplyExportSideEffect(
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: copyTaskID == taskID,
+                isWindowOpen: isWindowCurrentlyOpen
+            ) else { return }
 
             guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
+                guard ProfileCardModel.shouldApplyExportSideEffect(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: copyTaskID == taskID,
+                    isWindowOpen: isWindowCurrentlyOpen
+                ) else { return }
                 HaloLog.settings.error("Failed to render profile card image for clipboard")
                 presentErrorAlert(
                     title: NSLocalizedString("Could not export profile card", comment: ""),
@@ -726,8 +774,13 @@ struct ProfileCardSheet: View {
                 return
             }
 
+            guard ProfileCardModel.shouldApplyExportSideEffect(
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: copyTaskID == taskID,
+                isWindowOpen: isWindowCurrentlyOpen
+            ) else { return }
             writeRenderedCardToPasteboard(rendered)
-            if isWindowCurrentlyOpen && isSheetVisible {
+            if isSheetVisible {
                 showCopiedConfirmation()
             }
         }
@@ -780,25 +833,41 @@ struct ProfileCardSheet: View {
             isSaving = false
             return
         }
+        guard isWindowCurrentlyOpen else {
+            isSaving = false
+            return
+        }
 
         // Capture an immutable snapshot up front so mid-warmup profile/theme
         // changes never produce mismatched theme or monogram placeholders.
         let snapshot = makeExportSnapshot()
 
         // Once the user confirms NSSavePanel, let warmup + render + atomic PNG
-        // write finish cleanly even if the sheet closes; gate only in-sheet UI
-        // updates with `isSheetVisible`.
+        // write finish cleanly while Settings remains open, or cancel cleanly
+        // if Settings closes; gate in-sheet UI updates with `isSheetVisible`.
+        saveTask?.cancel()
         let taskID = UUID()
         saveTaskID = taskID
-        Task { @MainActor in
+        saveTask = Task { @MainActor in
             defer {
-                if isSheetVisible, saveTaskID == taskID {
+                if saveTaskID == taskID {
                     isSaving = false
+                    saveTask = nil
                 }
             }
             let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
+            guard ProfileCardModel.shouldApplyExportSideEffect(
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: saveTaskID == taskID,
+                isWindowOpen: isWindowCurrentlyOpen
+            ) else { return }
 
             guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
+                guard ProfileCardModel.shouldApplyExportSideEffect(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: saveTaskID == taskID,
+                    isWindowOpen: isWindowCurrentlyOpen
+                ) else { return }
                 HaloLog.settings.error("Failed to render profile card PNG")
                 presentErrorAlert(
                     title: NSLocalizedString("Could not export profile card", comment: ""),
@@ -807,31 +876,38 @@ struct ProfileCardSheet: View {
                 return
             }
 
-            let pngData = rendered.pngData
-            let writeOutcome: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-                do {
-                    try pngData.write(to: url, options: .atomic)
-                    return .success(())
-                } catch {
-                    return .failure(error)
-                }
-            }.value
+            guard ProfileCardModel.shouldApplyExportSideEffect(
+                isTaskCancelled: Task.isCancelled,
+                isMatchingTaskID: saveTaskID == taskID,
+                isWindowOpen: isWindowCurrentlyOpen
+            ) else { return }
 
-            switch writeOutcome {
-            case .failure(let writeError):
-                let nsError = writeError as NSError
-                HaloLog.settings.error(
-                    "Failed to save profile card PNG (domain=\(nsError.domain) code=\(nsError.code))"
-                )
-                presentErrorAlert(
-                    title: NSLocalizedString("Could not export profile card", comment: ""),
-                    message: writeError.localizedDescription
-                )
-            case .success:
+            let pngData = rendered.pngData
+            let worker = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                try pngData.write(to: url, options: .atomic)
+            }
+
+            do {
+                try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
                 HaloLog.settings.info("Saved profile card PNG")
-                if isWindowCurrentlyOpen && isSheetVisible {
+                guard ProfileCardModel.shouldApplyExportSideEffect(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: saveTaskID == taskID,
+                    isWindowOpen: isWindowCurrentlyOpen
+                ),
+                SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: saveTaskID == taskID,
+                    isWindowOpen: isWindowCurrentlyOpen
+                ) else { return }
+                if isSheetVisible {
                     showSavedConfirmation()
-                } else if isWindowCurrentlyOpen {
+                } else {
                     let message = String(
                         format: NSLocalizedString(
                             "Exported “%@”.",
@@ -846,6 +922,27 @@ struct ProfileCardSheet: View {
                         duration: 3.5
                     )
                 }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard ProfileCardModel.shouldApplyExportSideEffect(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: saveTaskID == taskID,
+                    isWindowOpen: isWindowCurrentlyOpen
+                ),
+                SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: saveTaskID == taskID,
+                    isWindowOpen: isWindowCurrentlyOpen
+                ) else { return }
+                let nsError = error as NSError
+                HaloLog.settings.error(
+                    "Failed to save profile card PNG (domain=\(nsError.domain) code=\(nsError.code))"
+                )
+                presentErrorAlert(
+                    title: NSLocalizedString("Could not export profile card", comment: ""),
+                    message: error.localizedDescription
+                )
             }
         }
     }

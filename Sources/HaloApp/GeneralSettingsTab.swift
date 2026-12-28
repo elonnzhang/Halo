@@ -549,7 +549,7 @@ struct SystemSettings: View {
             }
         }
         .sheet(isPresented: $showingConfigDoctor) {
-            ConfigDoctorSheet(prefs: prefs)
+            ConfigDoctorSheet(prefs: prefs, isWindowOpen: isWindowOpen)
         }
     }
 
