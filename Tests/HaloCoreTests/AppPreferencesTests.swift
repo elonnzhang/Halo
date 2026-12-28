@@ -850,4 +850,151 @@ final class AppPreferencesTests: XCTestCase {
         defaults.set(Data("{\"usage\":3}".utf8), forKey: UsageStore.storageKey)
         XCTAssertEqual(emissionCount, 9)
     }
+
+    func test_summonHotkey_returnsValidCombosAndFallsBackOnInvalidCombinations() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Fresh default is ⌥⌘Space.
+        let initial = prefs.summonHotkey
+        XCTAssertEqual(initial.keyCode, 49)
+        XCTAssertEqual(initial.modifiers, [.command, .option])
+
+        // Valid Shift-only function key combo: ⇧F5 (keyCode 96).
+        defaults.set(96, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(Int(HotkeyModifiers.shift.rawValue), forKey: AppPreferences.Keys.hotkeyMods)
+        let shiftF5 = prefs.summonHotkey
+        XCTAssertEqual(shiftF5.keyCode, 96)
+        XCTAssertEqual(shiftF5.modifiers, [.shift])
+
+        // Valid Control+Option+A combo (keyCode 0).
+        defaults.set(0, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(Int(HotkeyModifiers([.control, .option]).rawValue), forKey: AppPreferences.Keys.hotkeyMods)
+        let ctrlOptA = prefs.summonHotkey
+        XCTAssertEqual(ctrlOptA.keyCode, 0)
+        XCTAssertEqual(ctrlOptA.modifiers, [.control, .option])
+
+        // Individually valid properties that form an unsafe combination must
+        // safely fall back to (49, [.command, .option]) when read as a pair.
+        defaults.set(49, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(Int(HotkeyModifiers.shift.rawValue), forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.hotkeyKeyCode, 49)
+        XCTAssertEqual(prefs.hotkeyModifiers, [.shift])
+        let shiftSpaceFallback = prefs.summonHotkey
+        XCTAssertEqual(shiftSpaceFallback.keyCode, 49)
+        XCTAssertEqual(shiftSpaceFallback.modifiers, [.command, .option])
+
+        defaults.set(0, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(Int(HotkeyModifiers.shift.rawValue), forKey: AppPreferences.Keys.hotkeyMods)
+        let shiftAFallback = prefs.summonHotkey
+        XCTAssertEqual(shiftAFallback.keyCode, 49)
+        XCTAssertEqual(shiftAFallback.modifiers, [.command, .option])
+    }
+
+    func test_setSummonHotkey_persistsAtomicallyRepairsCorruptDefaultsAndNoOpsWhenClean() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        @MainActor final class Counter { var value = 0 }
+        let defaultsDidChangeCounter = Counter()
+        var willChangeCount = 0
+        var observedDuringWillChange: [(UInt32, HotkeyModifiers)] = []
+        let willChangeCancellable = prefs.objectWillChange.sink {
+            willChangeCount += 1
+            observedDuringWillChange.append((prefs.hotkeyKeyCode, prefs.hotkeyModifiers))
+        }
+        let defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            MainActor.assumeIsolated {
+                defaultsDidChangeCounter.value += 1
+            }
+        }
+        defer {
+            willChangeCancellable.cancel()
+            NotificationCenter.default.removeObserver(defaultsObserver)
+        }
+
+        // Strict no-op when fresh defaults already match (49, [.command, .option]).
+        prefs.setSummonHotkey(keyCode: 49, modifiers: [.command, .option])
+        XCTAssertEqual(willChangeCount, 0)
+        XCTAssertEqual(defaultsDidChangeCounter.value, 0)
+
+        // Persist valid ⇧F5 atomically with exactly 1 objectWillChange emission.
+        prefs.setSummonHotkey(keyCode: 96, modifiers: [.shift])
+        XCTAssertEqual(willChangeCount, 1)
+        XCTAssertEqual(prefs.summonHotkey.keyCode, 96)
+        XCTAssertEqual(prefs.summonHotkey.modifiers, [.shift])
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), 96)
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyMods), Int(HotkeyModifiers.shift.rawValue))
+
+        // Repeat identical write is a strict 0-notification, 0-write no-op.
+        let defaultsCountBeforeNoOp = defaultsDidChangeCounter.value
+        prefs.setSummonHotkey(keyCode: 96, modifiers: [.shift])
+        XCTAssertEqual(willChangeCount, 1)
+        XCTAssertEqual(defaultsDidChangeCounter.value, defaultsCountBeforeNoOp)
+
+        // Reset ⇧F5 -> ⌥⌘Space atomically with exactly 1 emission and no
+        // intermediate invalid (49, [.shift]) state.
+        observedDuringWillChange.removeAll()
+        prefs.setSummonHotkey(keyCode: 49, modifiers: [.command, .option])
+        XCTAssertEqual(willChangeCount, 2)
+        XCTAssertEqual(observedDuringWillChange.count, 1)
+        XCTAssertEqual(observedDuringWillChange.first?.0, 96)
+        XCTAssertEqual(observedDuringWillChange.first?.1, [.shift])
+        XCTAssertEqual(prefs.summonHotkey.keyCode, 49)
+        XCTAssertEqual(prefs.summonHotkey.modifiers, [.command, .option])
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), 49)
+        XCTAssertEqual(
+            defaults.integer(forKey: AppPreferences.Keys.hotkeyMods),
+            Int(HotkeyModifiers([.command, .option]).rawValue)
+        )
+
+        // Setting an unacceptable combination from a custom valid combo falls
+        // back atomically to the canonical default (49, [.command, .option]).
+        prefs.setSummonHotkey(keyCode: 0, modifiers: [.control, .option])
+        XCTAssertEqual(willChangeCount, 3)
+        XCTAssertEqual(prefs.summonHotkey.keyCode, 0)
+        XCTAssertEqual(prefs.summonHotkey.modifiers, [.control, .option])
+
+        prefs.setSummonHotkey(keyCode: 0, modifiers: [.shift])
+        XCTAssertEqual(willChangeCount, 4)
+        XCTAssertEqual(prefs.summonHotkey.keyCode, 49)
+        XCTAssertEqual(prefs.summonHotkey.modifiers, [.command, .option])
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), 49)
+        XCTAssertEqual(
+            defaults.integer(forKey: AppPreferences.Keys.hotkeyMods),
+            Int(HotkeyModifiers([.command, .option]).rawValue)
+        )
+
+        // Unacceptable bare key (empty modifiers) also falls back to default,
+        // and no-ops when default is already cleanly persisted.
+        let defaultsCountBeforeInvalidNoOp = defaultsDidChangeCounter.value
+        prefs.setSummonHotkey(keyCode: 0, modifiers: [])
+        XCTAssertEqual(willChangeCount, 4)
+        XCTAssertEqual(defaultsDidChangeCounter.value, defaultsCountBeforeInvalidNoOp)
+
+        // Corrupt stored (49, [.shift]) is repaired when setSummonHotkey writes
+        // the default (even though summonHotkey already returns the fallback).
+        defaults.set(49, forKey: AppPreferences.Keys.hotkeyKeyCode)
+        defaults.set(Int(HotkeyModifiers.shift.rawValue), forKey: AppPreferences.Keys.hotkeyMods)
+        XCTAssertEqual(prefs.summonHotkey.keyCode, 49)
+        XCTAssertEqual(prefs.summonHotkey.modifiers, [.command, .option])
+
+        prefs.setSummonHotkey(keyCode: 49, modifiers: [.command, .option])
+        XCTAssertEqual(willChangeCount, 5)
+        XCTAssertEqual(defaults.integer(forKey: AppPreferences.Keys.hotkeyKeyCode), 49)
+        XCTAssertEqual(
+            defaults.integer(forKey: AppPreferences.Keys.hotkeyMods),
+            Int(HotkeyModifiers([.command, .option]).rawValue)
+        )
+
+        // Subsequent clean write is again a strict no-op.
+        let defaultsCountAfterRepair = defaultsDidChangeCounter.value
+        prefs.setSummonHotkey(keyCode: 49, modifiers: [.command, .option])
+        XCTAssertEqual(willChangeCount, 5)
+        XCTAssertEqual(defaultsDidChangeCounter.value, defaultsCountAfterRepair)
+    }
 }

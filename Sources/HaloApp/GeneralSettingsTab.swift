@@ -113,7 +113,8 @@ struct ControlsSettings: View {
     }
 
     private var hotkeyRow: some View {
-        let chordLabel = prefs.hotkeyModifiers.symbols + " " + KeyName.label(for: prefs.hotkeyKeyCode)
+        let summonHotkey = prefs.summonHotkey
+        let chordLabel = summonHotkey.modifiers.symbols + " " + KeyName.label(for: summonHotkey.keyCode)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -163,8 +164,7 @@ struct ControlsSettings: View {
                 .compatGlassEffectContainer(spacing: 10)
                 Button("Reset") {
                     capturing = false
-                    prefs.hotkeyKeyCode = 49
-                    prefs.hotkeyModifiers = [.command, .option]
+                    prefs.setSummonHotkey(keyCode: 49, modifiers: [.command, .option])
                     (NSApp.delegate as? AppDelegate)?.retryHotkeyRegistrationIfFailed()
                 }
                 .buttonStyle(.borderless)
@@ -174,10 +174,10 @@ struct ControlsSettings: View {
             if !capturing {
                 if hotkeyStatus.failed {
                     hotkeyRegistrationFailedBanner
-                } else if let keyCode = UInt16(exactly: prefs.hotkeyKeyCode),
+                } else if let keyCode = UInt16(exactly: summonHotkey.keyCode),
                           let conflict = KeyboardShortcut.summonConflict(
                               keyCode: keyCode,
-                              modifiers: prefs.hotkeyModifiers
+                              modifiers: summonHotkey.modifiers
                           ) {
                     summonConflictAdvisory(conflict)
                 }
@@ -579,8 +579,7 @@ struct HotkeyCaptureView: NSViewRepresentable {
         let v = KeyCaptureView()
         v.onCancel = onCapture
         v.onCapture = { code, mods in
-            prefs.hotkeyKeyCode = code
-            prefs.hotkeyModifiers = mods
+            prefs.setSummonHotkey(keyCode: code, modifiers: mods)
             onCapture()
         }
         return v

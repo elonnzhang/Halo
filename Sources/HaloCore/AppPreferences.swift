@@ -351,6 +351,9 @@ public final class AppPreferences: ObservableObject {
         }
     }
 
+    private static let defaultSummonHotkeyKeyCode: UInt32 = 49
+    private static let defaultSummonHotkeyModifiers: HotkeyModifiers = [.command, .option]
+
     public var hotkeyKeyCode: UInt32 {
         get {
             guard let stored = readNumericInt(forKey: Keys.hotkeyKeyCode),
@@ -383,6 +386,51 @@ public final class AppPreferences: ObservableObject {
             withInternalDefaultsWrite {
                 defaults.set(Int(sanitized.rawValue), forKey: Keys.hotkeyMods)
             }
+        }
+    }
+
+    /// Combination-validated summon hotkey pair. Falls back to the canonical
+    /// default (`⌥⌘Space`) when persisted values form an unsafe combination
+    /// (for example `(49, [.shift])` or `(0, [.shift])`).
+    public var summonHotkey: (keyCode: UInt32, modifiers: HotkeyModifiers) {
+        let keyCode = hotkeyKeyCode
+        let modifiers = hotkeyModifiers
+        if let rawKeyCode = UInt16(exactly: keyCode),
+           KeyboardShortcut.isAcceptableSummonHotkey(keyCode: rawKeyCode, modifiers: modifiers) {
+            return (keyCode, modifiers)
+        }
+        return (Self.defaultSummonHotkeyKeyCode, Self.defaultSummonHotkeyModifiers)
+    }
+
+    /// Atomically validates and persists both summon hotkey keys with at most
+    /// one `objectWillChange` emission. Unacceptable combinations fall back to
+    /// the canonical default (`⌥⌘Space`). Strictly no-ops when the raw
+    /// persisted defaults already match the resolved pair, while still
+    /// repairing corrupt stored values such as `(49, [.shift])`.
+    public func setSummonHotkey(keyCode: UInt32, modifiers: HotkeyModifiers) {
+        let maskedModifiers = modifiers.intersection(.allValid)
+        let resolvedKeyCode: UInt32
+        let resolvedModifiers: HotkeyModifiers
+        if let rawKeyCode = UInt16(exactly: keyCode),
+           KeyboardShortcut.isAcceptableSummonHotkey(keyCode: rawKeyCode, modifiers: maskedModifiers) {
+            resolvedKeyCode = keyCode
+            resolvedModifiers = maskedModifiers
+        } else {
+            resolvedKeyCode = Self.defaultSummonHotkeyKeyCode
+            resolvedModifiers = Self.defaultSummonHotkeyModifiers
+        }
+
+        let persistedKeyCode = readNumericInt(forKey: Keys.hotkeyKeyCode)
+        let persistedMods = readNumericInt(forKey: Keys.hotkeyMods)
+        if persistedKeyCode == Int(resolvedKeyCode)
+            && persistedMods == Int(resolvedModifiers.rawValue) {
+            return
+        }
+
+        objectWillChange.send()
+        withInternalDefaultsWrite {
+            defaults.set(Int(resolvedKeyCode), forKey: Keys.hotkeyKeyCode)
+            defaults.set(Int(resolvedModifiers.rawValue), forKey: Keys.hotkeyMods)
         }
     }
 

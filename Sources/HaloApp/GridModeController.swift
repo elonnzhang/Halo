@@ -318,7 +318,12 @@ final class GridModeController {
         menu.addItem(ClosureMenuItem(title: NSLocalizedString("Reveal in Finder", comment: "ALL context menu: show the app bundle in Finder")) { [weak self] in
             self?.revealInFinder(app)
         })
-        if app.bundleID != Bundle.main.bundleIdentifier {
+        if GridState.normalizedLiveRegularBundleID(
+            bundleID: app.bundleID,
+            activationPolicy: .regular,
+            isTerminated: false,
+            processIdentifier: 1
+        ) != nil {
             let suppressFormat = prefs.whitelistedBundleIDs.contains(app.bundleID)
                 ? NSLocalizedString("Resume Halo in %@", comment: "Menu bar: remove the frontmost app from the whitelist")
                 : NSLocalizedString("Suppress Halo in %@", comment: "Menu bar: add the frontmost app to the whitelist")
@@ -398,9 +403,14 @@ final class GridModeController {
     }
 
     private static func quittableRunningApps(forBundleID bundleID: String) -> [NSRunningApplication] {
-        guard bundleID != Bundle.main.bundleIdentifier else { return [] }
-        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            .filter { $0.activationPolicy == .regular && !$0.isTerminated }
+        guard let normalizedID = GridState.normalizedLiveRegularBundleID(
+            bundleID: bundleID,
+            activationPolicy: .regular,
+            isTerminated: false,
+            processIdentifier: 1
+        ) else { return [] }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: normalizedID)
+            .filter { GridState.isLiveRegularRunningApp($0) }
     }
 
     @discardableResult

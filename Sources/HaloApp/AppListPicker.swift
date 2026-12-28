@@ -32,11 +32,7 @@ private final class AppCatalogLoader: ObservableObject {
             // by bundleID, alphabetically sorted — coverage parity for free.
             let scanned = GridState.scanInstalledApps()
             guard !Task.isCancelled else { return }
-            let runningIDs = Set(
-                NSWorkspace.shared.runningApplications
-                    .filter { !$0.isTerminated && $0.activationPolicy == .regular }
-                    .compactMap(\.bundleIdentifier)
-            )
+            let runningIDs = GridState.liveRegularRunningBundleIDs()
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self, !Task.isCancelled else { return }

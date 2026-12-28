@@ -230,4 +230,45 @@ final class NSWorkspaceArcRuntimeTests: XCTestCase {
             XCTAssertEqual(resolved?.processIdentifier, finder.processIdentifier)
         }
     }
+
+    // MARK: - liveRunningBundleIDs
+
+    func testLiveRunningBundleIDsFiltersPoliciesPIDsTerminationAndWhitespace() {
+        typealias LiveCandidate = NSWorkspaceArcRuntime.LiveRunningCandidate
+        let candidates: [LiveCandidate] = [
+            LiveCandidate(bundleIdentifier: "com.example.regular", processIdentifier: 1001, isTerminated: false, activationPolicy: .regular),
+            LiveCandidate(bundleIdentifier: "  com.example.accessory \n", processIdentifier: 1002, isTerminated: false, activationPolicy: .accessory),
+            LiveCandidate(bundleIdentifier: "com.example.prohibited", processIdentifier: 1003, isTerminated: false, activationPolicy: .prohibited),
+            LiveCandidate(bundleIdentifier: "com.example.zeroPid", processIdentifier: 0, isTerminated: false, activationPolicy: .regular),
+            LiveCandidate(bundleIdentifier: "com.example.negPid", processIdentifier: -42, isTerminated: false, activationPolicy: .accessory),
+            LiveCandidate(bundleIdentifier: "com.example.terminatedRegular", processIdentifier: 1004, isTerminated: true, activationPolicy: .regular),
+            LiveCandidate(bundleIdentifier: "com.example.terminatedAccessory", processIdentifier: 1005, isTerminated: true, activationPolicy: .accessory),
+            LiveCandidate(bundleIdentifier: nil, processIdentifier: 1006, isTerminated: false, activationPolicy: .regular),
+            LiveCandidate(bundleIdentifier: "", processIdentifier: 1007, isTerminated: false, activationPolicy: .regular),
+            LiveCandidate(bundleIdentifier: "   \t\n ", processIdentifier: 1008, isTerminated: false, activationPolicy: .accessory),
+            // Bundle with both a prohibited helper and a live regular app should still be included.
+            LiveCandidate(bundleIdentifier: "com.example.mixed", processIdentifier: 1009, isTerminated: false, activationPolicy: .prohibited),
+            LiveCandidate(bundleIdentifier: "\tcom.example.mixed ", processIdentifier: 1010, isTerminated: false, activationPolicy: .regular),
+        ]
+
+        let result = NSWorkspaceArcRuntime.liveRunningBundleIDs(from: candidates)
+
+        XCTAssertEqual(
+            result,
+            Set([
+                "com.example.regular",
+                "com.example.accessory",
+                "com.example.mixed",
+            ])
+        )
+    }
+
+    func testHaloLiveRunningBundleIDsEmptyAndFinderConsistency() {
+        XCTAssertTrue(NSRunningApplication.haloLiveRunningBundleIDs(from: []).isEmpty)
+        if NSRunningApplication.haloLiveInstance(forBundleID: "com.apple.finder") != nil {
+            XCTAssertTrue(
+                NSRunningApplication.haloLiveRunningBundleIDs().contains("com.apple.finder")
+            )
+        }
+    }
 }

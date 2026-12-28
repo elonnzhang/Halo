@@ -185,12 +185,16 @@ public final class GridState: ObservableObject {
     /// across icons never hitches.
     private var identityColorCache: [String: IdentityColor?] = [:]
     private var identityColorInFlight: Set<String> = []
+    nonisolated(unsafe) private var identityColorTasks: [String: Task<Void, Never>] = [:]
+    private var identityColorTaskTokens: [String: UInt64] = [:]
+    private var nextIdentityColorTaskToken: UInt64 = 0
     private var identityColorGeneration: UInt64 = 0
     /// Test seam allowing unit tests to inject a deterministic async identity
     /// color extractor instead of touching `AppIconResolver` / `DominantColorExtractor`.
     internal var identityColorExtractorOverride: (@Sendable (String) async -> (color: IdentityColor?, iconDecoded: Bool))?
     internal var cachedIdentityColorCount: Int { identityColorCache.count }
     internal var inFlightIdentityColorCount: Int { identityColorInFlight.count }
+    internal var activeIdentityColorTaskCount: Int { identityColorTasks.count }
     internal var currentIdentityColorGeneration: UInt64 { identityColorGeneration }
     /// Bumped whenever an async identity-color extraction completes so
     /// observing views (atmosphere / halo) refresh without blocking frames.
@@ -241,38 +245,102 @@ public final class GridState: ObservableObject {
         }
         guard identityColorInFlight.insert(bundleID).inserted else { return nil }
         let generation = identityColorGeneration
+        nextIdentityColorTaskToken &+= 1
+        let token = nextIdentityColorTaskToken
+        identityColorTaskTokens[bundleID] = token
         let cachedIcon = AppIconResolver.cachedCGIcon(for: bundleID)
         let knownURL = appsByID[bundleID]?.url
         let extractor = identityColorExtractorOverride
-        Task.detached(priority: .utility) { [weak self] in
+        let task = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else {
+                await self?.cleanupCancelledIdentityColor(for: bundleID, generation: generation, token: token)
+                return
+            }
             let extracted: IdentityColor?
             let iconDecoded: Bool
             if let extractor {
                 let result = await extractor(bundleID)
+                guard !Task.isCancelled else {
+                    await self?.cleanupCancelledIdentityColor(for: bundleID, generation: generation, token: token)
+                    return
+                }
                 extracted = result.color
                 iconDecoded = result.iconDecoded
             } else {
+                guard !Task.isCancelled else {
+                    await self?.cleanupCancelledIdentityColor(for: bundleID, generation: generation, token: token)
+                    return
+                }
                 let icon = cachedIcon ?? AppIconResolver.cgIcon(for: bundleID, url: knownURL)
+                guard !Task.isCancelled else {
+                    await self?.cleanupCancelledIdentityColor(for: bundleID, generation: generation, token: token)
+                    return
+                }
                 extracted = icon.flatMap { DominantColorExtractor().extract(from: $0) }
                 iconDecoded = cachedIcon == nil && icon != nil
+            }
+            guard !Task.isCancelled else {
+                await self?.cleanupCancelledIdentityColor(for: bundleID, generation: generation, token: token)
+                return
             }
             await self?.finishIdentityColor(
                 extracted,
                 for: bundleID,
                 iconDecoded: iconDecoded,
-                generation: generation
+                generation: generation,
+                token: token
             )
         }
+        identityColorTasks[bundleID] = task
         return nil
+    }
+
+    private func cancelAllIdentityColorTasks(bumpGeneration: Bool) {
+        for task in identityColorTasks.values {
+            task.cancel()
+        }
+        identityColorTasks.removeAll()
+        identityColorTaskTokens.removeAll()
+        identityColorInFlight.removeAll()
+        if bumpGeneration {
+            identityColorGeneration &+= 1
+        }
+    }
+
+    private func cancelIdentityColorTasks(for bundleIDs: Set<String>) {
+        for bundleID in bundleIDs {
+            if let task = identityColorTasks.removeValue(forKey: bundleID) {
+                task.cancel()
+            }
+            identityColorTaskTokens.removeValue(forKey: bundleID)
+            identityColorInFlight.remove(bundleID)
+        }
+    }
+
+    private func cleanupCancelledIdentityColor(
+        for bundleID: String,
+        generation: UInt64,
+        token: UInt64
+    ) {
+        guard generation == identityColorGeneration,
+              identityColorTaskTokens[bundleID] == token
+        else { return }
+        identityColorTasks.removeValue(forKey: bundleID)
+        identityColorTaskTokens.removeValue(forKey: bundleID)
+        identityColorInFlight.remove(bundleID)
     }
 
     internal func finishIdentityColor(
         _ color: IdentityColor?,
         for bundleID: String,
         iconDecoded: Bool,
-        generation: UInt64
+        generation: UInt64,
+        token: UInt64? = nil
     ) {
-        guard generation == identityColorGeneration else { return }
+        guard !Task.isCancelled, generation == identityColorGeneration else { return }
+        if let token, identityColorTaskTokens[bundleID] != token { return }
+        identityColorTasks.removeValue(forKey: bundleID)
+        identityColorTaskTokens.removeValue(forKey: bundleID)
         identityColorInFlight.remove(bundleID)
         identityColorCache.updateValue(color, forKey: bundleID)
         identityColorRevision &+= 1
@@ -895,6 +963,9 @@ public final class GridState: ObservableObject {
         loadTask?.cancel()
         refreshIfStaleTask?.cancel()
         iconDecodeTask?.cancel()
+        for task in identityColorTasks.values {
+            task.cancel()
+        }
     }
 
     // MARK: - App loading & ordering
@@ -963,9 +1034,8 @@ public final class GridState: ObservableObject {
             lastCheckedRunningBundleIDs.removeAll()
             pendingForceRescan = false
             cancelIconDecodeQueue()
-            identityColorGeneration &+= 1
+            cancelAllIdentityColorTasks(bumpGeneration: true)
             identityColorCache.removeAll()
-            identityColorInFlight.removeAll()
             identityColorRevision &+= 1
         }
 
@@ -1117,7 +1187,7 @@ public final class GridState: ObservableObject {
             if identityColorCache.removeValue(forKey: bundleID) != nil {
                 identityColorAffected = true
             }
-            if identityColorInFlight.remove(bundleID) != nil {
+            if identityColorInFlight.contains(bundleID) {
                 identityColorAffected = true
             }
             if selectedBundleID == bundleID || hoveredBundleID == bundleID {
@@ -1128,8 +1198,9 @@ public final class GridState: ObservableObject {
             AppIconResolver.clearNameCache()
         }
         if !removedIDs.isEmpty || !updatedIDs.isEmpty {
-            identityColorGeneration &+= 1
-            identityColorInFlight.removeAll()
+            cancelAllIdentityColorTasks(bumpGeneration: true)
+        } else if !addedIDs.isEmpty {
+            cancelIdentityColorTasks(for: addedIDs)
         }
         if identityColorAffected {
             identityColorRevision &+= 1
@@ -1319,6 +1390,71 @@ public final class GridState: ObservableObject {
         )
     }
 
+    /// Pure predicate that normalizes a running application's bundle identifier
+    /// when it represents a live, non-terminated `.regular` macOS application
+    /// with a valid positive process identifier, excluding `excludingBundleID`
+    /// case-insensitively after trimming surrounding whitespace.
+    nonisolated public static func normalizedLiveRegularBundleID(
+        bundleID: String?,
+        activationPolicy: NSApplication.ActivationPolicy,
+        isTerminated: Bool,
+        processIdentifier: pid_t,
+        excludingBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> String? {
+        guard !isTerminated,
+              activationPolicy == .regular,
+              processIdentifier > 0,
+              let rawID = bundleID
+        else { return nil }
+        let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !excluded.isEmpty,
+           trimmed.caseInsensitiveCompare(excluded) == .orderedSame
+        {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// Returns `true` when `app` is a live, non-terminated `.regular` macOS app
+    /// with a positive PID and non-empty bundle identifier other than
+    /// `excludingBundleID`.
+    nonisolated public static func isLiveRegularRunningApp(
+        _ app: NSRunningApplication,
+        excludingBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> Bool {
+        normalizedLiveRegularBundleID(
+            bundleID: app.bundleIdentifier,
+            activationPolicy: app.activationPolicy,
+            isTerminated: app.isTerminated,
+            processIdentifier: app.processIdentifier,
+            excludingBundleID: excludingBundleID
+        ) != nil
+    }
+
+    /// Returns normalized bundle identifiers for all live, non-terminated
+    /// `.regular` macOS apps in `apps` (excluding `excludingBundleID`).
+    nonisolated public static func liveRegularRunningBundleIDs(
+        from apps: [NSRunningApplication] = NSWorkspace.shared.runningApplications,
+        excludingBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> Set<String> {
+        var result: Set<String> = []
+        result.reserveCapacity(apps.count)
+        for app in apps {
+            if let bundleID = normalizedLiveRegularBundleID(
+                bundleID: app.bundleIdentifier,
+                activationPolicy: app.activationPolicy,
+                isTerminated: app.isTerminated,
+                processIdentifier: app.processIdentifier,
+                excludingBundleID: excludingBundleID
+            ) {
+                result.insert(bundleID)
+            }
+        }
+        return result
+    }
+
     /// Returns bundle URLs for currently running, non-terminated `.regular`
     /// macOS apps (excluding `excludingBundleID`) whose `.app` bundle exists on
     /// disk. Deduplicated by bundle identifier (keeping first) and sorted
@@ -1326,19 +1462,18 @@ public final class GridState: ObservableObject {
     nonisolated internal static func runningRegularAppURLs(
         excludingBundleID: String? = Bundle.main.bundleIdentifier
     ) -> [URL] {
-        let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let fm = FileManager.default
         var seen: Set<String> = []
         var pairs: [(bundleID: String, url: URL)] = []
 
         for app in NSWorkspace.shared.runningApplications {
-            guard !app.isTerminated,
-                  app.activationPolicy == .regular,
-                  let rawID = app.bundleIdentifier
-            else { continue }
-            let bundleID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty else { continue }
-            if let excluded, !excluded.isEmpty, bundleID == excluded { continue }
+            guard let bundleID = normalizedLiveRegularBundleID(
+                bundleID: app.bundleIdentifier,
+                activationPolicy: app.activationPolicy,
+                isTerminated: app.isTerminated,
+                processIdentifier: app.processIdentifier,
+                excludingBundleID: excludingBundleID
+            ) else { continue }
             guard let url = app.bundleURL,
                   url.isFileURL,
                   url.pathExtension.lowercased() == "app",
@@ -1522,6 +1657,7 @@ public final class GridState: ObservableObject {
         hoveredBundleID = nil
         committingBundleID = nil
         isContextMenuOpen = false
+        cancelAllIdentityColorTasks(bumpGeneration: true)
     }
 
     // MARK: - Keyboard selection & search helpers

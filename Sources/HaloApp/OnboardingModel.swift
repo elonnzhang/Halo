@@ -189,7 +189,8 @@ final class OnboardingModel: ObservableObject {
     }
 
     var hotkeyDisplay: String {
-        "\(prefs.hotkeyModifiers.symbols)\(KeyName.label(for: prefs.hotkeyKeyCode))"
+        let summonHotkey = prefs.summonHotkey
+        return "\(summonHotkey.modifiers.symbols)\(KeyName.label(for: summonHotkey.keyCode))"
     }
 
     /// Cached icon for a wheel slot from the pre-loaded `icons` snapshot.
@@ -742,11 +743,12 @@ final class OnboardingModel: ObservableObject {
             return false
         }
         let mods = HotkeyModifiers(nsEventFlags: event.modifierFlags)
+        let summonHotkey = prefs.summonHotkey
         let input = OnboardingKeyInput(
             keyCode: code,
             hasCommand: hasCommand,
             hasOtherModifiers: hasOtherModifiers,
-            matchesSummonChord: UInt32(code) == prefs.hotkeyKeyCode && mods == prefs.hotkeyModifiers,
+            matchesSummonChord: UInt32(code) == summonHotkey.keyCode && mods == summonHotkey.modifiers,
             numberKeyCommitEnabled: prefs.numberKeyCommit,
             slotCount: wheelState.slotCount,
             currentHoverSlot: wheelState.currentHoverSlot,

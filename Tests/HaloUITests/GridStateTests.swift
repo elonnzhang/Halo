@@ -4123,4 +4123,356 @@ final class GridStateTests: XCTestCase {
         let finalScanCount = await scanner.scanCount
         XCTAssertEqual(finalScanCount, 2, "coalesced cold-scan follow-up must run a single silent rescan")
     }
+
+    // MARK: - Batch 232 / Wave-101: Identity color task cancellation & unified live regular app predicate
+
+    private actor CancellationTrackingIdentityColorExtractor {
+        private var cancelledIDs: Set<String> = []
+        private var startedIDs: [String] = []
+        private var continuations: [String: [CheckedContinuation<(color: IdentityColor?, iconDecoded: Bool), Never>]] = [:]
+        private var startWaiters: [(count: Int, cont: CheckedContinuation<Void, Never>)] = []
+        private var cancelWaiters: [(id: String, cont: CheckedContinuation<Void, Never>)] = []
+
+        func extract(_ bundleID: String) async -> (color: IdentityColor?, iconDecoded: Bool) {
+            await withTaskCancellationHandler {
+                await suspend(for: bundleID)
+            } onCancel: {
+                Task { await self.markCancelled(bundleID) }
+            }
+        }
+
+        private func suspend(for bundleID: String) async -> (color: IdentityColor?, iconDecoded: Bool) {
+            if Task.isCancelled {
+                markCancelled(bundleID)
+                return (nil, false)
+            }
+            return await withCheckedContinuation { continuation in
+                startedIDs.append(bundleID)
+                continuations[bundleID, default: []].append(continuation)
+                let count = startedIDs.count
+                let ready = startWaiters.filter { $0.count <= count }
+                startWaiters.removeAll { $0.count <= count }
+                for waiter in ready {
+                    waiter.cont.resume()
+                }
+            }
+        }
+
+        private func markCancelled(_ bundleID: String) {
+            cancelledIDs.insert(bundleID)
+            if let pending = continuations.removeValue(forKey: bundleID) {
+                for continuation in pending {
+                    continuation.resume(returning: (nil, false))
+                }
+            }
+            let ready = cancelWaiters.filter { $0.id == bundleID }
+            cancelWaiters.removeAll { $0.id == bundleID }
+            for waiter in ready {
+                waiter.cont.resume()
+            }
+        }
+
+        func waitForStartCount(_ target: Int) async {
+            if startedIDs.count >= target { return }
+            await withCheckedContinuation { continuation in
+                startWaiters.append((target, continuation))
+            }
+        }
+
+        func waitForCancellation(of bundleID: String) async {
+            if cancelledIDs.contains(bundleID) { return }
+            await withCheckedContinuation { continuation in
+                cancelWaiters.append((bundleID, continuation))
+            }
+        }
+
+        func isCancelled(_ bundleID: String) -> Bool {
+            cancelledIDs.contains(bundleID)
+        }
+
+        func resumeFirst(for bundleID: String, color: IdentityColor?, iconDecoded: Bool = false) {
+            guard var list = continuations[bundleID], !list.isEmpty else { return }
+            let first = list.removeFirst()
+            if list.isEmpty {
+                continuations.removeValue(forKey: bundleID)
+            } else {
+                continuations[bundleID] = list
+            }
+            first.resume(returning: (color, iconDecoded))
+        }
+
+        func resumeAllPending() {
+            let all = continuations.values.flatMap { $0 }
+            continuations.removeAll()
+            for continuation in all {
+                continuation.resume(returning: (nil, false))
+            }
+            let sWaiters = startWaiters
+            startWaiters.removeAll()
+            for waiter in sWaiters { waiter.cont.resume() }
+            let cWaiters = cancelWaiters
+            cancelWaiters.removeAll()
+            for waiter in cWaiters { waiter.cont.resume() }
+        }
+    }
+
+    func test_endVisit_cancelsInFlightIdentityColorTasksWhilePreservingCachedColors() async {
+        let extractor = CancellationTrackingIdentityColorExtractor()
+        defer { Task { await extractor.resumeAllPending() } }
+
+        let state = GridState()
+        state.identityColorExtractorOverride = { bundleID in await extractor.extract(bundleID) }
+
+        let cachedColor = IdentityColor(lightness: 0.64, chroma: 0.17, hue: 220)
+        let freshColor = IdentityColor(lightness: 0.71, chroma: 0.19, hue: 40)
+
+        // 1. Populate one cached color and leave a second extraction in flight.
+        let rev0 = state.identityColorRevision
+        XCTAssertNil(state.identityColor(for: "com.test.visit.cached"))
+        XCTAssertNil(state.identityColor(for: "com.test.visit.inflight"))
+        await extractor.waitForStartCount(2)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 2)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 2)
+
+        await extractor.resumeFirst(for: "com.test.visit.cached", color: cachedColor)
+        await waitUntil { state.identityColorRevision == rev0 + 1 }
+        XCTAssertEqual(state.identityColor(for: "com.test.visit.cached"), cachedColor)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 1)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 1)
+
+        // 2. endVisit() cancels the in-flight task and bumps generation, without clearing cached colors.
+        let genBefore = state.currentIdentityColorGeneration
+        let revBeforeEndVisit = state.identityColorRevision
+        state.endVisit()
+
+        await extractor.waitForCancellation(of: "com.test.visit.inflight")
+        let wasCancelled = await extractor.isCancelled("com.test.visit.inflight")
+        XCTAssertTrue(wasCancelled, "endVisit() must actively cancel in-flight identityColor tasks")
+        XCTAssertEqual(state.currentIdentityColorGeneration, genBefore + 1)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 0)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+        XCTAssertEqual(state.cachedIdentityColorCount, 1)
+        XCTAssertEqual(state.identityColor(for: "com.test.visit.cached"), cachedColor)
+        XCTAssertEqual(state.identityColorRevision, revBeforeEndVisit)
+
+        // 3. Re-querying the previously cancelled bundle ID spawns a fresh task and completes cleanly.
+        XCTAssertNil(state.identityColor(for: "com.test.visit.inflight"))
+        await extractor.waitForStartCount(3)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 1)
+        await extractor.resumeFirst(for: "com.test.visit.inflight", color: freshColor)
+        await waitUntil { state.identityColorRevision == revBeforeEndVisit + 1 }
+        XCTAssertEqual(state.identityColor(for: "com.test.visit.inflight"), freshColor)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 0)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+    }
+
+    func test_loadAppsForceAndBackgroundRefresh_cancelInFlightIdentityColorTasksCleanly() async {
+        let scanner = ControlledScanner()
+        let extractor = CancellationTrackingIdentityColorExtractor()
+        defer {
+            Task {
+                await scanner.resumeAllPending()
+                await extractor.resumeAllPending()
+            }
+        }
+
+        let fingerprintBox = MutableFingerprintBox(fakeFingerprint(tag: "v1", timestamp: 1000))
+        let state = GridState()
+        state.appScannerOverride = { await scanner.scan() }
+        state.catalogFingerprintOverride = { fingerprintBox.get() }
+        state.identityColorExtractorOverride = { bundleID in await extractor.extract(bundleID) }
+
+        let alpha = app("com.test.cancel.alpha", "Alpha")
+        let beta = app("com.test.cancel.beta", "Beta")
+        let gamma = app("com.test.cancel.gamma", "Gamma")
+
+        // 1. Cold scan populates [alpha].
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(1)
+        await scanner.resumeScan(at: 0, with: [alpha])
+        await waitUntil { !state.isLoading }
+
+        // 2. loadApps(force: true) actively cancels in-flight identityColor tasks.
+        XCTAssertNil(state.identityColor(for: alpha.bundleID))
+        await extractor.waitForStartCount(1)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 1)
+
+        state.loadApps(force: true)
+        await scanner.waitForScanCount(2)
+        await extractor.waitForCancellation(of: alpha.bundleID)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 0)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+
+        await scanner.resumeScan(at: 1, with: [alpha])
+        await waitUntil { !state.isLoading }
+
+        // 3. Background refresh with addedIDs only cancels in-flight tasks for addedIDs
+        //    while preserving unrelated in-flight tasks for unchanged apps.
+        XCTAssertNil(state.identityColor(for: alpha.bundleID))
+        XCTAssertNil(state.identityColor(for: beta.bundleID))
+        await extractor.waitForStartCount(3)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 2)
+
+        fingerprintBox.set(fakeFingerprint(tag: "v2", timestamp: 2000))
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(3)
+        await scanner.resumeScan(at: 2, with: [alpha, beta])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        await extractor.waitForCancellation(of: beta.bundleID)
+        let betaCancelled = await extractor.isCancelled(beta.bundleID)
+        XCTAssertTrue(betaCancelled, "addedIDs background refresh must cancel matching in-flight identityColor task")
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 1, "unchanged app's in-flight task must remain active")
+        XCTAssertEqual(state.inFlightIdentityColorCount, 1)
+
+        // Unchanged app's in-flight task still completes cleanly.
+        let alphaColor = IdentityColor(lightness: 0.62, chroma: 0.16, hue: 180)
+        let revBeforeAlpha = state.identityColorRevision
+        await extractor.resumeFirst(for: alpha.bundleID, color: alphaColor)
+        await waitUntil { state.identityColorRevision == revBeforeAlpha + 1 }
+        XCTAssertEqual(state.identityColor(for: alpha.bundleID), alphaColor)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 0)
+
+        // 4. Background refresh with removedIDs cancels all in-flight tasks and bumps generation.
+        XCTAssertNil(state.identityColor(for: gamma.bundleID))
+        await extractor.waitForStartCount(4)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 1)
+
+        let genBeforeRemoval = state.currentIdentityColorGeneration
+        fingerprintBox.set(fakeFingerprint(tag: "v3", timestamp: 3000))
+        state.loadApps(force: false)
+        await scanner.waitForScanCount(4)
+        await scanner.resumeScan(at: 3, with: [alpha])
+        await waitUntil { !state.isCheckingCatalogStaleness }
+
+        await extractor.waitForCancellation(of: gamma.bundleID)
+        XCTAssertEqual(state.currentIdentityColorGeneration, genBeforeRemoval + 1)
+        XCTAssertEqual(state.activeIdentityColorTaskCount, 0)
+        XCTAssertEqual(state.inFlightIdentityColorCount, 0)
+    }
+
+    func test_gridStateDeinit_cancelsInFlightIdentityColorTasks() async {
+        let extractor = CancellationTrackingIdentityColorExtractor()
+        defer { Task { await extractor.resumeAllPending() } }
+
+        do {
+            let state = GridState()
+            state.identityColorExtractorOverride = { bundleID in await extractor.extract(bundleID) }
+            XCTAssertNil(state.identityColor(for: "com.test.deinit.app"))
+            await extractor.waitForStartCount(1)
+            XCTAssertEqual(state.activeIdentityColorTaskCount, 1)
+        }
+
+        await extractor.waitForCancellation(of: "com.test.deinit.app")
+        let cancelled = await extractor.isCancelled("com.test.deinit.app")
+        XCTAssertTrue(cancelled, "deinit must cancel any still-running identityColor tasks")
+    }
+
+    func test_normalizedLiveRegularBundleID_exhaustivePredicateRules() {
+        // 1. Valid live .regular app with pid > 0 and surrounding whitespace trims cleanly.
+        XCTAssertEqual(
+            GridState.normalizedLiveRegularBundleID(
+                bundleID: "  com.apple.Safari \n\t ",
+                activationPolicy: .regular,
+                isTerminated: false,
+                processIdentifier: 4242,
+                excludingBundleID: "com.halo.launcher"
+            ),
+            "com.apple.Safari"
+        )
+
+        // 2. Non-positive PIDs (0, -1, pid_t.min) are rejected.
+        for badPID: pid_t in [0, -1, pid_t.min] {
+            XCTAssertNil(
+                GridState.normalizedLiveRegularBundleID(
+                    bundleID: "com.apple.Safari",
+                    activationPolicy: .regular,
+                    isTerminated: false,
+                    processIdentifier: badPID,
+                    excludingBundleID: "com.halo.launcher"
+                ),
+                "pid=\(badPID) must be rejected"
+            )
+        }
+
+        // 3. Non-.regular activation policies (.accessory, .prohibited) are rejected.
+        for policy: NSApplication.ActivationPolicy in [.accessory, .prohibited] {
+            XCTAssertNil(
+                GridState.normalizedLiveRegularBundleID(
+                    bundleID: "com.apple.Safari",
+                    activationPolicy: policy,
+                    isTerminated: false,
+                    processIdentifier: 100,
+                    excludingBundleID: "com.halo.launcher"
+                ),
+                "activationPolicy=\(policy.rawValue) must be rejected"
+            )
+        }
+
+        // 4. Terminated apps are rejected.
+        XCTAssertNil(
+            GridState.normalizedLiveRegularBundleID(
+                bundleID: "com.apple.Safari",
+                activationPolicy: .regular,
+                isTerminated: true,
+                processIdentifier: 100,
+                excludingBundleID: "com.halo.launcher"
+            )
+        )
+
+        // 5. Nil, empty, and whitespace-only bundle IDs are rejected.
+        for blankID: String? in [nil, "", "   ", "\n\t  "] {
+            XCTAssertNil(
+                GridState.normalizedLiveRegularBundleID(
+                    bundleID: blankID,
+                    activationPolicy: .regular,
+                    isTerminated: false,
+                    processIdentifier: 100,
+                    excludingBundleID: "com.halo.launcher"
+                )
+            )
+        }
+
+        // 6. Exact, mixed-case, and whitespace-padded self-exclusion matches are rejected.
+        XCTAssertNil(
+            GridState.normalizedLiveRegularBundleID(
+                bundleID: "com.halo.launcher",
+                activationPolicy: .regular,
+                isTerminated: false,
+                processIdentifier: 100,
+                excludingBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertNil(
+            GridState.normalizedLiveRegularBundleID(
+                bundleID: "  COM.HALO.Launcher\t",
+                activationPolicy: .regular,
+                isTerminated: false,
+                processIdentifier: 100,
+                excludingBundleID: " com.halo.launcher \n"
+            )
+        )
+
+        // 7. Nil or blank excludingBundleID allows valid live .regular apps.
+        XCTAssertEqual(
+            GridState.normalizedLiveRegularBundleID(
+                bundleID: "com.halo.launcher",
+                activationPolicy: .regular,
+                isTerminated: false,
+                processIdentifier: 100,
+                excludingBundleID: nil
+            ),
+            "com.halo.launcher"
+        )
+        XCTAssertEqual(
+            GridState.normalizedLiveRegularBundleID(
+                bundleID: " com.halo.launcher ",
+                activationPolicy: .regular,
+                isTerminated: false,
+                processIdentifier: 100,
+                excludingBundleID: "   "
+            ),
+            "com.halo.launcher"
+        )
+    }
 }

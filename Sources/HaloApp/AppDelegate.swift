@@ -614,11 +614,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Pre-fix this fired on every prefs mutation (slider drag → 10
         // re-registrations per second), each one a short race where the
         // chord wasn't claimed and could leak to other apps.
-        let currentKeyCode = prefs.hotkeyKeyCode
-        let currentMods = prefs.hotkeyModifiers
+        let summonHotkey = prefs.summonHotkey
         if !triggersPaused,
-           (currentKeyCode != lastRegisteredHotkeyKeyCode
-            || currentMods != lastRegisteredHotkeyMods) {
+           (summonHotkey.keyCode != lastRegisteredHotkeyKeyCode
+            || summonHotkey.modifiers != lastRegisteredHotkeyMods) {
             registerHotkey()
         }
         doubleTapMonitor?.gap = prefs.cmdDoubleTapGap
@@ -985,8 +984,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func summonShortcutLabel() -> String {
-        let modifiers = prefs.hotkeyModifiers.symbols
-        let key = KeyName.label(for: prefs.hotkeyKeyCode)
+        let summonHotkey = prefs.summonHotkey
+        let modifiers = summonHotkey.modifiers.symbols
+        let key = KeyName.label(for: summonHotkey.keyCode)
         return modifiers.isEmpty ? key : "\(modifiers) \(key)"
     }
 
@@ -996,13 +996,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func registerHotkey() {
-        let modifiers = prefs.hotkeyModifiers.carbonMask
-        let keyCode = prefs.hotkeyKeyCode
+        let summonHotkey = prefs.summonHotkey
+        let modifiers = summonHotkey.modifiers.carbonMask
+        let keyCode = summonHotkey.keyCode
         // Seed the change-detection snapshot here so the launch-time
         // `applyPreferences()` doesn't unregister and re-register the
         // chord `applicationDidFinishLaunchingBody()` just claimed.
         lastRegisteredHotkeyKeyCode = keyCode
-        lastRegisteredHotkeyMods = prefs.hotkeyModifiers
+        lastRegisteredHotkeyMods = summonHotkey.modifiers
         let ok = hotkey.register(keyCode: keyCode, carbonModifiers: modifiers) { [weak self] event in
             guard let self = self else { return }
             switch event {
@@ -1032,7 +1033,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return true
         }
         HotkeyRegistrationStatus.shared.failed = !ok
-        let chord = "\(self.prefs.hotkeyModifiers.symbols)key:\(self.prefs.hotkeyKeyCode)"
+        let chord = "\(summonHotkey.modifiers.symbols)key:\(summonHotkey.keyCode)"
         if ok {
             HaloLog.hotkey.info("Registered hotkey \(chord)")
         } else {
@@ -1414,21 +1415,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if changed { state.slots = updated }
     }
 
-    /// Single-pass O(1)-lookup snapshot of every non-terminated running app's
-    /// bundle identifier (including `.accessory` / background utilities),
-    /// matching `NSRunningApplication.runningApplications(withBundleIdentifier:)`
-    /// semantics without issuing one IPC query per wheel slot.
+    /// Single-pass O(1)-lookup snapshot of live running bundle identifiers
+    /// matching `NSRunningApplication.haloLiveInstance(forBundleID:)` semantics
+    /// (excluding terminated processes, non-positive PIDs, and `.prohibited`
+    /// background helpers/daemons) without issuing one IPC query per wheel slot.
     private static func liveRunningBundleIDs(
         from runningApplications: [NSRunningApplication] = NSWorkspace.shared.runningApplications
     ) -> Set<String> {
-        var ids: Set<String> = []
-        ids.reserveCapacity(runningApplications.count)
-        for app in runningApplications where !app.isTerminated {
-            if let bid = app.bundleIdentifier {
-                ids.insert(bid)
-            }
-        }
-        return ids
+        NSRunningApplication.haloLiveRunningBundleIDs(from: runningApplications)
     }
 
     /// AX-free, stably ordered list of currently open regular Dock apps.
@@ -1654,8 +1648,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let liveRunningIDs {
                     isRunning = liveRunningIDs.contains(app.bundleID)
                 } else {
-                    isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
-                        .contains(where: { !$0.isTerminated })
+                    isRunning = NSRunningApplication.haloLiveInstance(forBundleID: app.bundleID) != nil
                 }
                 let runState: HaloSlot.RunState = isRunning ? .running : .launchable
                 return HaloSlot(

@@ -85,8 +85,9 @@ struct KeyboardShortcutsSheet: View {
     // MARK: - Sections
 
     private var summonHotkeyLabel: String {
-        let modifiers = prefs.hotkeyModifiers.symbols
-        let key = KeyName.label(for: prefs.hotkeyKeyCode)
+        let summonHotkey = prefs.summonHotkey
+        let modifiers = summonHotkey.modifiers.symbols
+        let key = KeyName.label(for: summonHotkey.keyCode)
         return modifiers.isEmpty ? key : "\(modifiers) \(key)"
     }
 

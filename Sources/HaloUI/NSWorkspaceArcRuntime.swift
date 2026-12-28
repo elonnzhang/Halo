@@ -17,6 +17,35 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
         let activationPolicy: NSApplication.ActivationPolicy
     }
 
+    internal struct LiveRunningCandidate: Equatable, Sendable {
+        let bundleIdentifier: String?
+        let processIdentifier: pid_t
+        let isTerminated: Bool
+        let activationPolicy: NSApplication.ActivationPolicy
+    }
+
+    /// Extracts trimmed non-empty bundle identifiers for live, non-prohibited
+    /// processes (`!isTerminated`, `processIdentifier > 0`, and
+    /// `activationPolicy != .prohibited`), matching `haloLiveInstance(forBundleID:)`
+    /// semantics in a single pass.
+    internal static func liveRunningBundleIDs(
+        from candidates: [LiveRunningCandidate]
+    ) -> Set<String> {
+        var ids: Set<String> = []
+        ids.reserveCapacity(candidates.count)
+        for candidate in candidates {
+            guard !candidate.isTerminated,
+                  candidate.processIdentifier > 0,
+                  candidate.activationPolicy != .prohibited,
+                  let raw = candidate.bundleIdentifier
+            else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            ids.insert(trimmed)
+        }
+        return ids
+    }
+
     /// Selects Action Arc target processes for `bundleID`:
     /// - Rejects blank targets and Halo's own bundle ID (case-insensitively).
     /// - Excludes terminated processes, invalid PIDs (`<= 0`), and `.prohibited`
@@ -176,6 +205,24 @@ extension NSRunningApplication {
                 && $0.1.processIdentifier == selected.processIdentifier
                 && $0.1.activationPolicy == selected.activationPolicy
         })?.0
+    }
+
+    /// Single-pass snapshot of live bundle identifiers matching
+    /// `haloLiveInstance(forBundleID:)` semantics: excludes terminated
+    /// processes, invalid PIDs (`<= 0`), `.prohibited` background
+    /// helpers/daemons, and nil or blank bundle identifiers.
+    public static func haloLiveRunningBundleIDs(
+        from apps: [NSRunningApplication] = NSWorkspace.shared.runningApplications
+    ) -> Set<String> {
+        let candidates = apps.map {
+            NSWorkspaceArcRuntime.LiveRunningCandidate(
+                bundleIdentifier: $0.bundleIdentifier,
+                processIdentifier: $0.processIdentifier,
+                isTerminated: $0.isTerminated,
+                activationPolicy: $0.activationPolicy
+            )
+        }
+        return NSWorkspaceArcRuntime.liveRunningBundleIDs(from: candidates)
     }
 }
 
