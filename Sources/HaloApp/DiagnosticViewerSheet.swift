@@ -1735,7 +1735,10 @@ struct DiagnosticViewerSheet: View {
               !confirmingClearUsage,
               ModalAlertPresentationPolicy.canPresentSavePanel(
                   isPresentingSavePanel: isPresentingSavePanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil
+                  hasActiveModalWindow: NSApp?.modalWindow != nil,
+                  isSheetVisible: isSheetVisible,
+                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
               ) else { return }
         isExportingSnapshot = true
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch

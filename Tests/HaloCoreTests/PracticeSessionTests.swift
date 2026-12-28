@@ -1610,4 +1610,98 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertTrue(playable.targets.allSatisfy(\.hasChromaticColor))
         assertNoConsecutiveRepeats(playable.targets)
     }
+
+    // MARK: Batch 271 / Wave-121: Reset-confirmation round-clock pause policy
+
+    func test_shouldPauseRoundClock_exhaustiveTruthTable() {
+        var combinationsChecked = 0
+        for isMiniaturized in [false, true] {
+            for isSystemSuspended in [false, true] {
+                for isConfirmingReset in [false, true] {
+                    combinationsChecked += 1
+                    let expected = isMiniaturized || isSystemSuspended || isConfirmingReset
+                    XCTAssertEqual(
+                        PracticeSession.shouldPauseRoundClock(
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended,
+                            isConfirmingReset: isConfirmingReset
+                        ),
+                        expected,
+                        "miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) confirmingReset=\(isConfirmingReset)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 8)
+    }
+
+    func test_roundClock_resetConfirmationPauseAndOverlappingSources() {
+        var clock = PracticeRoundClock()
+        var isMiniaturized = false
+        var isSystemSuspended = false
+        var isConfirmingReset = false
+
+        func isPausedPolicy() -> Bool {
+            PracticeSession.shouldPauseRoundClock(
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isConfirmingReset: isConfirmingReset
+            )
+        }
+
+        func transition(at uptime: Double, _ mutate: () -> Void) {
+            let wasPaused = isPausedPolicy()
+            mutate()
+            let nowPaused = isPausedPolicy()
+            guard wasPaused != nowPaused else { return }
+            if nowPaused {
+                clock.pause(at: uptime)
+            } else {
+                clock.resume(at: uptime)
+            }
+        }
+
+        // Round starts active at t=10.0s.
+        clock.start(at: 10.0, isPaused: isPausedPolicy())
+        XCTAssertEqual(clock.elapsedMs(at: 10.25), 250)
+
+        // Open reset-confirmation dialog at t=10.25s -> pauses clock at 250 ms.
+        transition(at: 10.25) { isConfirmingReset = true }
+        XCTAssertTrue(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 15.0), 250)
+
+        // Miniaturize while dialog is already open at t=12.0s -> stays paused at 250 ms.
+        transition(at: 12.0) { isMiniaturized = true }
+        XCTAssertTrue(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 15.0), 250)
+
+        // Dismiss dialog while still miniaturized at t=15.0s -> must NOT resume early.
+        transition(at: 15.0) { isConfirmingReset = false }
+        XCTAssertTrue(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 20.0), 250)
+
+        // Un-miniaturize at t=20.0s -> combined policy flips to false, resumes from 250 ms.
+        transition(at: 20.0) { isMiniaturized = false }
+        XCTAssertFalse(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 20.35), 600)
+
+        // Feedback finishes and starts the next round while confirmation dialog is open:
+        // clock must start paused at 0 ms until the dialog closes.
+        transition(at: 20.4) { isConfirmingReset = true }
+        clock.start(at: 21.0, isPaused: isPausedPolicy())
+        XCTAssertTrue(clock.isRunning)
+        XCTAssertTrue(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 29.0), 0)
+
+        // Also stays paused if system suspends then resumes while dialog remains open.
+        transition(at: 22.0) { isSystemSuspended = true }
+        transition(at: 25.0) { isSystemSuspended = false }
+        XCTAssertTrue(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 29.0), 0)
+
+        // Closing the dialog at t=30.0s finally starts active elapsed accumulation from 0 ms.
+        transition(at: 30.0) { isConfirmingReset = false }
+        XCTAssertFalse(clock.isPaused)
+        XCTAssertEqual(clock.elapsedMs(at: 30.42), 420)
+    }
 }

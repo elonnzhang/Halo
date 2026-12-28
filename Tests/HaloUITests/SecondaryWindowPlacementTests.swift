@@ -2627,6 +2627,185 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
     }
 
+    func test_modalAlertPresentationPolicy_canPresentSavePanel_exhaustive32TruthTableAndDefaults() {
+        // Backward-compatible default arguments (`isSheetVisible: true`, `isMiniaturized: false`, `isSystemSuspended: false`)
+        XCTAssertTrue(
+            ModalAlertPresentationPolicy.canPresentSavePanel(
+                isPresentingSavePanel: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            ModalAlertPresentationPolicy.canPresentSavePanel(
+                isPresentingSavePanel: false,
+                hasActiveModalWindow: false,
+                isSheetVisible: false
+            )
+        )
+        XCTAssertFalse(
+            ModalAlertPresentationPolicy.canPresentSavePanel(
+                isPresentingSavePanel: false,
+                hasActiveModalWindow: false,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            ModalAlertPresentationPolicy.canPresentSavePanel(
+                isPresentingSavePanel: false,
+                hasActiveModalWindow: false,
+                isSystemSuspended: true
+            )
+        )
+
+        // Exhaustive 32-combination truth table
+        var seenMasks = Set<Int>()
+        for isPresentingSavePanel in [false, true] {
+            for hasActiveModalWindow in [false, true] {
+                for isSheetVisible in [false, true] {
+                    for isMiniaturized in [false, true] {
+                        for isSystemSuspended in [false, true] {
+                            let mask = (isPresentingSavePanel ? 16 : 0)
+                                | (hasActiveModalWindow ? 8 : 0)
+                                | (isSheetVisible ? 4 : 0)
+                                | (isMiniaturized ? 2 : 0)
+                                | (isSystemSuspended ? 1 : 0)
+                            seenMasks.insert(mask)
+                            let expected = isSheetVisible
+                                && !isPresentingSavePanel
+                                && !hasActiveModalWindow
+                                && !isMiniaturized
+                                && !isSystemSuspended
+                            XCTAssertEqual(
+                                ModalAlertPresentationPolicy.canPresentSavePanel(
+                                    isPresentingSavePanel: isPresentingSavePanel,
+                                    hasActiveModalWindow: hasActiveModalWindow,
+                                    isSheetVisible: isSheetVisible,
+                                    isMiniaturized: isMiniaturized,
+                                    isSystemSuspended: isSystemSuspended
+                                ),
+                                expected,
+                                "Mismatch for savePanel=\(isPresentingSavePanel) modal=\(hasActiveModalWindow) sheet=\(isSheetVisible) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
+    }
+
+    func test_modalAlertPresentationPolicy_canPresentDeferredSheet_exhaustive32TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isHostVisible in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        for hasActiveModalWindow in [false, true] {
+                            let mask = (isWindowOpen ? 16 : 0)
+                                | (isHostVisible ? 8 : 0)
+                                | (isMiniaturized ? 4 : 0)
+                                | (isSystemSuspended ? 2 : 0)
+                                | (hasActiveModalWindow ? 1 : 0)
+                            seenMasks.insert(mask)
+                            let expected = isWindowOpen
+                                && isHostVisible
+                                && !isMiniaturized
+                                && !isSystemSuspended
+                                && !hasActiveModalWindow
+                            XCTAssertEqual(
+                                ModalAlertPresentationPolicy.canPresentDeferredSheet(
+                                    isWindowOpen: isWindowOpen,
+                                    isHostVisible: isHostVisible,
+                                    isMiniaturized: isMiniaturized,
+                                    isSystemSuspended: isSystemSuspended,
+                                    hasActiveModalWindow: hasActiveModalWindow
+                                ),
+                                expected,
+                                "Mismatch for open=\(isWindowOpen) hostVisible=\(isHostVisible) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) modal=\(hasActiveModalWindow)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
+    }
+
+    func test_studioWindowLifecyclePolicy_canRunToolFilePicker_exhaustive64TruthTableAndDefaults() {
+        // Default arguments (`isWindowOpen: true`, `isMiniaturized: false`, `isSystemSuspended: false`)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canRunToolFilePicker(
+                isGenerating: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canRunToolFilePicker(
+                isGenerating: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canRunToolFilePicker(
+                isGenerating: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canRunToolFilePicker(
+                isGenerating: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isSystemSuspended: true
+            )
+        )
+
+        var seenMasks = Set<Int>()
+        for isGenerating in [false, true] {
+            for isPresentingModalPanel in [false, true] {
+                for hasActiveModalWindow in [false, true] {
+                    for isWindowOpen in [false, true] {
+                        for isMiniaturized in [false, true] {
+                            for isSystemSuspended in [false, true] {
+                                let mask = (isGenerating ? 32 : 0)
+                                    | (isPresentingModalPanel ? 16 : 0)
+                                    | (hasActiveModalWindow ? 8 : 0)
+                                    | (isWindowOpen ? 4 : 0)
+                                    | (isMiniaturized ? 2 : 0)
+                                    | (isSystemSuspended ? 1 : 0)
+                                seenMasks.insert(mask)
+                                let expected = isWindowOpen
+                                    && !isMiniaturized
+                                    && !isSystemSuspended
+                                    && !isGenerating
+                                    && !isPresentingModalPanel
+                                    && !hasActiveModalWindow
+                                XCTAssertEqual(
+                                    StudioWindowLifecyclePolicy.canRunToolFilePicker(
+                                        isGenerating: isGenerating,
+                                        isPresentingModalPanel: isPresentingModalPanel,
+                                        hasActiveModalWindow: hasActiveModalWindow,
+                                        isWindowOpen: isWindowOpen,
+                                        isMiniaturized: isMiniaturized,
+                                        isSystemSuspended: isSystemSuspended
+                                    ),
+                                    expected,
+                                    "Mismatch for gen=\(isGenerating) panel=\(isPresentingModalPanel) modal=\(hasActiveModalWindow) open=\(isWindowOpen) min=\(isMiniaturized) susp=\(isSystemSuspended)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 64, "Truth table must cover all 64 combinations")
+    }
+
     func test_modalAlertPresentationPolicy_canPresentSettingsModal_exhaustive32TruthTable() {
         var seenMasks = Set<Int>()
         for hasActiveModalWindow in [false, true] {

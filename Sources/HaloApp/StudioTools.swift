@@ -46,6 +46,7 @@ final class StudioTools: ObservableObject {
     @Published private(set) var detected: [StudioProvider: StudioCLIInfo] = [:]
     @Published private(set) var customPaths: [StudioProvider: String] = [:]
     nonisolated(unsafe) private var probes: [StudioProvider: Task<Void, Never>] = [:]
+    private var probeGenerations: [StudioProvider: UInt64] = [:]
     private var cancelledProbes: Set<StudioProvider> = []
 
     init(defaults: UserDefaults = .standard) {
@@ -130,7 +131,12 @@ final class StudioTools: ObservableObject {
         customPaths[tool] ?? ""
     }
 
-    func detect(_ tool: StudioProvider, custom: String? = nil) {
+    func detect(
+        _ tool: StudioProvider,
+        custom: String? = nil,
+        allowLiveProbe: Bool = true,
+        retainIfDeferred: Bool = true
+    ) {
         let key = Self.pathDefaultsKey(for: tool)
         if let custom {
             let trimmed = StudioCLI.trimmedNonEmpty(custom) ?? ""
@@ -141,33 +147,63 @@ final class StudioTools: ObservableObject {
                 customPaths[tool] = trimmed
             }
         }
+        probeGenerations[tool, default: 0] &+= 1
+        let generation = probeGenerations[tool] ?? 0
+        probes[tool]?.cancel()
+        probes[tool] = nil
+        detected[tool] = nil
+
+        guard allowLiveProbe else {
+            if retainIfDeferred {
+                cancelledProbes.insert(tool)
+            } else {
+                cancelledProbes.remove(tool)
+            }
+            return
+        }
+
         let path = customPaths[tool]
         cancelledProbes.remove(tool)
-        probes[tool]?.cancel()
-        detected[tool] = nil
         probes[tool] = Task { [weak self] in
             let info = await StudioCLI.detect(tool, path: path)
-            guard !Task.isCancelled else { return }
-            self?.detected[tool] = info
-            self?.probes[tool] = nil
+            guard let self,
+                  StudioToolProbePolicy.shouldApplyProbeResult(
+                      isTaskCancelled: Task.isCancelled,
+                      probeGeneration: generation,
+                      currentGeneration: self.probeGenerations[tool] ?? 0
+                  ) else { return }
+            self.detected[tool] = info
+            self.probes[tool] = nil
         }
     }
 
-    func detectIfNeeded(_ tool: StudioProvider, allowLiveProbe: Bool = true) {
+    func detectIfNeeded(
+        _ tool: StudioProvider,
+        allowLiveProbe: Bool = true,
+        retainIfDeferred: Bool = true
+    ) {
         guard detected[tool] == nil, probes[tool] == nil else { return }
         guard allowLiveProbe else {
-            cancelledProbes.insert(tool)
+            if retainIfDeferred {
+                cancelledProbes.insert(tool)
+            }
             return
         }
         detect(tool)
     }
 
-    func cancelAllProbes() {
+    func cancelAllProbes(retainForResume: Bool = true) {
         for (tool, task) in probes {
-            cancelledProbes.insert(tool)
+            probeGenerations[tool, default: 0] &+= 1
+            if retainForResume {
+                cancelledProbes.insert(tool)
+            }
             task.cancel()
         }
         probes.removeAll()
+        if !retainForResume {
+            cancelledProbes.removeAll()
+        }
     }
 
     func resumeCancelledProbes() {
@@ -190,6 +226,20 @@ struct StudioToolSettings: View {
         StudioWindowLifecyclePolicy.canDismissToolSheet(
             isGenerating: model.generating,
             isPresentingModalPanel: model.isPresentingModalPanel
+        )
+    }
+
+    private var allowLiveToolProbe: Bool {
+        StudioToolProbePolicy.shouldRunToolProbe(
+            isWindowOpen: model.isWindowOpen,
+            isMiniaturized: model.isMiniaturized,
+            isSystemSuspended: model.isSystemSuspended
+        )
+    }
+
+    private var retainDeferredToolProbe: Bool {
+        StudioToolProbePolicy.shouldRetainCancelledProbesForResume(
+            isWindowClosing: !model.isWindowOpen
         )
     }
 
@@ -224,19 +274,35 @@ struct StudioToolSettings: View {
                     HStack(spacing: 8) {
                         Button("Detect again") {
                             guard canDismissToolSheet else { return }
-                            tools.detect(tools.provider)
+                            tools.detect(
+                                tools.provider,
+                                allowLiveProbe: allowLiveToolProbe,
+                                retainIfDeferred: retainDeferredToolProbe
+                            )
                         }
                         .compatGlassButtonStyle()
                         .disabled(!canDismissToolSheet)
                         Button("Choose executable…") {
-                            choose { tools.detect(tools.provider, custom: $0) }
+                            choose {
+                                tools.detect(
+                                    tools.provider,
+                                    custom: $0,
+                                    allowLiveProbe: allowLiveToolProbe,
+                                    retainIfDeferred: retainDeferredToolProbe
+                                )
+                            }
                         }
                         .compatGlassButtonStyle()
                         .disabled(!canDismissToolSheet)
                         if StudioCLI.trimmedNonEmpty(tools.customPath(for: tools.provider)) != nil {
                             Button("Clear") {
                                 guard canDismissToolSheet else { return }
-                                tools.detect(tools.provider, custom: "")
+                                tools.detect(
+                                    tools.provider,
+                                    custom: "",
+                                    allowLiveProbe: allowLiveToolProbe,
+                                    retainIfDeferred: retainDeferredToolProbe
+                                )
                             }
                             .compatGlassButtonStyle()
                             .disabled(!canDismissToolSheet)
@@ -336,13 +402,14 @@ struct StudioToolSettings: View {
             .accessibilityHidden(true)
         }
         .onAppear {
-            let allowLiveProbe = StudioToolProbePolicy.shouldRunToolProbe(
-                isWindowOpen: model.isWindowOpen,
-                isMiniaturized: model.isMiniaturized,
-                isSystemSuspended: model.isSystemSuspended
-            )
+            let allowLiveProbe = allowLiveToolProbe
+            let retainIfDeferred = retainDeferredToolProbe
             for tool in StudioProvider.allCases {
-                tools.detectIfNeeded(tool, allowLiveProbe: allowLiveProbe)
+                tools.detectIfNeeded(
+                    tool,
+                    allowLiveProbe: allowLiveProbe,
+                    retainIfDeferred: retainIfDeferred
+                )
             }
         }
         .compatOnChange(of: model.generating) { generating in
@@ -379,7 +446,10 @@ struct StudioToolSettings: View {
         guard StudioWindowLifecyclePolicy.canRunToolFilePicker(
             isGenerating: model.generating,
             isPresentingModalPanel: model.isPresentingModalPanel,
-            hasActiveModalWindow: NSApp?.modalWindow != nil
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isWindowOpen: model.isWindowOpen,
+            isMiniaturized: model.isMiniaturized,
+            isSystemSuspended: model.isSystemSuspended
         ) else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false

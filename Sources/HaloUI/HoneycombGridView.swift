@@ -316,7 +316,7 @@ public struct HoneycombGridView: View {
 
     @ViewBuilder
     private func searchPill(viewportWidth: CGFloat) -> some View {
-        let hasQuery = !gridState.searchQuery.isEmpty
+        let hasQuery = gridState.hasActiveSearchQuery
         let highContrast = isHighContrast
         let dark = isDark
         let style = Self.capsuleChromeStyle(

@@ -1997,7 +1997,10 @@ public final class GridState: ObservableObject {
 
     /// Append a printable character to the search query and auto-select the
     /// highest-ranked match so pressing Return launches it immediately.
+    /// Leading whitespace is ignored while no search is active so whitespace-only
+    /// input never enters an active search state.
     public func appendSearch(_ ch: Character) {
+        guard hasActiveSearchQuery || !ch.isWhitespace else { return }
         hoveredBundleID = nil
         searchQuery.append(ch)
         reconcileSearchSelection()

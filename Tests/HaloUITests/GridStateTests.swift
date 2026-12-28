@@ -5488,4 +5488,81 @@ final class GridStateTests: XCTestCase {
         XCTAssertNil(state.hoveredBundleID)
         XCTAssertEqual(state.selectedBundleID, calculator.bundleID)
     }
+
+    // MARK: - Batch 271 / Wave-121: Whitespace-only searchQuery consistency
+
+    func test_appendSearch_ignoresLeadingWhitespaceWhenInactive_andPreservesInternalSpaces() {
+        let state = GridState()
+        let studio = app("com.example.studio", "Visual Studio")
+        let visual = app("com.example.visual", "Visualizer")
+        state.apps = [visual, studio]
+        state.hoveredBundleID = visual.bundleID
+        state.selectedBundleID = visual.bundleID
+
+        // Leading whitespace is ignored when no search is active; hover and selection remain untouched.
+        for ws: Character in [" ", "\t", "\n"] {
+            state.appendSearch(ws)
+        }
+        XCTAssertEqual(state.searchQuery, "")
+        XCTAssertFalse(state.hasActiveSearchQuery)
+        XCTAssertEqual(state.hoveredBundleID, visual.bundleID)
+        XCTAssertEqual(state.selectedBundleID, visual.bundleID)
+
+        // Even if searchQuery was set directly to whitespace-only, appending more whitespace is a no-op.
+        state.searchQuery = "   "
+        state.hoveredBundleID = visual.bundleID
+        state.appendSearch(" ")
+        XCTAssertEqual(state.searchQuery, "   ")
+        XCTAssertFalse(state.hasActiveSearchQuery)
+        XCTAssertEqual(state.hoveredBundleID, visual.bundleID)
+
+        // Multi-word input with leading spaces ignores leading spaces and preserves internal spaces.
+        state.clearSearch()
+        "  Visual Studio".forEach { state.appendSearch($0) }
+        XCTAssertEqual(state.searchQuery, "Visual Studio")
+        XCTAssertTrue(state.hasActiveSearchQuery)
+        XCTAssertEqual(state.filteredApps.map(\.bundleID), [studio.bundleID])
+        XCTAssertEqual(state.selectedBundleID, studio.bundleID)
+    }
+
+    func test_gridKeyRouting_spaceCommitsWhenSearchQueryIsEmptyOrWhitespaceOnly() {
+        let state = GridState()
+        state.apps = [app("com.example.studio", "Visual Studio")]
+
+        for blank in ["", " ", "   ", "\t\n "] {
+            state.searchQuery = blank
+            XCTAssertFalse(state.hasActiveSearchQuery, "blank='\(blank.debugDescription)'")
+            XCTAssertEqual(
+                GridKeyRouting.classify(
+                    keyCode: 49,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    hasShift: false,
+                    searchIsEmpty: !state.hasActiveSearchQuery
+                ),
+                .commit,
+                "bare Space must commit when searchQuery is blank ('\(blank.debugDescription)')"
+            )
+        }
+
+        // Once an active query exists, Space continues handling so multi-word app names stay typeable.
+        state.clearSearch()
+        "Visual".forEach { state.appendSearch($0) }
+        XCTAssertTrue(state.hasActiveSearchQuery)
+        XCTAssertEqual(
+            GridKeyRouting.classify(
+                keyCode: 49,
+                hasCommand: false,
+                hasControl: false,
+                hasOption: false,
+                hasShift: false,
+                searchIsEmpty: !state.hasActiveSearchQuery
+            ),
+            .continueHandling
+        )
+        state.appendSearch(" ")
+        "Studio".forEach { state.appendSearch($0) }
+        XCTAssertEqual(state.searchQuery, "Visual Studio")
+    }
 }

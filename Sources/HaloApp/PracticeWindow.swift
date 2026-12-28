@@ -652,6 +652,7 @@ final class PracticeArenaModel: ObservableObject {
 
     private(set) var isMiniaturized = false
     private(set) var isSystemSuspended = false
+    private var isConfirmingReset = false
     private var pendingProfileSync = false
     private var pendingProfileOrSessionRefresh = false
     private var pendingRunningStateRefresh = false
@@ -673,32 +674,58 @@ final class PracticeArenaModel: ObservableObject {
         )
     }
 
+    private var isRoundClockPaused: Bool {
+        PracticeSession.shouldPauseRoundClock(
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isConfirmingReset: isConfirmingReset
+        )
+    }
+
     @discardableResult
     func setMiniaturized(_ miniaturized: Bool) -> Bool {
         guard isMiniaturized != miniaturized else { return false }
         let wasLive = isLiveRefreshAllowed
+        let wasClockPaused = isRoundClockPaused
         isMiniaturized = miniaturized
-        return handlePauseStateTransition(wasLive: wasLive)
+        return handlePauseStateTransition(wasLive: wasLive, wasClockPaused: wasClockPaused)
     }
 
     @discardableResult
     func setSystemSuspended(_ suspended: Bool) -> Bool {
         guard isSystemSuspended != suspended else { return false }
         let wasLive = isLiveRefreshAllowed
+        let wasClockPaused = isRoundClockPaused
         isSystemSuspended = suspended
-        return handlePauseStateTransition(wasLive: wasLive)
+        return handlePauseStateTransition(wasLive: wasLive, wasClockPaused: wasClockPaused)
+    }
+
+    func setConfirmingReset(_ confirming: Bool) {
+        guard isConfirmingReset != confirming else { return }
+        let wasClockPaused = isRoundClockPaused
+        isConfirmingReset = confirming
+        syncRoundClockPauseTransition(wasPaused: wasClockPaused)
+    }
+
+    private func syncRoundClockPauseTransition(wasPaused: Bool) {
+        let isPaused = isRoundClockPaused
+        guard wasPaused != isPaused else { return }
+        if isPaused {
+            roundClock.pause(at: ProcessInfo.processInfo.systemUptime)
+        } else {
+            roundClock.resume(at: ProcessInfo.processInfo.systemUptime)
+        }
     }
 
     @discardableResult
-    private func handlePauseStateTransition(wasLive: Bool) -> Bool {
+    private func handlePauseStateTransition(wasLive: Bool, wasClockPaused: Bool) -> Bool {
+        syncRoundClockPauseTransition(wasPaused: wasClockPaused)
         let isLive = isLiveRefreshAllowed
         guard wasLive != isLive else { return false }
         if !isLive {
-            roundClock.pause(at: ProcessInfo.processInfo.systemUptime)
             pauseBackgroundTasks()
             return false
         }
-        roundClock.resume(at: ProcessInfo.processInfo.systemUptime)
         let didRestartSession = flushDeferredRefreshesOnResume()
         if !didRestartSession {
             flushPendingAnnouncementOnResume()
@@ -1638,7 +1665,7 @@ final class PracticeArenaModel: ObservableObject {
                 if !wasUnavailable {
                     self.roundClock.start(
                         at: ProcessInfo.processInfo.systemUptime,
-                        isPaused: !self.isLiveRefreshAllowed
+                        isPaused: self.isRoundClockPaused
                     )
                 }
                 if announceIfChanged || !wasUnavailable {
@@ -1671,6 +1698,7 @@ final class PracticeArenaModel: ObservableObject {
         cancelRunningStateRefresh()
         isMiniaturized = false
         isSystemSuspended = false
+        isConfirmingReset = false
         pendingProfileSync = false
         pendingProfileOrSessionRefresh = false
         pendingRunningStateRefresh = false
@@ -1683,6 +1711,7 @@ final class PracticeArenaModel: ObservableObject {
         statsStore.reset(mode: mode)
         statsRecord = nil
         lastRunDelta = nil
+        setConfirmingReset(false)
     }
 
     /// Clear personal bests for every practice mode.
@@ -1690,6 +1719,7 @@ final class PracticeArenaModel: ObservableObject {
         statsStore.reset()
         statsRecord = nil
         lastRunDelta = nil
+        setConfirmingReset(false)
     }
 
     /// Triggered by `RadialView`'s click or drag-and-release gesture.
@@ -1758,7 +1788,7 @@ final class PracticeArenaModel: ObservableObject {
             } else {
                 self.roundClock.start(
                     at: ProcessInfo.processInfo.systemUptime,
-                    isPaused: !self.isLiveRefreshAllowed
+                    isPaused: self.isRoundClockPaused
                 )
                 self.announceCurrentTarget(priority: .medium)
             }
@@ -1837,7 +1867,7 @@ final class PracticeArenaModel: ObservableObject {
         rippleBurst = nil
         roundClock.start(
             at: ProcessInfo.processInfo.systemUptime,
-            isPaused: !isLiveRefreshAllowed
+            isPaused: isRoundClockPaused
         )
     }
 
@@ -2690,11 +2720,20 @@ private struct PracticeBestStrip: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+            .compatOnChange(of: pendingReset) { next in
+                model.setConfirmingReset(next != nil)
+            }
             .compatOnChange(of: model.mode) { _ in
                 pendingReset = nil
+                model.setConfirmingReset(false)
+            }
+            .compatOnChange(of: model.practicedProfileID) { _ in
+                pendingReset = nil
+                model.setConfirmingReset(false)
             }
             .onDisappear {
                 pendingReset = nil
+                model.setConfirmingReset(false)
             }
             .confirmationDialog(
                 dialogTitle,
@@ -2706,9 +2745,13 @@ private struct PracticeBestStrip: View {
                 presenting: pendingReset
             ) { scope in
                 Button("Reset", role: .destructive) {
+                    pendingReset = nil
                     switch scope {
                     case .currentMode(let mode):
-                        guard mode == model.mode else { return }
+                        guard mode == model.mode else {
+                            model.setConfirmingReset(false)
+                            return
+                        }
                         model.resetCurrentModeRecord()
                     case .all:
                         model.resetAllRecords()

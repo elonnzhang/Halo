@@ -297,10 +297,15 @@ struct ActionsTab: View {
         if count > 0 {
             selectedBundleID = bundleID
         }
-        guard isWindowOpen,
+        guard ModalAlertPresentationPolicy.canPresentDeferredSheet(
+                  isWindowOpen: isWindowOpen,
+                  isHostVisible: SettingsToastCenter.shared.isHostVisible,
+                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil
+              ),
               sheet == nil,
               pendingEditorBundleID == nil,
-              NSApp?.modalWindow == nil,
               count < HaloAction.maxCustomChipsPerApp
         else { return }
         sheet = .editor(ActionEditorTarget(bundleID: bundleID, existing: nil))
@@ -1587,9 +1592,13 @@ struct ActionEditorSheet: View {
     /// abbreviated so it stays portable across profile exports.
     private func chooseFolder() {
         guard !didFinish,
+              SettingsToastCenter.shared.isHostVisible,
               ModalAlertPresentationPolicy.canPresentSavePanel(
                   isPresentingSavePanel: isChoosingFolder,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil
+                  hasActiveModalWindow: NSApp?.modalWindow != nil,
+                  isSheetVisible: isSheetVisible,
+                  isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
               )
         else { return }
         isChoosingFolder = true

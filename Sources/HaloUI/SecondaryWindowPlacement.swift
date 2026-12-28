@@ -468,9 +468,17 @@ public enum StudioWindowLifecyclePolicy {
     public static func canRunToolFilePicker(
         isGenerating: Bool,
         isPresentingModalPanel: Bool,
-        hasActiveModalWindow: Bool
+        hasActiveModalWindow: Bool,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> Bool {
-        !isGenerating && !isPresentingModalPanel && !hasActiveModalWindow
+        isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !isGenerating
+            && !isPresentingModalPanel
+            && !hasActiveModalWindow
     }
 
     public static func canExportTheme(
@@ -567,9 +575,30 @@ public enum StudioWindowLifecyclePolicy {
 public enum ModalAlertPresentationPolicy {
     public static func canPresentSavePanel(
         isPresentingSavePanel: Bool,
+        hasActiveModalWindow: Bool,
+        isSheetVisible: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
+    ) -> Bool {
+        isSheetVisible
+            && !isPresentingSavePanel
+            && !hasActiveModalWindow
+            && !isMiniaturized
+            && !isSystemSuspended
+    }
+
+    public static func canPresentDeferredSheet(
+        isWindowOpen: Bool,
+        isHostVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
         hasActiveModalWindow: Bool
     ) -> Bool {
-        !isPresentingSavePanel && !hasActiveModalWindow
+        isWindowOpen
+            && isHostVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasActiveModalWindow
     }
 
     public static func shouldPresentModalAlert(

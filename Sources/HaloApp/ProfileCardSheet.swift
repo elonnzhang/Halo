@@ -915,7 +915,10 @@ struct ProfileCardSheet: View {
               !isExportBusy,
               ModalAlertPresentationPolicy.canPresentSavePanel(
                   isPresentingSavePanel: isPresentingSavePanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil
+                  hasActiveModalWindow: NSApp?.modalWindow != nil,
+                  isSheetVisible: isSheetVisible,
+                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
               ) else { return }
         isSaving = true
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch

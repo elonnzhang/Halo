@@ -539,6 +539,7 @@ final class StudioModel: ObservableObject {
     var hasNoApps: Bool { sourceSlots.allSatisfy { $0.app == nil } }
 
     func open(activeProfileID id: UUID) {
+        let wasWindowOpen = isWindowOpen
         if !isWindowOpen {
             isWindowOpen = true
         }
@@ -549,7 +550,19 @@ final class StudioModel: ObservableObject {
             isSystemSuspended = false
         }
         needsSlotRefreshOnResume = false
-        tools.resumeCancelledProbes()
+        if !wasWindowOpen {
+            tools.cancelAllProbes(
+                retainForResume: StudioToolProbePolicy.shouldRetainCancelledProbesForResume(
+                    isWindowClosing: true
+                )
+            )
+        } else if StudioToolProbePolicy.shouldResumeCancelledProbes(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        ) {
+            tools.resumeCancelledProbes()
+        }
         failedAssetIDs.removeAll()
         if loadedProfiles.contains(id), profileID == id, !loading {
             if let profile = prefs.profiles.first(where: { $0.id == id }) {
@@ -688,7 +701,11 @@ final class StudioModel: ObservableObject {
         cancelRunningDockScan()
         cancelRunningStateRefresh()
         cancelColorWarmup()
-        tools.cancelAllProbes()
+        tools.cancelAllProbes(
+            retainForResume: StudioToolProbePolicy.shouldRetainCancelledProbesForResume(
+                isWindowClosing: false
+            )
+        )
         if pulse != nil || pulseClearTask != nil {
             clearPulse()
         }
@@ -800,7 +817,11 @@ final class StudioModel: ObservableObject {
         cancelRunningDockScan()
         cancelRunningStateRefresh()
         cancelAssetTask()
-        tools.cancelAllProbes()
+        tools.cancelAllProbes(
+            retainForResume: StudioToolProbePolicy.shouldRetainCancelledProbesForResume(
+                isWindowClosing: true
+            )
+        )
         cancelInFlightOperations(clearMessage: true)
         if StudioWindowLifecyclePolicy.shouldReleaseDecodedArtworkOnClose() {
             setArtwork(

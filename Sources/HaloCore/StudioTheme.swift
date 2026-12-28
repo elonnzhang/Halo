@@ -311,6 +311,20 @@ public enum StudioToolProbePolicy {
     ) -> Bool {
         isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
+
+    public static func shouldRetainCancelledProbesForResume(
+        isWindowClosing: Bool
+    ) -> Bool {
+        !isWindowClosing
+    }
+
+    public static func shouldApplyProbeResult(
+        isTaskCancelled: Bool,
+        probeGeneration: UInt64,
+        currentGeneration: UInt64
+    ) -> Bool {
+        !isTaskCancelled && probeGeneration == currentGeneration
+    }
 }
 
 /// One editor session per profile. Locks apply to generation only. History

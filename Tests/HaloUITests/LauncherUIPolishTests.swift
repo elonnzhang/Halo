@@ -2144,4 +2144,62 @@ final class LauncherUIPolishTests: XCTestCase {
         }))
         XCTAssertTrue(reprobedEvicted)
     }
+
+    // MARK: - Batch 271 / Wave-121: Whitespace-only searchQuery Escape & Space routing
+
+    func test_resolveEscapeAction_treatsWhitespaceOnlyGridSearchAsInactive() {
+        let state = HaloState()
+        let finder = GridState.GridApp(
+            bundleID: "com.apple.Finder",
+            name: "Finder",
+            url: URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        )
+        let studio = GridState.GridApp(
+            bundleID: "com.microsoft.VSCode",
+            name: "Visual Studio Code",
+            url: URL(fileURLWithPath: "/Applications/Visual Studio Code.app")
+        )
+        state.isGridMode = true
+        state.gridState.apps = [finder, studio]
+        state.gridState.selectedBundleID = finder.bundleID
+
+        // Whitespace-only searchQuery must dismiss ALL on Esc and commit on bare Space,
+        // matching hasActiveSearchQuery == false.
+        for blank in ["", " ", "   ", "\t\n\r "] {
+            state.gridState.searchQuery = blank
+            XCTAssertFalse(state.gridState.hasActiveSearchQuery)
+            XCTAssertEqual(state.resolveEscapeAction(), .cancel)
+            XCTAssertFalse(state.handleGridEscapeIfSearching())
+            XCTAssertEqual(
+                GridKeyRouting.classify(
+                    keyCode: 49,
+                    hasCommand: false,
+                    hasControl: false,
+                    hasOption: false,
+                    hasShift: false,
+                    searchIsEmpty: !state.gridState.hasActiveSearchQuery
+                ),
+                .commit
+            )
+        }
+
+        // Active query (even with surrounding spaces) still uses two-stage Esc to clear first.
+        state.gridState.searchQuery = "  Visual "
+        XCTAssertTrue(state.gridState.hasActiveSearchQuery)
+        XCTAssertEqual(state.resolveEscapeAction(), .clearGridSearch)
+        XCTAssertEqual(
+            GridKeyRouting.classify(
+                keyCode: 49,
+                hasCommand: false,
+                hasControl: false,
+                hasOption: false,
+                hasShift: false,
+                searchIsEmpty: !state.gridState.hasActiveSearchQuery
+            ),
+            .continueHandling
+        )
+        XCTAssertTrue(state.handleGridEscapeIfSearching())
+        XCTAssertEqual(state.gridState.searchQuery, "")
+        XCTAssertEqual(state.resolveEscapeAction(), .cancel)
+    }
 }

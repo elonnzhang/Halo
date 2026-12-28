@@ -508,7 +508,7 @@ final class GridModeController {
             hasControl: hasControl,
             hasOption: hasOption,
             hasShift: hasShift,
-            searchIsEmpty: state.gridState.searchQuery.isEmpty
+            searchIsEmpty: !state.gridState.hasActiveSearchQuery
         ) {
         case .commit:
             return .commitRequested

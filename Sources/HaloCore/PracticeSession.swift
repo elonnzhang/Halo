@@ -786,6 +786,18 @@ public struct PracticeSession: Equatable, Sendable {
         !isMiniaturized && !isSystemSuspended
     }
 
+    /// Whether Practice Arena's round stopwatch should pause. Returns `true`
+    /// while the window is Dock-miniaturized, the system is sleeping/locked/
+    /// switched away, or a reset-confirmation dialog is blocking input so
+    /// reaction-time stats never count time spent away from an answerable round.
+    public static func shouldPauseRoundClock(
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        isConfirmingReset: Bool
+    ) -> Bool {
+        isMiniaturized || isSystemSuspended || isConfirmingReset
+    }
+
     /// Whether Practice Arena may emit VoiceOver announcements right now.
     /// Returns `false` while paused (Dock-miniaturized or system-suspended) so
     /// announcements never leak into the lock screen or Dock.

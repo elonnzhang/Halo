@@ -875,5 +875,57 @@ final class StudioThemeTests: XCTestCase {
             }
         }
         XCTAssertEqual(checked, 8)
+
+        // Closing Halo Studio must discard cancelled probes; temporary pauses retain them for resume.
+        XCTAssertTrue(StudioToolProbePolicy.shouldRetainCancelledProbesForResume(isWindowClosing: false))
+        XCTAssertFalse(StudioToolProbePolicy.shouldRetainCancelledProbesForResume(isWindowClosing: true))
+
+        // Generation-token & cancellation writeback guard (exhaustive 2x2 = 4 combinations + UInt64.max wrap-around).
+        var writebackChecked = 0
+        for isTaskCancelled in bools {
+            for sameGeneration in bools {
+                writebackChecked += 1
+                let probeGeneration: UInt64 = 7
+                let currentGeneration: UInt64 = sameGeneration ? 7 : 8
+                let expected = !isTaskCancelled && sameGeneration
+                XCTAssertEqual(
+                    StudioToolProbePolicy.shouldApplyProbeResult(
+                        isTaskCancelled: isTaskCancelled,
+                        probeGeneration: probeGeneration,
+                        currentGeneration: currentGeneration
+                    ),
+                    expected,
+                    "shouldApplyProbeResult cancelled=\(isTaskCancelled) sameGen=\(sameGeneration)"
+                )
+            }
+        }
+        XCTAssertEqual(writebackChecked, 4)
+
+        // Wrap-around generation mismatch (UInt64.max -> 0) still rejects stale writebacks.
+        XCTAssertFalse(
+            StudioToolProbePolicy.shouldApplyProbeResult(
+                isTaskCancelled: false,
+                probeGeneration: UInt64.max,
+                currentGeneration: 0
+            )
+        )
+        XCTAssertTrue(
+            StudioToolProbePolicy.shouldApplyProbeResult(
+                isTaskCancelled: false,
+                probeGeneration: 0,
+                currentGeneration: 0
+            )
+        )
+
+        // Full lifecycle interaction checks:
+        // 1. Paused (miniaturized or system-suspended): do not spawn live probe, retain for resume, resume once active.
+        XCTAssertFalse(StudioToolProbePolicy.shouldRunToolProbe(isWindowOpen: true, isMiniaturized: true, isSystemSuspended: false))
+        XCTAssertTrue(StudioToolProbePolicy.shouldRetainCancelledProbesForResume(isWindowClosing: false))
+        XCTAssertFalse(StudioToolProbePolicy.shouldResumeCancelledProbes(isWindowOpen: true, isMiniaturized: true, isSystemSuspended: false))
+        XCTAssertTrue(StudioToolProbePolicy.shouldResumeCancelledProbes(isWindowOpen: true, isMiniaturized: false, isSystemSuspended: false))
+
+        // 2. Closing window: do not spawn live probe, discard cancelled probes so fresh reopen never resurrects them.
+        XCTAssertFalse(StudioToolProbePolicy.shouldRunToolProbe(isWindowOpen: false, isMiniaturized: false, isSystemSuspended: false))
+        XCTAssertFalse(StudioToolProbePolicy.shouldRetainCancelledProbesForResume(isWindowClosing: true))
     }
 }

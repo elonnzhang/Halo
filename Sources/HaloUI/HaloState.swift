@@ -477,7 +477,7 @@ public final class HaloState: ObservableObject {
     }
 
     public func resolveEscapeAction() -> EscapeAction {
-        if isGridMode, !gridState.searchQuery.isEmpty {
+        if isGridMode, gridState.hasActiveSearchQuery {
             return .clearGridSearch
         }
         return .cancel
