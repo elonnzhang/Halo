@@ -1008,3 +1008,14 @@
 "Imported “%@”." = "已导入「%@」。";
 "Imported %d profiles." = "已导入 %d 个场景。";
 "Exported “%@”." = "已导出「%@」。";
+
+/* 主菜单栏 */
+"Hide Halo" = "隐藏 Halo";
+"Hide Others" = "隐藏其他";
+"Show All" = "全部显示";
+"Cut" = "剪切";
+"Paste" = "粘贴";
+"Select All" = "全选";
+"Window" = "窗口";
+"Close" = "关闭";
+"Minimize" = "最小化";

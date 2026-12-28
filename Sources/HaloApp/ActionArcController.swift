@@ -187,12 +187,12 @@ final class ActionArcController {
         windowRaiseTask = nil
     }
 
-    /// Picks the live `.regular` process for `bundleID` when available,
-    /// falling back to any non-terminated process so background helper
-    /// processes (`.prohibited` / `.accessory`) or exiting instances do not
-    /// hijack the fullscreen AX query.
+    /// Picks the primary non-self live Action Arc target process for `bundleID`
+    /// (`.regular`, falling back to `.accessory`, never `.prohibited` or Halo
+    /// itself) so background helper processes or Halo's own PID never hijack
+    /// the fullscreen AX query.
     private static func liveProcessIdentifier(forBundleID bundleID: String) -> pid_t? {
-        NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.processIdentifier
+        NSWorkspaceArcRuntime.primaryArcTarget(forBundleID: bundleID)?.processIdentifier
     }
 
     /// Builds an `ActiveArc` snapshot — chip list and AX trust — for a

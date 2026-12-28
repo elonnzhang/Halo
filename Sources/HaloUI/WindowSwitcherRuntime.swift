@@ -320,7 +320,7 @@ public struct AXWindowRuntime: WindowRuntime {
     }
 
     private static func applicationElement(bundleID: String, timeout: TimeInterval) -> AXUIElement? {
-        guard let pid = NSRunningApplication.haloLiveInstance(forBundleID: bundleID)?.processIdentifier,
+        guard let pid = NSWorkspaceArcRuntime.primaryArcTarget(forBundleID: bundleID)?.processIdentifier,
               pid > 0 else {
             return nil
         }

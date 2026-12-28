@@ -709,4 +709,107 @@ final class HaloWindowDismissTests: XCTestCase {
         XCTAssertTrue(filtered[0] === normalWindow)
         XCTAssertTrue(filtered[1] === secondNormalWindow)
     }
+
+    // MARK: - Ripple lifecycle & non-lazy teardown (F3)
+
+    func test_cancelRipple_doesNotLazilyAllocateRipplePanel() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        let window = HaloWindow(state: state)
+
+        XCTAssertFalse(window.hasAllocatedRipplePanel)
+        XCTAssertFalse(window.hasActiveRippleDismissTask)
+
+        window.cancelRipple()
+        XCTAssertFalse(window.hasAllocatedRipplePanel, "cancelRipple must not lazily instantiate ripplePanel")
+        XCTAssertFalse(window.hasActiveRippleDismissTask)
+
+        window.dismiss(animated: false)
+        XCTAssertFalse(window.hasAllocatedRipplePanel, "non-animated dismiss must not lazily instantiate ripplePanel")
+        XCTAssertFalse(window.hasActiveRippleDismissTask)
+    }
+
+    func test_dismissNonAnimated_immediatelyOrdersOutActiveRippleAndCancelsTask() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        state.artwork.theme.ripple = true
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = false
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let color = IdentityColor(lightness: 0.62, chroma: 0.20, hue: 220)
+        window.fireRipple(color: color)
+        XCTAssertTrue(window.hasAllocatedRipplePanel)
+        XCTAssertTrue(window.ripplePanel.isVisible)
+        XCTAssertTrue(window.hasActiveRippleDismissTask)
+
+        window.dismiss(animated: false)
+        XCTAssertFalse(window.ripplePanel.isVisible, "dismiss(animated: false) must immediately order out active ripple")
+        XCTAssertFalse(window.hasActiveRippleDismissTask, "dismiss(animated: false) must cancel rippleDismissTask")
+    }
+
+    func test_summon_clearsActiveRipple() throws {
+        ensureHeadlessAppKit()
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            throw XCTSkip("No screen available for HaloWindow.summon test")
+        }
+        let priorVirtualPointer = ProcessInfo.processInfo.environment["HALO_VIRTUAL_POINTER"]
+        setenv("HALO_VIRTUAL_POINTER", "1", 1)
+        defer {
+            if let priorVirtualPointer {
+                setenv("HALO_VIRTUAL_POINTER", priorVirtualPointer, 1)
+            } else {
+                unsetenv("HALO_VIRTUAL_POINTER")
+            }
+        }
+
+        let state = HaloState()
+        state.artwork.theme.ripple = true
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = false
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let color = IdentityColor(lightness: 0.62, chroma: 0.20, hue: 220)
+        window.fireRipple(color: color)
+        XCTAssertTrue(window.ripplePanel.isVisible)
+        XCTAssertTrue(window.hasActiveRippleDismissTask)
+
+        let anchor = CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY)
+        window.summon(at: anchor)
+        XCTAssertFalse(window.ripplePanel.isVisible, "summon must immediately clear any active ripple")
+        XCTAssertFalse(window.hasActiveRippleDismissTask, "summon must cancel any pending rippleDismissTask")
+    }
+
+    func test_fireRipple_staysVisibleAcrossAnimatedDismiss_andReusesSinglePanel() {
+        ensureHeadlessAppKit()
+        let state = HaloState()
+        state.artwork.theme.ripple = true
+        state.phase = .committing(0)
+        let window = HaloWindow(state: state)
+        window.reduceMotionOverride = false
+        addTeardownBlock { window.dismiss(animated: false) }
+
+        let color = IdentityColor(lightness: 0.62, chroma: 0.20, hue: 24)
+        window.fireRipple(color: color)
+        let firstPanel = window.ripplePanel
+        XCTAssertTrue(firstPanel.isVisible)
+        XCTAssertTrue(window.hasActiveRippleDismissTask)
+
+        // Normal commit path calls dismiss(animated: true) right after fireRipple;
+        // the ripple must stay visible and its dismiss task must remain armed.
+        window.dismiss(animated: true, restorePreviousFront: false)
+        XCTAssertTrue(firstPanel.isVisible, "dismiss(animated: true) must preserve an active commit ripple")
+        XCTAssertTrue(window.hasActiveRippleDismissTask, "dismiss(animated: true) must not cancel rippleDismissTask")
+
+        // A second fireRipple reuses the exact same ripplePanel instance.
+        window.fireRipple(color: IdentityColor(lightness: 0.62, chroma: 0.20, hue: 240))
+        XCTAssertTrue(window.ripplePanel === firstPanel, "subsequent ripples must reuse one ripple panel")
+        XCTAssertTrue(firstPanel.isVisible)
+        XCTAssertTrue(window.hasActiveRippleDismissTask)
+
+        // Non-animated teardown cleans it up deterministically.
+        window.dismiss(animated: false)
+        XCTAssertFalse(firstPanel.isVisible)
+        XCTAssertFalse(window.hasActiveRippleDismissTask)
+    }
 }

@@ -280,12 +280,21 @@ public final class HaloState: ObservableObject {
     public func showArc(_ arc: ActiveArc) {
         guard phase != .hidden, !arc.chips.isEmpty else { return }
         if case .committing = phase { return }
-        var arc = arc
-        arc.onSelectWindow = { [weak self] windowID, bundleID in
+        var presented = ActiveArc(
+            slotIndex: arc.slotIndex,
+            bundleID: arc.bundleID,
+            appName: arc.appName,
+            chips: arc.chips,
+            appIsFullscreen: arc.appIsFullscreen,
+            axGranted: arc.axGranted,
+            sessionID: UUID()
+        )
+        presented.windows = arc.windows
+        presented.onSelectWindow = { [weak self] windowID, bundleID in
             self?.onSelectArcWindow?(windowID, bundleID)
         }
-        activeArcOriginSlotIndex = arc.slotIndex
-        activeArc = arc
+        activeArcOriginSlotIndex = presented.slotIndex
+        activeArc = presented
         arcHoverChip = nil
         arcSelectedWindowIndex = nil
     }
@@ -304,14 +313,15 @@ public final class HaloState: ObservableObject {
               arc.appIsFullscreen != isFullscreen
         else { return }
         // `ActiveArc.appIsFullscreen` is a `let`; rebuild the snapshot and
-        // carry over the mutable fields.
+        // preserve its presentation `sessionID` and mutable fields.
         var updated = ActiveArc(
             slotIndex: arc.slotIndex,
             bundleID: arc.bundleID,
             appName: arc.appName,
             chips: arc.chips,
             appIsFullscreen: isFullscreen,
-            axGranted: arc.axGranted
+            axGranted: arc.axGranted,
+            sessionID: arc.sessionID
         )
         updated.windows = arc.windows
         updated.onSelectWindow = arc.onSelectWindow
@@ -368,7 +378,8 @@ public final class HaloState: ObservableObject {
                         appName: arc.appName,
                         chips: arc.chips,
                         appIsFullscreen: arc.appIsFullscreen,
-                        axGranted: arc.axGranted
+                        axGranted: arc.axGranted,
+                        sessionID: arc.sessionID
                     )
                     updated.windows = arc.windows
                     updated.onSelectWindow = arc.onSelectWindow

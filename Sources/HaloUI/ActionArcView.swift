@@ -56,6 +56,10 @@ public struct ActionArcView: View {
         )
     }
 
+    internal static func arcViewIdentity(for arc: ActiveArc) -> UUID {
+        arc.sessionID
+    }
+
     internal static func resolvedSectorCount(
         override: Int?,
         prefsSlotCount: Int
@@ -129,11 +133,11 @@ public struct ActionArcView: View {
             // macOS 26+ while keeping crisp text in High Contrast and legacy.
             windowShelfLayer(canvasDiameter: canvasDiameter)
         }
-        // Remount the whole arc when re-anchoring to a different slot so
-        // the chip pop-in animation replays — gives the user a visible
-        // "now we're on a different app's arc" cue rather than a
-        // silent swap that looks like nothing happened.
-        .id("arc-\(arc.slotIndex)-\(arc.bundleID)")
+        // Key view identity on `sessionID` so actively opening or re-anchoring
+        // to a different app remounts and replays the chip pop-in animation,
+        // while live background slot shifts (e.g. `.runningDockApps`) keep the
+        // arc mounted and follow smoothly without tearing down `ActionArcView`.
+        .id(Self.arcViewIdentity(for: arc))
         .frame(width: canvasDiameter,
                height: canvasDiameter)
     }

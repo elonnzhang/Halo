@@ -69,6 +69,12 @@ public enum ArcChip: Equatable, Sendable {
 /// so render decisions (toggle icon, gated state) don't depend on
 /// re-querying the target app on every redraw.
 public struct ActiveArc: Equatable, Sendable {
+    /// Stable identity for one Action Arc presentation session. Preserved
+    /// across in-place async updates (fullscreen state, window capsules) and
+    /// live background slot shifts so `ActionArcView` stays mounted instead of
+    /// replaying its entrance animation; regenerated when a fresh arc opens.
+    /// Excluded from `Equatable` so equality compares semantic snapshot fields.
+    public let sessionID: UUID
     public let slotIndex: Int
     public let bundleID: String
     public let appName: String
@@ -93,8 +99,10 @@ public struct ActiveArc: Equatable, Sendable {
         appName: String,
         chips: [ArcChip],
         appIsFullscreen: Bool,
-        axGranted: Bool
+        axGranted: Bool,
+        sessionID: UUID = UUID()
     ) {
+        self.sessionID = sessionID
         self.slotIndex = slotIndex
         self.bundleID = bundleID
         self.appName = appName

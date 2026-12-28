@@ -210,6 +210,20 @@ public enum StudioArtworkHydrationPolicy {
 /// Pure policy for seeding and applying running-app states to Studio wheel slots
 /// without blocking `@MainActor` on synchronous `NSRunningApplication` IPC.
 public enum StudioSlotRunStatePolicy {
+    public enum RunningNotificationAction: Equatable, Sendable {
+        case refreshSlotsAndDock
+        case refreshRunningStatesOnly
+    }
+
+    public static func runningNotificationAction(
+        for slotSource: ProfileSlotSource
+    ) -> RunningNotificationAction {
+        switch slotSource {
+        case .runningDockApps: return .refreshSlotsAndDock
+        case .usageAndPins: return .refreshRunningStatesOnly
+        }
+    }
+
     public enum RunState: Equatable, Sendable {
         case empty
         case running

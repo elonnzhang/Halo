@@ -764,6 +764,58 @@ final class HaloStateArcTests: XCTestCase {
         state.updateActiveArcWindows(twoWindows, forBundleID: safari.bundleID, slotIndex: 5)
         XCTAssertNil(state.activeArc)
     }
+
+    // MARK: - Stable ActiveArc.sessionID & ActionArcView identity
+
+    func test_activeArcSessionID_staysStableAcrossSlotShiftAndFullscreenUpdate_andResetsOnNewShowArc() throws {
+        let state = HaloState()
+        state.slotCount = 5
+        state.slots = makeSlots(["com.a", "com.b", "com.c", "com.d", "com.test.app"])
+        state.phase = .hovering(4)
+
+        let openingTemplate = makeArc(slot: 4)
+        state.showArc(openingTemplate)
+        let initialArc = try XCTUnwrap(state.activeArc)
+        let initialSessionID = initialArc.sessionID
+        XCTAssertEqual(ActionArcView.arcViewIdentity(for: initialArc), initialSessionID)
+
+        // Background `.runningDockApps` slot shift (4 -> 2) preserves sessionID and view identity.
+        state.slotCount = 4
+        state.slots = makeSlots(["com.a", "com.b", "com.test.app", "com.d"])
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+        let shiftedArc = try XCTUnwrap(state.activeArc)
+        XCTAssertEqual(shiftedArc.slotIndex, 2)
+        XCTAssertEqual(shiftedArc.sessionID, initialSessionID)
+        XCTAssertEqual(ActionArcView.arcViewIdentity(for: shiftedArc), initialSessionID)
+
+        // Async fullscreen update (carrying original slot 4) preserves sessionID and view identity.
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 4)
+        let fullscreenArc = try XCTUnwrap(state.activeArc)
+        XCTAssertTrue(fullscreenArc.appIsFullscreen)
+        XCTAssertEqual(fullscreenArc.sessionID, initialSessionID)
+        XCTAssertEqual(ActionArcView.arcViewIdentity(for: fullscreenArc), initialSessionID)
+
+        // Async window-capsule update also preserves sessionID.
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 2)
+        let windowedArc = try XCTUnwrap(state.activeArc)
+        XCTAssertEqual(windowedArc.windows, twoWindows)
+        XCTAssertEqual(windowedArc.sessionID, initialSessionID)
+        XCTAssertEqual(ActionArcView.arcViewIdentity(for: windowedArc), initialSessionID)
+
+        // Actively opening a new arc via `showArc` allocates a fresh sessionID so the entrance animation replays.
+        state.showArc(makeArc(slot: 1))
+        let reanchoredArc = try XCTUnwrap(state.activeArc)
+        XCTAssertEqual(reanchoredArc.slotIndex, 1)
+        XCTAssertNotEqual(reanchoredArc.sessionID, initialSessionID)
+        XCTAssertNotEqual(ActionArcView.arcViewIdentity(for: reanchoredArc), initialSessionID)
+
+        // Re-showing even the exact same `ActiveArc` struct value produces a brand-new sessionID.
+        let secondSessionID = reanchoredArc.sessionID
+        state.showArc(reanchoredArc)
+        let reshownArc = try XCTUnwrap(state.activeArc)
+        XCTAssertNotEqual(reshownArc.sessionID, secondSessionID)
+        XCTAssertNotEqual(ActionArcView.arcViewIdentity(for: reshownArc), secondSessionID)
+    }
 }
 
 @MainActor

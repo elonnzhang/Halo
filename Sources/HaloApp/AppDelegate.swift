@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `GridModeController` (`enterGridMode` / `leaveGridMode`).
     private var gridWindow: HaloGridWindow!
     private var menuBar: MenuBarController!
+    private var mainMenuCoordinator: HaloMainMenuCoordinator?
     private var hotkey: HaloHotkey!
     private var onboarding = OnboardingOverlay()
     private var welcome = WelcomeWindowController()
@@ -177,6 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pausedForOnboarding = false
     private var pausedForHotkeyCapture = false
     private var triggersPaused: Bool { pausedForOnboarding || pausedForHotkeyCapture }
+    private var isCapturingHotkey: Bool {
+        pausedForHotkeyCapture || (NSApp?.keyWindow?.firstResponder is KeyCaptureView)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         PerfSignpost.measure("applicationDidFinishLaunching") {
@@ -328,6 +332,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.openPractice()
             },
             onQuit: { NSApp.terminate(nil) }
+        )
+        mainMenuCoordinator = HaloMainMenu.install(
+            isLauncherOverlayActive: { [weak self] in
+                guard let self else { return false }
+                return !LauncherAutoSwitchDeferralPolicy.isLauncherFullyHidden(
+                    isPhaseHidden: self.state.phase == .hidden,
+                    isGridMode: self.state.isGridMode
+                )
+            },
+            isCapturingHotkey: { [weak self] in
+                self?.isCapturingHotkey ?? false
+            },
+            isWelcomePresented: { [weak self] in
+                self?.welcome.isPresented ?? false
+            },
+            onOpenSettings: { [weak self] in
+                self?.openSettings()
+            }
         )
 
         hotkey = HaloHotkey()
@@ -1082,13 +1104,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         launchedBundleID: bid,
                         isLaunchedRegularAlive: isAlive
                     )
-                } else if LauncherSlotRefreshPolicy.shouldDeferRefresh(
-                    isLaunchCommitInFlight: self.launchCommitTask != nil,
-                    isGridMode: self.state.isGridMode
-                ) {
-                    self.pendingSlotRefresh = true
                 } else {
-                    self.refreshSlotRunStates()
+                    if LauncherSlotRefreshPolicy.shouldDeferRefresh(
+                        isLaunchCommitInFlight: self.launchCommitTask != nil,
+                        isGridMode: self.state.isGridMode
+                    ) {
+                        self.pendingSlotRefresh = true
+                    } else {
+                        self.refreshSlotRunStates()
+                    }
+                    NotificationCenter.default.post(
+                        name: Self.runningDockAppsDidChangeNotification,
+                        object: nil
+                    )
                 }
             }
         }
@@ -1309,15 +1337,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 state.gridState.runningBundleIDs = Self.regularRunningBundleIDs()
             }
         }
+        defer {
+            NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
+        }
         let hasDynamicProfile = prefs.profiles.contains { $0.slotSource == .runningDockApps }
         if LauncherSlotRefreshPolicy.shouldDeferRefresh(
             isLaunchCommitInFlight: launchCommitTask != nil,
             isGridMode: state.isGridMode
         ) {
             pendingSlotRefresh = true
-            if hasDynamicProfile {
-                NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
-            }
             return
         }
         guard hasDynamicProfile else {
@@ -1330,7 +1358,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             refreshLayoutEnvelope()
             refreshSlotRunStates()
         }
-        NotificationCenter.default.post(name: Self.runningDockAppsDidChangeNotification, object: nil)
     }
 
     /// Re-derive each occupied slot's running dot without re-resolving the
@@ -1346,8 +1373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var changed = false
         for index in updated.indices {
             guard let app = updated[index].app, updated[index].runState != .empty else { continue }
-            let isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
-                .contains(where: { !$0.isTerminated })
+            let isRunning = NSRunningApplication.haloLiveInstance(forBundleID: app.bundleID) != nil
             let next: HaloSlot.RunState
             switch (updated[index].runState, isRunning) {
             case (_, true): next = .running
@@ -1381,8 +1407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 changed = true
                 continue
             }
-            let isRunning = NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID)
-                .contains(where: { !$0.isTerminated })
+            let isRunning = NSRunningApplication.haloLiveInstance(forBundleID: app.bundleID) != nil
             updated[index].runState = isRunning ? .running : .launchable
             changed = true
         }

@@ -221,10 +221,14 @@ private struct StudioEditor: View {
             model.syncProfiles(profiles, isWindowOpen: isWindowOpen())
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.runningDockAppsDidChangeNotification)) { _ in
-            guard isWindowOpen() else { return }
-            if let profile = prefs.profiles.first(where: { $0.id == model.profileID }),
-               profile.slotSource == .runningDockApps {
+            guard isWindowOpen(),
+                  let profile = prefs.profiles.first(where: { $0.id == model.profileID })
+            else { return }
+            switch StudioSlotRunStatePolicy.runningNotificationAction(for: profile.slotSource) {
+            case .refreshSlotsAndDock:
                 model.refreshSlots(profile)
+            case .refreshRunningStatesOnly:
+                model.refreshRunningStatesForCurrentSlots()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.usageHistoryDidResetNotification)) { _ in

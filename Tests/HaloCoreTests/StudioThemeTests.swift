@@ -809,4 +809,16 @@ final class StudioThemeTests: XCTestCase {
             ]
         )
     }
+
+    func testStudioSlotRunStatePolicyRunningNotificationActionCoversAllSlotSources() {
+        for source in ProfileSlotSource.allCases {
+            let action = StudioSlotRunStatePolicy.runningNotificationAction(for: source)
+            switch source {
+            case .runningDockApps:
+                XCTAssertEqual(action, .refreshSlotsAndDock)
+            case .usageAndPins:
+                XCTAssertEqual(action, .refreshRunningStatesOnly)
+            }
+        }
+    }
 }

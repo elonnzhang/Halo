@@ -792,6 +792,20 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    func refreshRunningStatesForCurrentSlots() {
+        guard isWindowOpen else { return }
+        var seen = Set<String>()
+        var distinctIDs: [String] = []
+        for slot in sourceSlots {
+            guard let bundleID = slot.app?.bundleID, !bundleID.isEmpty else { continue }
+            if seen.insert(bundleID).inserted {
+                distinctIDs.append(bundleID)
+            }
+        }
+        guard !distinctIDs.isEmpty else { return }
+        scheduleRunningStateRefresh(for: profileID, bundleIDs: distinctIDs)
+    }
+
     private func scheduleRunningStateRefresh(for targetProfileID: UUID, bundleIDs: [String]) {
         cancelRunningStateRefresh()
         let generation = runningStateRefreshGeneration
@@ -801,9 +815,7 @@ final class StudioModel: ObservableObject {
                 live.reserveCapacity(bundleIDs.count)
                 for bundleID in bundleIDs {
                     if Task.isCancelled { return live }
-                    if NSRunningApplication
-                        .runningApplications(withBundleIdentifier: bundleID)
-                        .contains(where: { !$0.isTerminated }) {
+                    if NSRunningApplication.haloLiveInstance(forBundleID: bundleID) != nil {
                         live.insert(bundleID)
                     }
                 }

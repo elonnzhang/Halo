@@ -45,6 +45,38 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
         return live.filter { $0.activationPolicy == .accessory }
     }
 
+    /// Selects the primary live running instance for `bundleID`:
+    /// - Trims `bundleID` and returns `nil` when blank.
+    /// - Excludes terminated processes, invalid PIDs (`<= 0`), and `.prohibited`
+    ///   background daemons/helpers.
+    /// - Prefers the first live `.regular` instance, falling back to the first
+    ///   live `.accessory` instance (never `.prohibited`).
+    /// Does not exclude Halo's own bundle ID because `haloLiveInstance` is a
+    /// general process lookup.
+    internal static func selectLiveRunningTarget(
+        bundleID: String,
+        candidates: [ArcProcessCandidate]
+    ) -> ArcProcessCandidate? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let live = candidates.filter {
+            !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy != .prohibited
+        }
+        return live.first(where: { $0.activationPolicy == .regular })
+            ?? live.first(where: { $0.activationPolicy == .accessory })
+    }
+
+    /// Picks the primary live Action Arc target application for `bundleID`:
+    /// trims `bundleID`, excludes Halo's own bundle ID (case-insensitively),
+    /// excludes terminated / non-positive PID / `.prohibited` daemons, and
+    /// prefers `.regular` before `.accessory`.
+    public static func primaryArcTarget(
+        forBundleID bundleID: String,
+        selfBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> NSRunningApplication? {
+        runningTargetApps(for: bundleID, selfBundleID: selfBundleID).first
+    }
+
     public func quit(bundleID: String) -> Bool {
         let targets = targetRunningApps(for: bundleID)
         guard !targets.isEmpty else { return false }
@@ -73,8 +105,20 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
     }
 
     private func targetRunningApps(for bundleID: String) -> [NSRunningApplication] {
+        Self.runningTargetApps(for: bundleID, selfBundleID: Bundle.main.bundleIdentifier)
+    }
+
+    private static func runningTargetApps(
+        for bundleID: String,
+        selfBundleID: String?
+    ) -> [NSRunningApplication] {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+        if let selfID = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !selfID.isEmpty,
+           trimmed.caseInsensitiveCompare(selfID) == .orderedSame {
+            return []
+        }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed)
         guard !running.isEmpty else { return [] }
         let candidates = running.map {
@@ -84,9 +128,9 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
                 activationPolicy: $0.activationPolicy
             )
         }
-        let selected = Self.selectTargets(
+        let selected = selectTargets(
             bundleID: trimmed,
-            selfBundleID: Bundle.main.bundleIdentifier,
+            selfBundleID: selfBundleID,
             candidates: candidates
         )
         guard !selected.isEmpty else { return [] }
@@ -106,13 +150,32 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
 
 extension NSRunningApplication {
     /// Picks the live `.regular` process with a valid BSD PID for `bundleID`
-    /// when available, falling back to any non-terminated process with a valid
-    /// PID so background helper processes or exiting instances never hijack
-    /// Action Arc fullscreen queries, toggles, or window lists.
+    /// when available, falling back to a live `.accessory` process with a
+    /// valid PID so `.prohibited` background helpers/daemons or exiting
+    /// instances never hijack process lookups.
     public static func haloLiveInstance(forBundleID bundleID: String) -> NSRunningApplication? {
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-        return running.first(where: { !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy == .regular })
-            ?? running.first(where: { !$0.isTerminated && $0.processIdentifier > 0 })
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed)
+        guard !running.isEmpty else { return nil }
+        let candidates = running.map {
+            NSWorkspaceArcRuntime.ArcProcessCandidate(
+                processIdentifier: $0.processIdentifier,
+                isTerminated: $0.isTerminated,
+                activationPolicy: $0.activationPolicy
+            )
+        }
+        guard let selected = NSWorkspaceArcRuntime.selectLiveRunningTarget(
+            bundleID: trimmed,
+            candidates: candidates
+        ) else {
+            return nil
+        }
+        return zip(running, candidates).first(where: {
+            !$0.1.isTerminated
+                && $0.1.processIdentifier == selected.processIdentifier
+                && $0.1.activationPolicy == selected.activationPolicy
+        })?.0
     }
 }
 

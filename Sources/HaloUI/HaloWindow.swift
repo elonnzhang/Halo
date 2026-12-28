@@ -26,9 +26,26 @@ public final class HaloWindow {
     internal var previousFrontApp: NSRunningApplication?
     /// One ripple panel reused by every commit: building a panel and its
     /// hosting view costs ~1.6 ms on the path between release and switch.
-    internal private(set) lazy var ripplePanel: NSPanel = makeRipplePanel()
+    /// Stored behind an optional backing field so teardown/cancel paths never
+    /// lazily instantiate an AppKit panel.
+    nonisolated(unsafe) private var ripplePanelStorage: NSPanel?
+    internal var ripplePanel: NSPanel {
+        if let existing = ripplePanelStorage {
+            return existing
+        }
+        let panel = makeRipplePanel()
+        ripplePanelStorage = panel
+        return panel
+    }
+    internal var hasAllocatedRipplePanel: Bool {
+        ripplePanelStorage != nil
+    }
+    internal var hasActiveRippleDismissTask: Bool {
+        rippleDismissTask != nil
+    }
     private let rippleHost = NSHostingView(rootView: AnyView(EmptyView()))
     private var rippleGeneration: UInt = 0
+    nonisolated(unsafe) private var rippleDismissTask: Task<Void, Never>?
     /// Halo windows other than the Halo panel that were visible at summon
     /// time and have been ordered-out to keep them from riding up with the
     /// overlay on macOS 12 / 13. macOS 14+ uses the targeted `NSApp.activate()`
@@ -295,20 +312,24 @@ public final class HaloWindow {
     private struct TeardownHandles: @unchecked Sendable {
         let timer: Timer?
         let screenObserver: NSObjectProtocol?
+        let ripplePanel: NSPanel?
     }
 
     deinit {
         dismissDeadlineTask?.cancel()
+        rippleDismissTask?.cancel()
         let handles = TeardownHandles(
             timer: cursorTimer,
-            screenObserver: screenObserver
+            screenObserver: screenObserver,
+            ripplePanel: ripplePanelStorage
         )
-        guard handles.timer != nil || handles.screenObserver != nil else { return }
+        guard handles.timer != nil || handles.screenObserver != nil || handles.ripplePanel != nil else { return }
         let cleanup: @MainActor () -> Void = {
             if let observer = handles.screenObserver {
                 NotificationCenter.default.removeObserver(observer)
             }
             handles.timer?.invalidate()
+            handles.ripplePanel?.orderOut(nil)
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated(cleanup)
@@ -416,6 +437,7 @@ public final class HaloWindow {
         state.summonProgress = reduceMotion ? 1 : 0
         state.dismissProgress = 0
 
+        cancelRipple()
         cancelDismissDeadline()
         pendingDismissPresentation = nil
         presentation &+= 1
@@ -585,6 +607,7 @@ public final class HaloWindow {
         } else {
             // Bump presentation first so any in-flight animated dismiss
             // completion handler is invalidated before cancelling its fade.
+            cancelRipple()
             cancelDismissDeadline()
             pendingDismissPresentation = nil
             presentation &+= 1
@@ -630,6 +653,8 @@ public final class HaloWindow {
 
     public func fireRipple(color: IdentityColor) {
         guard state.artwork.theme.ripple, !reduceMotion else { return }
+        rippleDismissTask?.cancel()
+        rippleDismissTask = nil
         let rippleSize: CGFloat = 1200
         let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
         let rect = NSRect(x: center.x - rippleSize / 2,
@@ -644,13 +669,25 @@ public final class HaloWindow {
         rippleHost.rootView = AnyView(RippleView(color: color).id(generation))
         win.orderFrontRegardless()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self, weak win] in
+        rippleDismissTask = Task { @MainActor [weak self, weak win] in
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            guard !Task.isCancelled else { return }
             guard let self else {
                 win?.orderOut(nil)
                 return
             }
             guard self.rippleGeneration == generation else { return }
+            self.rippleDismissTask = nil
             win?.orderOut(nil)
+        }
+    }
+
+    internal func cancelRipple() {
+        rippleDismissTask?.cancel()
+        rippleDismissTask = nil
+        rippleGeneration &+= 1
+        if let existing = ripplePanelStorage {
+            existing.orderOut(nil)
         }
     }
 

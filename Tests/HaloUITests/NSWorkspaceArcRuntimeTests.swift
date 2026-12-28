@@ -111,4 +111,123 @@ final class NSWorkspaceArcRuntimeTests: XCTestCase {
 
         XCTAssertTrue(selected.isEmpty)
     }
+
+    // MARK: - selectLiveRunningTarget & primaryArcTarget
+
+    func testSelectLiveRunningTargetReturnsNilForBlankOrWhitespaceBundleID() {
+        let candidates = [
+            Candidate(processIdentifier: 601, isTerminated: false, activationPolicy: .regular),
+            Candidate(processIdentifier: 602, isTerminated: false, activationPolicy: .accessory),
+        ]
+
+        XCTAssertNil(
+            NSWorkspaceArcRuntime.selectLiveRunningTarget(
+                bundleID: "",
+                candidates: candidates
+            )
+        )
+        XCTAssertNil(
+            NSWorkspaceArcRuntime.selectLiveRunningTarget(
+                bundleID: "  \t\n ",
+                candidates: candidates
+            )
+        )
+    }
+
+    func testSelectLiveRunningTargetPrefersFirstRegularAndTrimsBundleID() {
+        let regularFirst = Candidate(processIdentifier: 701, isTerminated: false, activationPolicy: .regular)
+        let regularSecond = Candidate(processIdentifier: 705, isTerminated: false, activationPolicy: .regular)
+        let candidates = [
+            Candidate(processIdentifier: 700, isTerminated: false, activationPolicy: .prohibited),
+            Candidate(processIdentifier: 702, isTerminated: false, activationPolicy: .accessory),
+            Candidate(processIdentifier: 703, isTerminated: true, activationPolicy: .regular),
+            Candidate(processIdentifier: 0, isTerminated: false, activationPolicy: .regular),
+            Candidate(processIdentifier: -5, isTerminated: false, activationPolicy: .regular),
+            regularFirst,
+            regularSecond,
+        ]
+
+        let selected = NSWorkspaceArcRuntime.selectLiveRunningTarget(
+            bundleID: "  com.example.app \n",
+            candidates: candidates
+        )
+
+        XCTAssertEqual(selected, regularFirst)
+    }
+
+    func testSelectLiveRunningTargetFallsBackToFirstAccessoryWhenNoRegularExists() {
+        let accessoryFirst = Candidate(processIdentifier: 801, isTerminated: false, activationPolicy: .accessory)
+        let accessorySecond = Candidate(processIdentifier: 804, isTerminated: false, activationPolicy: .accessory)
+        let candidates = [
+            Candidate(processIdentifier: 800, isTerminated: false, activationPolicy: .prohibited),
+            Candidate(processIdentifier: 802, isTerminated: true, activationPolicy: .regular),
+            Candidate(processIdentifier: 0, isTerminated: false, activationPolicy: .accessory),
+            Candidate(processIdentifier: -2, isTerminated: false, activationPolicy: .accessory),
+            accessoryFirst,
+            accessorySecond,
+        ]
+
+        let selected = NSWorkspaceArcRuntime.selectLiveRunningTarget(
+            bundleID: "com.example.menubar",
+            candidates: candidates
+        )
+
+        XCTAssertEqual(selected, accessoryFirst)
+    }
+
+    func testSelectLiveRunningTargetExcludesProhibitedTerminatedAndNonPositivePID() {
+        let candidates = [
+            Candidate(processIdentifier: 901, isTerminated: false, activationPolicy: .prohibited),
+            Candidate(processIdentifier: 902, isTerminated: true, activationPolicy: .regular),
+            Candidate(processIdentifier: 903, isTerminated: true, activationPolicy: .accessory),
+            Candidate(processIdentifier: 0, isTerminated: false, activationPolicy: .regular),
+            Candidate(processIdentifier: -12, isTerminated: false, activationPolicy: .accessory),
+        ]
+
+        XCTAssertNil(
+            NSWorkspaceArcRuntime.selectLiveRunningTarget(
+                bundleID: "com.example.helper",
+                candidates: candidates
+            )
+        )
+    }
+
+    func testPrimaryArcTargetExcludesSelfBundleIDAndBlankTargets() {
+        XCTAssertNil(
+            NSWorkspaceArcRuntime.primaryArcTarget(
+                forBundleID: "   \n\t ",
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertNil(
+            NSRunningApplication.haloLiveInstance(forBundleID: "   \n\t ")
+        )
+
+        // Finder is a standard running regular app on macOS; verify self-exclusion
+        // blocks it when `selfBundleID` matches (case-insensitively and whitespace-padded),
+        // while a non-matching `selfBundleID` resolves the live Finder process.
+        if let finder = NSRunningApplication.haloLiveInstance(forBundleID: "com.apple.finder") {
+            XCTAssertGreaterThan(finder.processIdentifier, 0)
+            XCTAssertNotEqual(finder.activationPolicy, .prohibited)
+
+            XCTAssertNil(
+                NSWorkspaceArcRuntime.primaryArcTarget(
+                    forBundleID: "com.apple.finder",
+                    selfBundleID: "com.apple.finder"
+                )
+            )
+            XCTAssertNil(
+                NSWorkspaceArcRuntime.primaryArcTarget(
+                    forBundleID: "  COM.APPLE.FINDER \t",
+                    selfBundleID: " com.apple.finder "
+                )
+            )
+
+            let resolved = NSWorkspaceArcRuntime.primaryArcTarget(
+                forBundleID: "  com.apple.finder  ",
+                selfBundleID: "com.halo.launcher"
+            )
+            XCTAssertEqual(resolved?.processIdentifier, finder.processIdentifier)
+        }
+    }
 }
