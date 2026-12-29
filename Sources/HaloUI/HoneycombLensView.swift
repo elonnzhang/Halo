@@ -15,16 +15,24 @@ struct HoneycombLensView: View {
     @ObservedObject private var prefs = AppPreferences.shared
     let active: Bool
     let topSafeInset: CGFloat
+    let reduceTransparencyOverride: Bool?
     let onCommit: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @GestureState private var isDragGestureActive = false
 
-    /// High Contrast and appearance tokens for the ALL empty search results
-    /// state and its interactive action capsules.
+    private var reduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
+    }
+
+    /// High Contrast, Reduce Transparency, and appearance tokens for the ALL
+    /// empty search results state and its interactive action capsules.
     internal struct EmptyStateChromeStyle: Equatable, Sendable {
+        let usesTranslucentMaterial: Bool
+        let actionOpaqueBackingOpacity: Double
         let iconOpacity: Double
         let titleOpacity: Double
         let queryOpacity: Double
@@ -40,14 +48,42 @@ struct HoneycombLensView: View {
 
     /// Resolves foreground ink, shortcut keycap contrast, and action capsule
     /// backing/border tokens for `emptySearchView`. Preserves the default
-    /// appearance when `highContrast == false` and aligns with
-    /// `HoneycombGridView.capsuleChromeStyle` when `highContrast == true`.
+    /// appearance when `highContrast == false && reduceTransparency == false`,
+    /// switches to an opaque dark capsule when `reduceTransparency == true`,
+    /// and aligns with `HoneycombGridView.capsuleChromeStyle` when
+    /// `highContrast == true`.
     internal static func emptyStateChromeStyle(
         highContrast: Bool,
+        reduceTransparency: Bool = false,
         isDark: Bool
     ) -> EmptyStateChromeStyle {
+        if reduceTransparency {
+            let capsule = HoneycombGridView.capsuleChromeStyle(
+                highContrast: highContrast,
+                reduceTransparency: true,
+                isDark: isDark,
+                isActive: true
+            )
+            return EmptyStateChromeStyle(
+                usesTranslucentMaterial: false,
+                actionOpaqueBackingOpacity: capsule.opaqueBackingOpacity,
+                iconOpacity: highContrast ? 0.82 : 0.52,
+                titleOpacity: highContrast ? capsule.primaryInkOpacity : 0.92,
+                queryOpacity: highContrast ? 0.94 : 0.78,
+                secondaryMessageOpacity: highContrast ? capsule.secondaryInkOpacity : 0.68,
+                actionForegroundOpacity: highContrast ? capsule.primaryInkOpacity : 0.96,
+                shortcutBadgeInkOpacity: highContrast ? capsule.secondaryInkOpacity : 0.78,
+                shortcutBadgeFillOpacity: highContrast ? 0.22 : 0.16,
+                actionGlassBackingOpacity: capsule.opaqueBackingOpacity,
+                actionFallbackBackingOpacity: capsule.opaqueBackingOpacity,
+                actionBorderOpacity: capsule.borderOpacity,
+                actionBorderWidth: capsule.borderWidth
+            )
+        }
         if !highContrast {
             return EmptyStateChromeStyle(
+                usesTranslucentMaterial: true,
+                actionOpaqueBackingOpacity: 0.0,
                 iconOpacity: 0.38,
                 titleOpacity: 0.86,
                 queryOpacity: 0.68,
@@ -67,6 +103,8 @@ struct HoneycombLensView: View {
             isActive: true
         )
         return EmptyStateChromeStyle(
+            usesTranslucentMaterial: true,
+            actionOpaqueBackingOpacity: 0.0,
             iconOpacity: 0.82,
             titleOpacity: capsule.primaryInkOpacity,
             queryOpacity: 0.94,
@@ -412,11 +450,13 @@ struct HoneycombLensView: View {
         gridState: GridState,
         active: Bool,
         topSafeInset: CGFloat,
+        reduceTransparencyOverride: Bool? = nil,
         onCommit: @escaping () -> Void
     ) {
         self.gridState = gridState
         self.active = active
         self.topSafeInset = topSafeInset
+        self.reduceTransparencyOverride = reduceTransparencyOverride
         self.onCommit = onCommit
     }
 
@@ -519,8 +559,39 @@ struct HoneycombLensView: View {
         let highContrast = isHighContrast
         let style = Self.emptyStateChromeStyle(
             highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
             isDark: colorScheme == .dark
         )
+        let actionButtons = HStack(spacing: 8) {
+            emptyStateActionButton(
+                title: "Clear search",
+                shortcut: "⌘⌫",
+                style: style,
+                highContrast: highContrast
+            ) {
+                guard Self.canHandleInteraction(
+                    active: active,
+                    committingBundleID: gridState.committingBundleID
+                ) else { return }
+                gridState.clearSearch()
+            }
+
+            if gridState.runningOnlyFilter {
+                emptyStateActionButton(
+                    title: "All applications",
+                    shortcut: "⌘L",
+                    style: style,
+                    highContrast: highContrast
+                ) {
+                    guard Self.canHandleInteraction(
+                        active: active,
+                        committingBundleID: gridState.committingBundleID
+                    ) else { return }
+                    gridState.toggleRunningOnlyFilter()
+                    LiveCurationFeedback.selectionTick()
+                }
+            }
+        }
         VStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 26, weight: .light))
@@ -540,37 +611,13 @@ struct HoneycombLensView: View {
                     .foregroundStyle(Color.white.opacity(style.secondaryMessageOpacity))
             }
 
-            HStack(spacing: 8) {
-                emptyStateActionButton(
-                    title: "Clear search",
-                    shortcut: "⌘⌫",
-                    style: style,
-                    highContrast: highContrast
-                ) {
-                    guard Self.canHandleInteraction(
-                        active: active,
-                        committingBundleID: gridState.committingBundleID
-                    ) else { return }
-                    gridState.clearSearch()
-                }
-
-                if gridState.runningOnlyFilter {
-                    emptyStateActionButton(
-                        title: "All applications",
-                        shortcut: "⌘L",
-                        style: style,
-                        highContrast: highContrast
-                    ) {
-                        guard Self.canHandleInteraction(
-                            active: active,
-                            committingBundleID: gridState.committingBundleID
-                        ) else { return }
-                        gridState.toggleRunningOnlyFilter()
-                        LiveCurationFeedback.selectionTick()
-                    }
+            Group {
+                if style.usesTranslucentMaterial {
+                    actionButtons.compatGlassEffectContainer(spacing: 8)
+                } else {
+                    actionButtons
                 }
             }
-            .compatGlassEffectContainer(spacing: 8)
             .padding(.top, 4)
         }
     }
@@ -619,7 +666,14 @@ struct HoneycombLensView: View {
 
         func body(content: Content) -> some View {
             let shape = Capsule(style: .continuous)
-            if #available(macOS 26.0, *) {
+            if !style.usesTranslucentMaterial {
+                content
+                    .background(
+                        shape
+                            .fill(Color(.sRGB, red: 0.11, green: 0.12, blue: 0.15, opacity: style.actionOpaqueBackingOpacity))
+                            .allowsHitTesting(false)
+                    )
+            } else if #available(macOS 26.0, *) {
                 // Apply `.glassEffect` directly to `content` so macOS 26's
                 // `GlassEffectContainer` keeps button text crisp on top of
                 // the glass instead of frosting over it.

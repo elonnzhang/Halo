@@ -453,6 +453,49 @@ public enum StudioWindowLifecyclePolicy {
         !isImmersive && canEditDraft
     }
 
+    public static func canInteractWithStageWheel(
+        isImmersive: Bool,
+        canEditDraft: Bool,
+        isLoading: Bool,
+        isSaving: Bool,
+        isPresentingModalPanel: Bool,
+        isToolSheetPresented: Bool,
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        if !isImmersive {
+            return canEditDraft
+        }
+        return !isLoading
+            && !isSaving
+            && !isPresentingModalPanel
+            && !isToolSheetPresented
+            && isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+    }
+
+    public static func canInteractWithStageWidgets(
+        isImmersive: Bool,
+        canEditDraft: Bool
+    ) -> Bool {
+        !isImmersive && canEditDraft
+    }
+
+    public static func canMutateInspectorDraft(
+        canEditDraft: Bool
+    ) -> Bool {
+        canEditDraft
+    }
+
+    public static func canEnterContourHandles(
+        canEditDraft: Bool,
+        hasContour: Bool
+    ) -> Bool {
+        canEditDraft && hasContour
+    }
+
     public static func canHandleParentEscape(
         isToolSheetPresented: Bool,
         isPresentingModalPanel: Bool,

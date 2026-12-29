@@ -13,7 +13,10 @@ struct StudioStage: View {
     }
 
     private var mover: ((StudioWidgets.MoveEvent) -> Void)? {
-        guard StudioWidgetDragPolicy.isInteractiveMoveEnabled(
+        guard StudioWindowLifecyclePolicy.canInteractWithStageWidgets(
+            isImmersive: model.immersive,
+            canEditDraft: model.canEditDraft
+        ), StudioWidgetDragPolicy.isInteractiveMoveEnabled(
             isImmersive: model.immersive,
             isWindowOpen: model.isWindowOpen,
             isMiniaturized: model.isMiniaturized,
@@ -53,7 +56,17 @@ struct StudioStage: View {
                         .allowsHitTesting(false)
                 }
 
-                let wheelInteractive = !model.loading && !model.saving
+                let wheelInteractive = StudioWindowLifecyclePolicy.canInteractWithStageWheel(
+                    isImmersive: model.immersive,
+                    canEditDraft: model.canEditDraft,
+                    isLoading: model.loading,
+                    isSaving: model.saving,
+                    isPresentingModalPanel: model.isPresentingModalPanel,
+                    isToolSheetPresented: model.toolSheet,
+                    isWindowOpen: model.isWindowOpen,
+                    isMiniaturized: model.isMiniaturized,
+                    isSystemSuspended: model.isSystemSuspended
+                )
                 let isWheelAnimationPaused = !StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
                     isWindowOpen: model.isWindowOpen,
                     isMiniaturized: model.isMiniaturized,
@@ -99,7 +112,7 @@ struct StudioStage: View {
                     ),
                     onMove: mover
                 )
-                .allowsHitTesting(!model.immersive)
+                .allowsHitTesting(mover != nil)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .clipped()

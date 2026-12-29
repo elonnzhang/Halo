@@ -301,6 +301,7 @@ private struct StudioEditor: View {
     let isWindowOpen: @MainActor () -> Bool
     let togglePreview: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var composerExpanded = false
@@ -345,7 +346,9 @@ private struct StudioEditor: View {
                         model: model,
                         escapeEnabled: !composerFocused && !composerExpanded && model.canEditDraft && !model.generating,
                         petalShortcutsEnabled: !composerFocused && model.canEditDraft
-                    ).frame(width: 324)
+                    )
+                    .frame(width: 324)
+                    .disabled(!model.canEditDraft)
                 }
             }
             .disabled(model.loading || model.saving)
@@ -494,7 +497,23 @@ private struct StudioEditor: View {
         .help(model.immersive ? Text("Exit Fullscreen") : Text("Full-screen preview"))
         .accessibilityLabel(model.immersive ? Text("Exit Fullscreen") : Text("Full-screen preview"))
 
-        if #available(macOS 26.0, *) {
+        if reduceTransparency {
+            button
+                .background(
+                    Circle()
+                        .fill(Color(white: isHighContrast ? 0.06 : 0.12))
+                        .allowsHitTesting(false)
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            .white.opacity(max(style.borderOpacity, isHighContrast ? 0.85 : 0.45)),
+                            lineWidth: max(style.borderWidth, isHighContrast ? 1.5 : 1.0)
+                        )
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
+        } else if #available(macOS 26.0, *) {
             // Keep `.glassEffect` tint-free so AppKit off-screen `cacheDisplay`
             // stays clean, and retain `.interactive()` in High Contrast mode too.
             // Layer the smoked / High Contrast fill plate between button content
@@ -605,13 +624,36 @@ private struct StudioEditor: View {
         let shape = Capsule(style: .circular)
         let isHighContrast = colorSchemeContrast == .increased
         let isDark = colorScheme == .dark
+        let surfaceStyle = OnboardingGeometry.appGlassSurfaceStyle(
+            isDark: isDark,
+            highContrast: isHighContrast,
+            reduceTransparency: reduceTransparency
+        )
         let label = Text("Edited")
             .font(HaloFont.microSemibold)
             .foregroundStyle(isHighContrast ? .primary : .secondary)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
 
-        if isHighContrast {
+        if !surfaceStyle.usesTranslucentGlass {
+            let opaqueBase: Color = isDark
+                ? (isHighContrast ? Color(white: 0.10) : Color(white: 0.16))
+                : Color.white
+            let borderColor: Color = isHighContrast
+                ? (isDark ? .white.opacity(0.65) : .black.opacity(0.55))
+                : (isDark ? .white.opacity(0.24) : .black.opacity(0.20))
+            label
+                .background(
+                    shape
+                        .fill(opaqueBase.opacity(surfaceStyle.opaqueBackingOpacity))
+                        .allowsHitTesting(false)
+                )
+                .overlay(
+                    shape
+                        .strokeBorder(borderColor, lineWidth: surfaceStyle.borderWidth)
+                        .allowsHitTesting(false)
+                )
+        } else if isHighContrast {
             let backingColor: Color = isDark ? .black : .white
             let borderColor: Color = isDark ? .white.opacity(0.60) : .black.opacity(0.48)
             if #available(macOS 26.0, *) {

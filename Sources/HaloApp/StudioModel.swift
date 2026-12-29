@@ -352,7 +352,7 @@ final class StudioModel: ObservableObject {
 
     private var activeWidgetDrag: ActiveWidgetDrag?
     @Published private(set) var widgetDragInvalidationToken: UInt64 = 0
-    @Published var showHandles = false
+    @Published private(set) var showHandles = false
     @Published private(set) var pulse: RippleSignal?
     @Published private(set) var pulseID: UInt64 = 0
     @Published private(set) var stageFocusReset = 0
@@ -373,7 +373,17 @@ final class StudioModel: ObservableObject {
         wheel.onCommit = { [weak self] in
             guard let self else { return }
             defer { self.wheel.phase = .idle }
-            guard !self.loading, !self.saving else { return }
+            guard StudioWindowLifecyclePolicy.canInteractWithStageWheel(
+                isImmersive: self.immersive,
+                canEditDraft: self.canEditDraftLive,
+                isLoading: self.loading,
+                isSaving: self.saving,
+                isPresentingModalPanel: self.isPresentingModalPanel || (NSApp?.modalWindow != nil),
+                isToolSheetPresented: self.toolSheet,
+                isWindowOpen: self.isWindowOpen,
+                isMiniaturized: self.isMiniaturized,
+                isSystemSuspended: self.isSystemSuspended
+            ) else { return }
             guard let index = self.wheel.currentHoverSlot,
                   let slot = LauncherSlotLookupPolicy.slot(
                       withID: index,
@@ -1360,18 +1370,33 @@ final class StudioModel: ObservableObject {
         )
     }
 
-    func set(_ next: StudioTheme, gesture: String? = nil) {
-        guard canEditDraftLive else { return }
+    @discardableResult
+    func set(_ next: StudioTheme, gesture: String? = nil) -> Bool {
+        guard canEditDraftLive else { return false }
         if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
             settleAndInvalidateActiveWidgetDrag()
         }
-        guard next != theme else { return }
+        guard next != theme else { return true }
         cancelInFlightOperations(clearMessage: true)
         draft.edit(next, coalescing: gesture)
         drafts[profileID] = draft
         syncHandlesVisibility(for: next.shape)
         hydrateArtwork(for: profileID, theme: next)
         syncActivityForCurrentDraft(clearingFailed: true)
+        return true
+    }
+
+    func setShowHandles(_ visible: Bool) {
+        if visible {
+            let hasContour = theme.shape == .leaf || theme.shape == .petal
+            guard StudioWindowLifecyclePolicy.canEnterContourHandles(
+                canEditDraft: canEditDraftLive,
+                hasContour: hasContour
+            ) else { return }
+            showHandles = true
+        } else {
+            showHandles = false
+        }
     }
 
     func endGesture() {
@@ -1489,14 +1514,15 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    func edit(gesture: String? = nil, _ body: (inout StudioTheme) -> Void) {
-        guard canEditDraftLive else { return }
+    @discardableResult
+    func edit(gesture: String? = nil, _ body: (inout StudioTheme) -> Void) -> Bool {
+        guard canEditDraftLive else { return false }
         if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
             settleAndInvalidateActiveWidgetDrag()
         }
         var value = theme
         body(&value)
-        set(value, gesture: gesture)
+        return set(value, gesture: gesture)
     }
 
     func binding<Value>(_ key: WritableKeyPath<StudioTheme, Value>, gesture: String? = nil) -> Binding<Value> {

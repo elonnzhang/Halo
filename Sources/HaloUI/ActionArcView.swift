@@ -18,12 +18,14 @@ public struct ActionArcView: View {
     private let ringLayoutOverride: RadialRingLayout?
     private let canvasDiameterOverride: CGFloat?
     private let isHighContrastOverride: Bool?
+    private let reduceTransparencyOverride: Bool?
     private let visibleBounds: CGRect?
     private let onSelectWindowOverride: ((Int, String) -> Void)?
     private let onSelectChip: ((Int) -> Void)?
 
     @ObservedObject private var prefs: AppPreferences = .shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
@@ -54,6 +56,10 @@ public struct ActionArcView: View {
             prefsHighContrast: prefs.highContrastWheel,
             systemContrast: colorSchemeContrast
         )
+    }
+
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
     }
 
     internal static func arcViewIdentity(for arc: ActiveArc) -> UUID {
@@ -92,6 +98,7 @@ public struct ActionArcView: View {
         ringLayout: RadialRingLayout? = nil,
         canvasDiameter: CGFloat? = nil,
         isHighContrast: Bool? = nil,
+        reduceTransparencyOverride: Bool? = nil,
         visibleBounds: CGRect? = nil,
         selectedWindowIndex: Int? = nil,
         onSelectWindow: ((Int, String) -> Void)? = nil,
@@ -104,6 +111,7 @@ public struct ActionArcView: View {
         self.ringLayoutOverride = ringLayout
         self.canvasDiameterOverride = canvasDiameter
         self.isHighContrastOverride = isHighContrast
+        self.reduceTransparencyOverride = reduceTransparencyOverride
         self.visibleBounds = visibleBounds
         self.onSelectWindowOverride = onSelectWindow
         self.onSelectChip = onSelectChip
@@ -176,12 +184,13 @@ public struct ActionArcView: View {
         )
         let chrome = ArcChipChrome(
             isDark: colorScheme == .dark,
-            highContrast: effectiveHighContrast
+            highContrast: effectiveHighContrast,
+            reduceTransparency: effectiveReduceTransparency
         )
         let alignment: HorizontalAlignment = shelf.cornerX > 0 ? .leading : .trailing
         let bundleID = arc.bundleID
         let select = onSelectWindowOverride ?? arc.onSelectWindow
-        return VStack(alignment: alignment, spacing: ArcWindowShelfLayout.capsuleSpacing) {
+        let shelfStack = VStack(alignment: alignment, spacing: ArcWindowShelfLayout.capsuleSpacing) {
             ForEach(Array(windows.enumerated()), id: \.element.id) { index, window in
                 ArcWindowCapsule(
                     window: window,
@@ -192,7 +201,14 @@ public struct ActionArcView: View {
                 }
             }
         }
-        .compatGlassEffectContainer(spacing: ArcWindowShelfLayout.capsuleSpacing)
+        return Group {
+            if chrome.usesTranslucentMaterial {
+                shelfStack
+                    .compatGlassEffectContainer(spacing: ArcWindowShelfLayout.capsuleSpacing)
+            } else {
+                shelfStack
+            }
+        }
         .frame(
             width: shelf.size.width,
             height: shelf.size.height,
@@ -204,10 +220,10 @@ public struct ActionArcView: View {
     /// On macOS 26+, wrap only the glass discs in a shared
     /// `GlassEffectContainer` so their Liquid Glass surfaces sample and
     /// separate cleanly as they fan out from `slotOrigin` without frosting
-    /// the icons or labels above them.
+    /// the icons or labels above them. Skipped when Reduce Transparency is on.
     @ViewBuilder
     private var arcChipBasesContainer: some View {
-        if #available(macOS 26.0, *) {
+        if !effectiveReduceTransparency, #available(macOS 26.0, *) {
             GlassEffectContainer(spacing: 8) {
                 chipBasesStack
             }
@@ -243,7 +259,8 @@ public struct ActionArcView: View {
         let hoverLift = isHovered && !gated && !reduceMotion
         let chrome = ArcChipChrome(
             isDark: colorScheme == .dark,
-            highContrast: effectiveHighContrast
+            highContrast: effectiveHighContrast,
+            reduceTransparency: effectiveReduceTransparency
         )
 
         return chipBase(
@@ -271,7 +288,8 @@ public struct ActionArcView: View {
         let hoverLift = isHovered && !gated && !reduceMotion
         let chrome = ArcChipChrome(
             isDark: colorScheme == .dark,
-            highContrast: effectiveHighContrast
+            highContrast: effectiveHighContrast,
+            reduceTransparency: effectiveReduceTransparency
         )
 
         let glyph = glyphFor(chip)
@@ -353,7 +371,10 @@ public struct ActionArcView: View {
         let rimWidth = isHovered ? chrome.strokeHoverWidth : chrome.strokeIdleWidth
 
         ZStack {
-            if #available(macOS 26.0, *) {
+            if !chrome.usesTranslucentMaterial {
+                Circle()
+                    .fill(gated ? chrome.glassOverlayFillGated : chrome.glassOverlayFill)
+            } else if #available(macOS 26.0, *) {
                 Circle()
                     .fill(.clear)
                     .glassEffect(.regular, in: Circle())
@@ -640,15 +661,22 @@ private extension ArcChip {
 struct ArcChipChrome {
     let isDark: Bool
     let highContrast: Bool
+    let reduceTransparency: Bool
 
-    init(isDark: Bool, highContrast: Bool = false) {
+    init(isDark: Bool, highContrast: Bool = false, reduceTransparency: Bool = false) {
         self.isDark = isDark
         self.highContrast = highContrast
+        self.reduceTransparency = reduceTransparency
     }
+
+    var usesTranslucentMaterial: Bool { !reduceTransparency }
 
     // MARK: - Scalar opacity tokens (single source of truth for colors & tests)
 
     var glassOverlayFillAlpha: Double {
+        if reduceTransparency {
+            return 0.97
+        }
         if highContrast {
             return isDark ? 0.86 : 0.95
         }
@@ -656,6 +684,9 @@ struct ArcChipChrome {
     }
 
     var glassOverlayFillGatedAlpha: Double {
+        if reduceTransparency {
+            return 0.90
+        }
         if highContrast {
             return isDark ? 0.72 : 0.84
         }
@@ -663,6 +694,9 @@ struct ArcChipChrome {
     }
 
     var legacyFillAlpha: Double {
+        if reduceTransparency {
+            return 0.97
+        }
         if highContrast {
             return isDark ? 0.88 : 0.95
         }
@@ -670,6 +704,9 @@ struct ArcChipChrome {
     }
 
     var legacyFillGatedAlpha: Double {
+        if reduceTransparency {
+            return 0.90
+        }
         if highContrast {
             return isDark ? 0.74 : 0.84
         }
@@ -677,6 +714,12 @@ struct ArcChipChrome {
     }
 
     var strokeIdleAlpha: Double {
+        if reduceTransparency {
+            if highContrast {
+                return isDark ? 0.74 : 0.60
+            }
+            return isDark ? 0.42 : 0.34
+        }
         if highContrast {
             return isDark ? 0.68 : 0.52
         }
@@ -691,6 +734,12 @@ struct ArcChipChrome {
     }
 
     var glyphGatedAlpha: Double {
+        if reduceTransparency {
+            if highContrast {
+                return isDark ? 0.72 : 0.74
+            }
+            return isDark ? 0.60 : 0.62
+        }
         if highContrast {
             return isDark ? 0.66 : 0.68
         }
@@ -727,7 +776,7 @@ struct ArcChipChrome {
         (isDark ? Color.white : Color.black).opacity(strokeIdleAlpha)
     }
 
-    var strokeIdleWidth: CGFloat  { highContrast ? 1.5 : 0.9 }
+    var strokeIdleWidth: CGFloat  { highContrast ? 1.5 : (reduceTransparency ? 1.0 : 0.9) }
     var strokeHoverWidth: CGFloat { highContrast ? 2.2 : 1.7 }
 
     // Drop shadow under the chip.
@@ -756,6 +805,9 @@ struct ArcChipChrome {
     // Compact pill backing behind every chip label so labels stay legible over
     // dark Docks, light windows, and colorful wallpapers alike.
     var labelPlateFill: Color {
+        if reduceTransparency {
+            return isDark ? Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.98) : Color.white.opacity(0.98)
+        }
         if highContrast {
             return isDark ? Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.94) : Color.white.opacity(0.96)
         }
@@ -763,6 +815,12 @@ struct ArcChipChrome {
     }
 
     var labelPlateStroke: Color {
+        if reduceTransparency {
+            if highContrast {
+                return isDark ? .white.opacity(0.50) : .black.opacity(0.38)
+            }
+            return isDark ? .white.opacity(0.32) : .black.opacity(0.24)
+        }
         if highContrast {
             return isDark ? .white.opacity(0.45) : .black.opacity(0.32)
         }
@@ -1013,18 +1071,21 @@ struct ArcWindowCapsule: View {
 
     static func chromeStyle(
         highContrast: Bool,
+        reduceTransparency: Bool = false,
         isSelected: Bool,
         isMinimized: Bool
     ) -> ChromeStyle {
         let borderWidth: CGFloat
         if highContrast {
             borderWidth = isSelected ? 1.5 : 1.25
+        } else if reduceTransparency {
+            borderWidth = isSelected ? 1.4 : 1.0
         } else {
             borderWidth = isSelected ? 1.2 : 0.75
         }
         let foregroundOpacity: Double
         if isMinimized && !isSelected {
-            foregroundOpacity = highContrast ? 0.90 : 0.72
+            foregroundOpacity = highContrast ? 0.90 : (reduceTransparency ? 0.85 : 0.72)
         } else {
             foregroundOpacity = 1.0
         }
@@ -1048,6 +1109,7 @@ struct ArcWindowCapsule: View {
         let shape = Capsule(style: .circular)
         let style = Self.chromeStyle(
             highContrast: chrome.highContrast,
+            reduceTransparency: chrome.reduceTransparency,
             isSelected: isActive,
             isMinimized: window.isMinimized
         )
@@ -1068,7 +1130,19 @@ struct ArcWindowCapsule: View {
 
         Button(action: action) {
             Group {
-                if #available(macOS 26.0, *) {
+                if !chrome.usesTranslucentMaterial {
+                    let activeTint: Color = Color.accentColor.opacity(chrome.isDark ? 0.28 : 0.20)
+                    label
+                        .background {
+                            ZStack {
+                                shape.fill(chrome.labelPlateFill)
+                                if isActive {
+                                    shape.fill(activeTint)
+                                }
+                            }
+                            .allowsHitTesting(false)
+                        }
+                } else if #available(macOS 26.0, *) {
                     // Apply `.glassEffect(.regular.interactive(), in: shape)` directly
                     // to `label` for both standard and High Contrast modes so macOS 26's
                     // `GlassEffectContainer` never frosts over foreground text/icons

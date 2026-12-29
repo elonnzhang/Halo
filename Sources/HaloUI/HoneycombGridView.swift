@@ -17,7 +17,9 @@ public struct HoneycombGridView: View {
     @ObservedObject var state: HaloState
     @ObservedObject var gridState: GridState
     @ObservedObject private var prefs = AppPreferences.shared
+    private let reduceTransparencyOverride: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
@@ -29,10 +31,67 @@ public struct HoneycombGridView: View {
 
     private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
 
-    /// Shared High Contrast and appearance tokens for ALL Launchpad capsule
-    /// surfaces (`searchPill`, `runningFilterPill`, `SelectionBadgeOverlay`,
-    /// `ZoomBadgeOverlay`, and `GlassCapsuleSurface`).
+    /// Backdrop material and vignette opacity tokens for the ALL Launchpad
+    /// background across standard translucent vibrancy and Reduce Transparency.
+    public struct BackdropStyle: Equatable, Sendable {
+        public let usesVisualEffect: Bool
+        public let visualEffectAlpha: Double
+        public let solidBaseOpacity: Double
+        public let radialInnerOpacity: Double
+        public let radialMidOpacity: Double
+        public let radialOuterOpacity: Double
+
+        public init(
+            usesVisualEffect: Bool,
+            visualEffectAlpha: Double,
+            solidBaseOpacity: Double,
+            radialInnerOpacity: Double,
+            radialMidOpacity: Double,
+            radialOuterOpacity: Double
+        ) {
+            self.usesVisualEffect = usesVisualEffect
+            self.visualEffectAlpha = visualEffectAlpha
+            self.solidBaseOpacity = solidBaseOpacity
+            self.radialInnerOpacity = radialInnerOpacity
+            self.radialMidOpacity = radialMidOpacity
+            self.radialOuterOpacity = radialOuterOpacity
+        }
+    }
+
+    /// Resolves whether the ALL backdrop uses behind-window vibrancy or an
+    /// opaque dark slate plate (under Reduce Transparency, ignoring low
+    /// `opacity` so desktop blur never leaks through).
+    public static func backdropStyle(
+        opacity: Double,
+        reduceTransparency: Bool,
+        highContrast: Bool
+    ) -> BackdropStyle {
+        if !reduceTransparency {
+            return BackdropStyle(
+                usesVisualEffect: true,
+                visualEffectAlpha: opacity,
+                solidBaseOpacity: 0.0,
+                radialInnerOpacity: 0.28 * opacity,
+                radialMidOpacity: 0.42 * opacity,
+                radialOuterOpacity: 0.58 * opacity
+            )
+        }
+        return BackdropStyle(
+            usesVisualEffect: false,
+            visualEffectAlpha: 0.0,
+            solidBaseOpacity: 0.98,
+            radialInnerOpacity: highContrast ? 0.16 : 0.10,
+            radialMidOpacity: highContrast ? 0.28 : 0.20,
+            radialOuterOpacity: highContrast ? 0.44 : 0.34
+        )
+    }
+
+    /// Shared High Contrast, Reduce Transparency, and appearance tokens for ALL
+    /// Launchpad capsule surfaces (`searchPill`, `runningFilterPill`,
+    /// `SelectionBadgeOverlay`, `ZoomBadgeOverlay`, and `GlassCapsuleSurface`).
     internal struct CapsuleChromeStyle: Equatable, Sendable {
+        let usesTranslucentMaterial: Bool
+        let opaqueBackingOpacity: Double
         let borderOpacity: Double
         let borderWidth: CGFloat
         let containerOpacity: Double
@@ -79,15 +138,39 @@ public struct HoneycombGridView: View {
 
     /// Resolves capsule border, foreground ink, container opacity, and backing
     /// plate strength for ALL Launchpad pills. Preserves the default refined
-    /// appearance when `highContrast == false` and boosts contrast across
-    /// macOS 26 Liquid Glass and macOS 13–25 fallbacks when `highContrast == true`.
+    /// appearance when `highContrast == false && reduceTransparency == false`,
+    /// switches to an opaque dark capsule when `reduceTransparency == true`,
+    /// and boosts contrast across macOS 26 Liquid Glass and macOS 13–25
+    /// fallbacks when `highContrast == true`.
     internal static func capsuleChromeStyle(
         highContrast: Bool,
+        reduceTransparency: Bool = false,
         isDark: Bool,
         isActive: Bool
     ) -> CapsuleChromeStyle {
+        if reduceTransparency {
+            let opaqueOpacity: Double = isActive ? 0.96 : 0.94
+            let baseBorderOpacity: Double = highContrast
+                ? (isActive ? (isDark ? 0.72 : 0.78) : (isDark ? 0.56 : 0.64))
+                : (isActive ? 0.18 : 0.12)
+            return CapsuleChromeStyle(
+                usesTranslucentMaterial: false,
+                opaqueBackingOpacity: opaqueOpacity,
+                borderOpacity: max(baseBorderOpacity, isActive ? 0.42 : 0.34),
+                borderWidth: highContrast ? (isActive ? 1.5 : 1.25) : 1.0,
+                containerOpacity: 1.0,
+                primaryInkOpacity: highContrast ? 1.0 : (isActive ? 0.98 : 0.92),
+                secondaryInkOpacity: highContrast ? (isActive ? 0.92 : 0.86) : (isActive ? 0.84 : 0.78),
+                glassBackingOpacity: opaqueOpacity,
+                fallbackBackingOpacity: opaqueOpacity,
+                activeAccentBorderOpacity: highContrast ? 0.88 : 0.64,
+                activeAccentTintOpacity: highContrast ? 0.38 : 0.30
+            )
+        }
         if !highContrast {
             return CapsuleChromeStyle(
+                usesTranslucentMaterial: true,
+                opaqueBackingOpacity: 0.0,
                 borderOpacity: isActive ? 0.18 : 0.12,
                 borderWidth: isActive ? 0.8 : 0.6,
                 containerOpacity: isActive ? 1.0 : 0.92,
@@ -100,6 +183,8 @@ public struct HoneycombGridView: View {
             )
         }
         return CapsuleChromeStyle(
+            usesTranslucentMaterial: true,
+            opaqueBackingOpacity: 0.0,
             borderOpacity: isActive ? (isDark ? 0.72 : 0.78) : (isDark ? 0.56 : 0.64),
             borderWidth: isActive ? 1.5 : 1.25,
             containerOpacity: 1.0,
@@ -165,13 +250,18 @@ public struct HoneycombGridView: View {
         prefs.highContrastWheel || colorSchemeContrast == .increased
     }
 
+    private var isReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
+    }
+
     private var isDark: Bool {
         colorScheme == .dark
     }
 
-    public init(state: HaloState) {
+    public init(state: HaloState, reduceTransparencyOverride: Bool? = nil) {
         self.state = state
         self.gridState = state.gridState
+        self.reduceTransparencyOverride = reduceTransparencyOverride
     }
 
     private var topSafeInset: CGFloat {
@@ -205,6 +295,7 @@ public struct HoneycombGridView: View {
                         gridState: gridState,
                         active: state.isGridMode,
                         topSafeInset: topSafeInset,
+                        reduceTransparencyOverride: isReduceTransparency,
                         onCommit: { state.onCommit?() }
                     )
                     .allowsHitTesting(!isEmptyRunning)
@@ -235,20 +326,28 @@ public struct HoneycombGridView: View {
 
     @ViewBuilder
     private var backdrop: some View {
-        let opacity = prefs.backdropOpacity
+        let style = Self.backdropStyle(
+            opacity: prefs.backdropOpacity,
+            reduceTransparency: isReduceTransparency,
+            highContrast: isHighContrast
+        )
         ZStack {
-            VisualEffectBackground(
-                material: .hudWindow,
-                blendingMode: .behindWindow,
-                state: .active,
-                emphasized: true,
-                alpha: CGFloat(opacity)
-            )
+            if style.usesVisualEffect {
+                VisualEffectBackground(
+                    material: .hudWindow,
+                    blendingMode: .behindWindow,
+                    state: .active,
+                    emphasized: true,
+                    alpha: CGFloat(style.visualEffectAlpha)
+                )
+            } else {
+                Color(.sRGB, red: 0.08, green: 0.09, blue: 0.11, opacity: style.solidBaseOpacity)
+            }
             RadialGradient(
                 colors: [
-                    Color.black.opacity(0.28 * opacity),
-                    Color.black.opacity(0.42 * opacity),
-                    Color.black.opacity(0.58 * opacity),
+                    Color.black.opacity(style.radialInnerOpacity),
+                    Color.black.opacity(style.radialMidOpacity),
+                    Color.black.opacity(style.radialOuterOpacity),
                 ],
                 center: .center,
                 startRadius: 180,
@@ -292,7 +391,8 @@ public struct HoneycombGridView: View {
                         ) else { return }
                         state.onSwitchProfile?(id)
                     },
-                    maxWidth: tabBarMaxWidth
+                    maxWidth: tabBarMaxWidth,
+                    reduceTransparencyOverride: isReduceTransparency
                 )
                 .frame(maxWidth: tabBarMaxWidth > 0 ? min(viewportWidth, tabBarMaxWidth) : nil)
                 .scaleEffect(tabBarScale)
@@ -307,20 +407,26 @@ public struct HoneycombGridView: View {
 
     @ViewBuilder
     private func searchBarRow(viewportWidth: CGFloat) -> some View {
-        HStack(spacing: 8) {
+        let row = HStack(spacing: 8) {
             searchPill(viewportWidth: viewportWidth)
             runningFilterPill
         }
-        .compatGlassEffectContainer(spacing: 8)
+        if isReduceTransparency {
+            row
+        } else {
+            row.compatGlassEffectContainer(spacing: 8)
+        }
     }
 
     @ViewBuilder
     private func searchPill(viewportWidth: CGFloat) -> some View {
         let hasQuery = gridState.hasActiveSearchQuery
         let highContrast = isHighContrast
+        let reduceTransparency = isReduceTransparency
         let dark = isDark
         let style = Self.capsuleChromeStyle(
             highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
             isDark: dark,
             isActive: hasQuery
         )
@@ -379,13 +485,14 @@ public struct HoneycombGridView: View {
         .glassCapsuleSurface(
             emphasized: hasQuery,
             highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
             isDark: dark
         )
         .overlay(
             Capsule(style: .continuous)
                 .strokeBorder(
                     Color.white.opacity(style.borderOpacity),
-                    lineWidth: highContrast ? style.borderWidth : 0.6
+                    lineWidth: (highContrast || reduceTransparency) ? style.borderWidth : 0.6
                 )
         )
         .shadow(color: .black.opacity(hasQuery ? 0.36 : 0.16), radius: hasQuery ? 10 : 5, y: 2)
@@ -428,9 +535,11 @@ public struct HoneycombGridView: View {
         let isActive = gridState.runningOnlyFilter
         let runningCount = gridState.runningAppsCount
         let highContrast = isHighContrast
+        let reduceTransparency = isReduceTransparency
         let dark = isDark
         let style = Self.capsuleChromeStyle(
             highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
             isDark: dark,
             isActive: isActive
         )
@@ -490,6 +599,7 @@ public struct HoneycombGridView: View {
                 tint: isActive ? Self.runningDotGreen.opacity(style.activeAccentTintOpacity) : nil,
                 interactive: true,
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 isDark: dark
             )
             .overlay(
@@ -497,7 +607,7 @@ public struct HoneycombGridView: View {
                     .strokeBorder(
                         isActive
                             ? Self.runningDotGreen.opacity(style.activeAccentBorderOpacity)
-                            : Color.white.opacity(highContrast ? style.borderOpacity : 0.12),
+                            : Color.white.opacity((highContrast || reduceTransparency) ? style.borderOpacity : 0.12),
                         lineWidth: style.borderWidth
                     )
             )
@@ -510,7 +620,7 @@ public struct HoneycombGridView: View {
         }
         .buttonStyle(.plain)
         .allowsHitTesting(canInteractWithChrome)
-        .opacity(highContrast ? style.containerOpacity : (isActive ? 1.0 : 0.92))
+        .opacity(style.containerOpacity)
         .fixedSize()
         .help(tooltip)
         .accessibilityLabel(Text("Running"))
@@ -523,9 +633,11 @@ public struct HoneycombGridView: View {
     @ViewBuilder
     private var emptyRunningView: some View {
         let highContrast = isHighContrast
+        let reduceTransparency = isReduceTransparency
         let dark = isDark
         let style = Self.capsuleChromeStyle(
             highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
             isDark: dark,
             isActive: true
         )
@@ -566,13 +678,14 @@ public struct HoneycombGridView: View {
                     emphasized: true,
                     interactive: true,
                     highContrast: highContrast,
+                    reduceTransparency: reduceTransparency,
                     isDark: dark
                 )
                 .overlay(
                     Capsule(style: .continuous)
                         .strokeBorder(
-                            Color.white.opacity(highContrast ? style.borderOpacity : 0.18),
-                            lineWidth: highContrast ? style.borderWidth : 0.6
+                            Color.white.opacity((highContrast || reduceTransparency) ? style.borderOpacity : 0.18),
+                            lineWidth: (highContrast || reduceTransparency) ? style.borderWidth : 0.6
                         )
                 )
                 .contentShape(Capsule(style: .continuous))
@@ -588,11 +701,13 @@ public struct HoneycombGridView: View {
     @ViewBuilder
     private var bottomChrome: some View {
         let highContrast = isHighContrast
+        let reduceTransparency = isReduceTransparency
         let dark = isDark
-        VStack(spacing: 8) {
+        let stack = VStack(spacing: 8) {
             ZoomBadgeOverlay(
                 lens: gridState.lens,
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 isDark: dark
             )
             SelectionBadgeOverlay(
@@ -601,10 +716,17 @@ public struct HoneycombGridView: View {
                 runningBundleIDs: gridState.runningBundleIDs,
                 appsRevision: gridState.filteredAppsRevision,
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 isDark: dark
             )
         }
-        .compatGlassEffectContainer(spacing: 8)
+        Group {
+            if reduceTransparency {
+                stack
+            } else {
+                stack.compatGlassEffectContainer(spacing: 8)
+            }
+        }
         .padding(.bottom, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .allowsHitTesting(false)
@@ -698,6 +820,7 @@ private struct SelectionBadgeOverlay: View {
     let runningBundleIDs: Set<String>
     let appsRevision: UInt64
     let highContrast: Bool
+    let reduceTransparency: Bool
     let isDark: Bool
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -713,6 +836,7 @@ private struct SelectionBadgeOverlay: View {
             let isPinned = prefs.slotSource == .usageAndPins && prefs.isPinnedInActiveProfile(selected.bundleID)
             let style = HoneycombGridView.capsuleChromeStyle(
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 isDark: isDark,
                 isActive: true
             )
@@ -780,13 +904,14 @@ private struct SelectionBadgeOverlay: View {
             .glassCapsuleSurface(
                 emphasized: true,
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 isDark: isDark
             )
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
-                        Color.white.opacity(highContrast ? style.borderOpacity : 0.14),
-                        lineWidth: highContrast ? style.borderWidth : 0.6
+                        Color.white.opacity((highContrast || reduceTransparency) ? style.borderOpacity : 0.14),
+                        lineWidth: (highContrast || reduceTransparency) ? style.borderWidth : 0.6
                     )
             )
             .shadow(color: .black.opacity(0.36), radius: 10, y: 3)
@@ -802,6 +927,7 @@ private struct SelectionBadgeOverlay: View {
 private struct ZoomBadgeOverlay: View {
     @ObservedObject var lens: HoneycombLensModel
     let highContrast: Bool
+    let reduceTransparency: Bool
     let isDark: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -809,6 +935,7 @@ private struct ZoomBadgeOverlay: View {
         if let pct = lens.zoomBadgePercent {
             let style = HoneycombGridView.capsuleChromeStyle(
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 isDark: isDark,
                 isActive: false
             )
@@ -824,13 +951,14 @@ private struct ZoomBadgeOverlay: View {
             .glassCapsuleSurface(
                 emphasized: false,
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 isDark: isDark
             )
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
-                        Color.white.opacity(highContrast ? style.borderOpacity : 0.12),
-                        lineWidth: highContrast ? style.borderWidth : 0.6
+                        Color.white.opacity((highContrast || reduceTransparency) ? style.borderOpacity : 0.12),
+                        lineWidth: (highContrast || reduceTransparency) ? style.borderWidth : 0.6
                     )
             )
             .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92)))
@@ -839,7 +967,7 @@ private struct ZoomBadgeOverlay: View {
 }
 
 /// Shared Liquid Glass capsule surface modifier (macOS 26 `.glassEffect` +
-/// macOS 13–25 `NSVisualEffectView` fallback).
+/// macOS 13–25 `NSVisualEffectView` fallback + Reduce Transparency opaque fill).
 ///
 /// Applies `.glassEffect(..., in: shape)` directly to `content` rather than to
 /// an empty `.background(shape.fill(.clear).glassEffect(...))` so macOS 26's
@@ -850,16 +978,35 @@ private struct GlassCapsuleSurfaceModifier: ViewModifier {
     var tint: Color? = nil
     var interactive: Bool = false
     var highContrast: Bool = false
+    var reduceTransparency: Bool? = nil
     var isDark: Bool = true
 
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
+
     func body(content: Content) -> some View {
+        let effectiveReduceTransparency = reduceTransparency ?? systemReduceTransparency
         let style = HoneycombGridView.capsuleChromeStyle(
             highContrast: highContrast,
+            reduceTransparency: effectiveReduceTransparency,
             isDark: isDark,
             isActive: emphasized
         )
         let shape = Capsule(style: .continuous)
-        if #available(macOS 26.0, *) {
+        if !style.usesTranslucentMaterial {
+            content
+                .background {
+                    ZStack {
+                        shape
+                            .fill(Color(.sRGB, red: 0.11, green: 0.12, blue: 0.15, opacity: style.opaqueBackingOpacity))
+                            .allowsHitTesting(false)
+                        if let tint {
+                            shape
+                                .fill(tint)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+        } else if #available(macOS 26.0, *) {
             // Keep `.glassEffect` tint-free inside `GlassEffectContainer`
             // (`.regular.tint(...)` breaks macOS 26 AppKit off-screen `cacheDisplay`);
             // layer any backing / `tint` plate between `content` and `.glassEffect`.
@@ -913,6 +1060,7 @@ private extension View {
         tint: Color? = nil,
         interactive: Bool = false,
         highContrast: Bool = false,
+        reduceTransparency: Bool? = nil,
         isDark: Bool = true
     ) -> some View {
         modifier(
@@ -921,6 +1069,7 @@ private extension View {
                 tint: tint,
                 interactive: interactive,
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 isDark: isDark
             )
         )

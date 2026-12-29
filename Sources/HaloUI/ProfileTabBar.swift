@@ -13,8 +13,10 @@ import HaloCore
 /// strip is centred horizontally and sits just above the wheel's
 /// outer glow.
 struct ProfileTabBar: View {
-    /// Appearance and High Contrast chrome tokens for `ProfileTabBar`.
+    /// Appearance, High Contrast, and Reduce Transparency chrome tokens for `ProfileTabBar`.
     internal struct ChromeStyle: Equatable, Sendable {
+        let usesTranslucentMaterial: Bool
+        let opaqueBackingOpacity: Double
         let glassBackingOpacity: Double
         let fallbackBackingOpacity: Double
         let borderOpacity: Double
@@ -38,11 +40,14 @@ struct ProfileTabBar: View {
     var maxWidth: CGFloat? = nil
     /// Optional deterministic High Contrast override for tests and previews.
     var highContrastOverride: Bool? = nil
+    /// Optional deterministic Reduce Transparency override for tests and previews.
+    var reduceTransparencyOverride: Bool? = nil
 
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Namespace private var pillNamespace
 
     init(
@@ -51,7 +56,8 @@ struct ProfileTabBar: View {
         onSwitch: @escaping (UUID) -> Void,
         onSecondaryClick: ((UUID, CGPoint) -> Void)? = nil,
         maxWidth: CGFloat? = nil,
-        highContrastOverride: Bool? = nil
+        highContrastOverride: Bool? = nil,
+        reduceTransparencyOverride: Bool? = nil
     ) {
         self.pills = pills
         self.activeID = activeID
@@ -59,19 +65,47 @@ struct ProfileTabBar: View {
         self.onSecondaryClick = onSecondaryClick
         self.maxWidth = maxWidth
         self.highContrastOverride = highContrastOverride
+        self.reduceTransparencyOverride = reduceTransparencyOverride
     }
 
     private var effectiveHighContrast: Bool {
         highContrastOverride ?? (prefs.highContrastWheel || colorSchemeContrast == .increased)
     }
 
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
+    }
+
     /// Resolves container backing, rim stroke, inactive label ink, and active
     /// pill contrast tokens. Preserves the default refined glass look when
-    /// `highContrast == false` and matches Wheel / Action Arc / ALL High
-    /// Contrast legibility when `highContrast == true`.
-    internal static func chromeStyle(highContrast: Bool, isDark: Bool) -> ChromeStyle {
+    /// `highContrast == false && reduceTransparency == false`, switches to an
+    /// opaque adaptive surface when `reduceTransparency == true`, and matches
+    /// Wheel / Action Arc / ALL High Contrast legibility when `highContrast == true`.
+    internal static func chromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false,
+        isDark: Bool
+    ) -> ChromeStyle {
+        if reduceTransparency {
+            let opaqueOpacity: Double = isDark ? 0.96 : 0.98
+            return ChromeStyle(
+                usesTranslucentMaterial: false,
+                opaqueBackingOpacity: opaqueOpacity,
+                glassBackingOpacity: opaqueOpacity,
+                fallbackBackingOpacity: opaqueOpacity,
+                borderOpacity: highContrast ? (isDark ? 0.65 : 0.52) : (isDark ? 0.32 : 0.28),
+                borderWidth: highContrast ? 1.5 : 1.0,
+                borderUsesLightInk: isDark,
+                inactiveLabelOpacity: highContrast ? (isDark ? 0.94 : 0.90) : (isDark ? 0.90 : 0.88),
+                defaultActiveTintOpacity: highContrast ? (isDark ? 0.96 : 0.92) : (isDark ? 0.92 : 0.88),
+                activePillBorderWidth: highContrast ? 1.0 : 0.75,
+                activePillBorderOpacity: highContrast ? (isDark ? 0.55 : 0.45) : (isDark ? 0.30 : 0.24)
+            )
+        }
         if !highContrast {
             return ChromeStyle(
+                usesTranslucentMaterial: true,
+                opaqueBackingOpacity: 0.0,
                 glassBackingOpacity: 0.0,
                 fallbackBackingOpacity: isDark ? 0.38 : 0.46,
                 borderOpacity: isDark ? 0.10 : 0.32,
@@ -84,6 +118,8 @@ struct ProfileTabBar: View {
             )
         }
         return ChromeStyle(
+            usesTranslucentMaterial: true,
+            opaqueBackingOpacity: 0.0,
             glassBackingOpacity: isDark ? 0.72 : 0.86,
             fallbackBackingOpacity: isDark ? 0.78 : 0.90,
             borderOpacity: isDark ? 0.65 : 0.52,
@@ -103,7 +139,11 @@ struct ProfileTabBar: View {
             EmptyView()
         } else {
             let isDark = colorScheme == .dark
-            let style = Self.chromeStyle(highContrast: effectiveHighContrast, isDark: isDark)
+            let style = Self.chromeStyle(
+                highContrast: effectiveHighContrast,
+                reduceTransparency: effectiveReduceTransparency,
+                isDark: isDark
+            )
             let activePill = pills.first { $0.id == activeID }
             let hasAll = pills.contains { $0.id == GridProfile.id }
             let namedProfileCount = pills.count - (hasAll ? 1 : 0)
@@ -276,7 +316,17 @@ struct ProfileTabBar: View {
         func body(content: Content) -> some View {
             let shape = Capsule(style: .continuous)
             let backingColor = isDark ? Color.black : Color.white
-            if #available(macOS 26.0, *) {
+            if !style.usesTranslucentMaterial {
+                let opaqueFill = isDark
+                    ? Color(.sRGB, red: 0.12, green: 0.13, blue: 0.16, opacity: style.opaqueBackingOpacity)
+                    : Color(.sRGB, red: 0.95, green: 0.96, blue: 0.98, opacity: style.opaqueBackingOpacity)
+                content
+                    .background {
+                        shape
+                            .fill(opaqueFill)
+                            .allowsHitTesting(false)
+                    }
+            } else if #available(macOS 26.0, *) {
                 // Apply `.glassEffect(.regular, in: shape)` directly to the
                 // padded strip (tint-free so AppKit off-screen `cacheDisplay`
                 // stays clean) and layer any High Contrast backing plate

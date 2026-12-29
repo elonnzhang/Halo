@@ -135,6 +135,127 @@ public enum OnboardingGeometry {
         min(max(1, count), max(1, maxSlots))
     }
 
+    // MARK: - Reduce Transparency chrome styles
+
+    /// Backdrop rendering policy for the Welcome Guide's full-screen aurora
+    /// scrim. When Reduce Transparency is enabled, desktop bleed-through and
+    /// large Gaussian blur blobs are replaced by a fully opaque adaptive scrim.
+    public struct OnboardingBackdropStyle: Equatable, Sendable {
+        public let usesOpaqueScrim: Bool
+        public let scrimOpacity: Double
+        public let rendersBlurBlobs: Bool
+
+        public init(
+            usesOpaqueScrim: Bool,
+            scrimOpacity: Double,
+            rendersBlurBlobs: Bool
+        ) {
+            self.usesOpaqueScrim = usesOpaqueScrim
+            self.scrimOpacity = scrimOpacity
+            self.rendersBlurBlobs = rendersBlurBlobs
+        }
+    }
+
+    public static func onboardingBackdropStyle(
+        isDark: Bool,
+        reduceTransparency: Bool
+    ) -> OnboardingBackdropStyle {
+        if reduceTransparency {
+            return OnboardingBackdropStyle(
+                usesOpaqueScrim: true,
+                scrimOpacity: 1.0,
+                rendersBlurBlobs: false
+            )
+        }
+        return OnboardingBackdropStyle(
+            usesOpaqueScrim: false,
+            scrimOpacity: isDark ? 0.70 : 0.42,
+            rendersBlurBlobs: true
+        )
+    }
+
+    /// Card chrome policy for the Welcome Guide container. Preserves the
+    /// translucent HUD plate and meniscus when Reduce Transparency is off, and
+    /// switches to a crisp opaque adaptive surface when Reduce Transparency is on.
+    public struct OnboardingCardChromeStyle: Equatable, Sendable {
+        public let usesVisualEffect: Bool
+        public let backingOpacity: Double
+        public let showsMeniscus: Bool
+        public let borderWidth: CGFloat
+
+        public init(
+            usesVisualEffect: Bool,
+            backingOpacity: Double,
+            showsMeniscus: Bool,
+            borderWidth: CGFloat
+        ) {
+            self.usesVisualEffect = usesVisualEffect
+            self.backingOpacity = backingOpacity
+            self.showsMeniscus = showsMeniscus
+            self.borderWidth = borderWidth
+        }
+    }
+
+    public static func onboardingCardStyle(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> OnboardingCardChromeStyle {
+        if reduceTransparency {
+            return OnboardingCardChromeStyle(
+                usesVisualEffect: false,
+                backingOpacity: isDark ? 0.98 : 0.99,
+                showsMeniscus: false,
+                borderWidth: highContrast ? 1.5 : 1.25
+            )
+        }
+        return OnboardingCardChromeStyle(
+            usesVisualEffect: true,
+            backingOpacity: highContrast
+                ? (isDark ? 0.84 : 0.94)
+                : (isDark ? 0.46 : 0.76),
+            showsMeniscus: !highContrast,
+            borderWidth: highContrast ? 1.5 : 0.9
+        )
+    }
+
+    /// Shared secondary-chrome surface policy for Settings toasts, profile
+    /// capsules, hotkey keycaps, Studio pills, and onboarding glass pills.
+    public struct AppGlassSurfaceStyle: Equatable, Sendable {
+        public let usesTranslucentGlass: Bool
+        public let opaqueBackingOpacity: Double
+        public let borderWidth: CGFloat
+
+        public init(
+            usesTranslucentGlass: Bool,
+            opaqueBackingOpacity: Double,
+            borderWidth: CGFloat
+        ) {
+            self.usesTranslucentGlass = usesTranslucentGlass
+            self.opaqueBackingOpacity = opaqueBackingOpacity
+            self.borderWidth = borderWidth
+        }
+    }
+
+    public static func appGlassSurfaceStyle(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> AppGlassSurfaceStyle {
+        if reduceTransparency {
+            return AppGlassSurfaceStyle(
+                usesTranslucentGlass: false,
+                opaqueBackingOpacity: isDark ? 0.96 : 0.98,
+                borderWidth: highContrast ? 1.5 : 1.0
+            )
+        }
+        return AppGlassSurfaceStyle(
+            usesTranslucentGlass: true,
+            opaqueBackingOpacity: 0.0,
+            borderWidth: highContrast ? 1.25 : 0.75
+        )
+    }
+
     private static func axialToOffset(q: Int, r: Int, spacing: CGFloat) -> CGPoint {
         let x = Double(spacing) * (Double(q) + Double(r) / 2)
         let y = Double(spacing) * (3.0.squareRoot() / 2) * Double(r)

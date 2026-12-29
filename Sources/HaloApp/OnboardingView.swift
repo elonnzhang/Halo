@@ -9,6 +9,7 @@ struct OnboardingRootView: View {
     @ObservedObject var model: OnboardingModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var appear = false
 
     private var isDark: Bool { colorScheme == .dark }
@@ -20,7 +21,8 @@ struct OnboardingRootView: View {
                 focus: model.focusColor?.swiftUIColor,
                 stepIndex: model.flow.index,
                 isDark: isDark,
-                reduceMotion: reduceMotion
+                reduceMotion: reduceMotion,
+                reduceTransparency: reduceTransparency
             )
             .opacity(appear ? 1 : 0)
             .accessibilityHidden(true)
@@ -174,24 +176,40 @@ struct OnboardingRootView: View {
 private struct OnboardingCardBackground: ViewModifier {
     let isDark: Bool
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         let isIncreasedContrast = colorSchemeContrast == .increased
-        let stroke = shape.strokeBorder(
-            isIncreasedContrast
-                ? AnyShapeStyle(isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.48))
-                : AnyShapeStyle(LinearGradient(
-                    colors: isDark
-                        ? [.white.opacity(0.22), .white.opacity(0.06)]
-                        : [.black.opacity(0.12), .black.opacity(0.05)],
-                    startPoint: .top, endPoint: .bottom
-                )),
-            lineWidth: isIncreasedContrast ? 1.5 : 0.9
+        let style = OnboardingGeometry.onboardingCardStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
         )
-        let backingFill = isIncreasedContrast
-            ? (isDark ? Color.black.opacity(0.84) : Color.white.opacity(0.94))
-            : (isDark ? Color.black.opacity(0.46) : Color.white.opacity(0.76))
+        let stroke = shape.strokeBorder(
+            reduceTransparency
+                ? AnyShapeStyle(
+                    isIncreasedContrast
+                        ? (isDark ? Color.white.opacity(0.65) : Color.black.opacity(0.55))
+                        : (isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.18))
+                )
+                : (isIncreasedContrast
+                    ? AnyShapeStyle(isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.48))
+                    : AnyShapeStyle(LinearGradient(
+                        colors: isDark
+                            ? [.white.opacity(0.22), .white.opacity(0.06)]
+                            : [.black.opacity(0.12), .black.opacity(0.05)],
+                        startPoint: .top, endPoint: .bottom
+                    ))),
+            lineWidth: style.borderWidth
+        )
+        let opaqueCardBase: Color = isDark
+            ? (isIncreasedContrast ? Color(red: 0x10 / 255.0, green: 0x11 / 255.0, blue: 0x14 / 255.0)
+                : Color(red: 0x1E / 255.0, green: 0x20 / 255.0, blue: 0x27 / 255.0))
+            : Color.white
+        let backingFill: Color = style.usesVisualEffect
+            ? (isDark ? Color.black.opacity(style.backingOpacity) : Color.white.opacity(style.backingOpacity))
+            : opaqueCardBase.opacity(style.backingOpacity)
         let meniscus = LinearGradient(
             colors: [Color.white.opacity(isDark ? 0.08 : 0.28), .clear],
             startPoint: .top, endPoint: .center
@@ -206,13 +224,15 @@ private struct OnboardingCardBackground: ViewModifier {
         content
             .background {
                 ZStack {
-                    VisualEffectBackground(
-                        material: .hudWindow,
-                        blendingMode: .withinWindow,
-                        state: .active
-                    )
+                    if style.usesVisualEffect {
+                        VisualEffectBackground(
+                            material: .hudWindow,
+                            blendingMode: .withinWindow,
+                            state: .active
+                        )
+                    }
                     backingFill
-                    if !isIncreasedContrast {
+                    if style.showsMeniscus {
                         meniscus
                     }
                 }
@@ -264,6 +284,7 @@ private struct PrimaryPill: View {
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var label: some View {
         HStack(spacing: 7) {
@@ -276,7 +297,17 @@ private struct PrimaryPill: View {
 
     var body: some View {
         let isIncreasedContrast = colorSchemeContrast == .increased
-        if #available(macOS 26.0, *) {
+        let surfaceStyle = OnboardingGeometry.appGlassSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        if !surfaceStyle.usesTranslucentGlass {
+            opaqueBody(
+                isIncreasedContrast: isIncreasedContrast,
+                surfaceStyle: surfaceStyle
+            )
+        } else if #available(macOS 26.0, *) {
             if isIncreasedContrast {
                 highContrastGlassBody
             } else {
@@ -383,6 +414,51 @@ private struct PrimaryPill: View {
         .buttonStyle(.plain)
         .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: muted)
     }
+
+    private func opaqueBody(
+        isIncreasedContrast: Bool,
+        surfaceStyle: OnboardingGeometry.AppGlassSurfaceStyle
+    ) -> some View {
+        let shape = Capsule(style: .circular)
+        let activeFillColor: Color = isDark
+            ? Color.white
+            : (isIncreasedContrast ? Color.accentColor : tint)
+        let activeForeground: Color = onboardingPrefersLightForeground(
+            for: activeFillColor,
+            colorScheme: colorScheme,
+            contrast: colorSchemeContrast
+        ) ? .white : .black
+        let mutedFillColor: Color = isDark
+            ? (isIncreasedContrast ? Color(white: 0.14) : Color(white: 0.22))
+            : (isIncreasedContrast ? Color.white : Color(white: 0.90))
+        let fillColor: Color = muted
+            ? mutedFillColor.opacity(surfaceStyle.opaqueBackingOpacity)
+            : activeFillColor
+        let borderColor: Color = {
+            if isIncreasedContrast {
+                return muted
+                    ? (isDark ? Color.white.opacity(0.68) : Color.black.opacity(0.55))
+                    : (isDark ? Color.white : Color.black.opacity(0.55))
+            }
+            return muted
+                ? (isDark ? Color.white.opacity(0.28) : Color.black.opacity(0.22))
+                : (isDark ? Color.white.opacity(0.32) : Color.black.opacity(0.20))
+        }()
+        return Button(action: action) {
+            label
+                .foregroundStyle(muted ? Color.primary : activeForeground)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 12)
+                .background(shape.fill(fillColor).allowsHitTesting(false))
+                .overlay(
+                    shape.strokeBorder(borderColor, lineWidth: surfaceStyle.borderWidth)
+                        .allowsHitTesting(false)
+                )
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.2), value: muted)
+    }
 }
 
 /// Secondary onboarding button. macOS 26+ uses the system glass button
@@ -397,14 +473,77 @@ private struct OnboardingGlassButton<Content: View>: View {
     @ViewBuilder let content: Content
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let isDark = colorScheme == .dark
         let isIncreasedContrast = colorSchemeContrast == .increased
+        let surfaceStyle = OnboardingGeometry.appGlassSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
         let hcBacking: Color = (isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92)
         let hcBorder: Color = isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.50)
 
-        if #available(macOS 26.0, *) {
+        if !surfaceStyle.usesTranslucentGlass {
+            let opaqueBase: Color = isDark
+                ? (isIncreasedContrast ? Color(white: 0.14) : Color(white: 0.22))
+                : (isIncreasedContrast ? Color.white : Color(white: 0.92))
+            let rtBorder: Color = isIncreasedContrast
+                ? (isDark ? Color.white.opacity(0.68) : Color.black.opacity(0.55))
+                : (tint?.opacity(0.65) ?? (isDark ? Color.white.opacity(0.28) : Color.black.opacity(0.22)))
+            if circle {
+                Button(action: action) {
+                    content
+                        .frame(width: 40, height: 40)
+                        .background {
+                            ZStack {
+                                Circle()
+                                    .fill(opaqueBase.opacity(surfaceStyle.opaqueBackingOpacity))
+                                    .allowsHitTesting(false)
+                                if let tint {
+                                    Circle()
+                                        .fill(tint.opacity(isDark ? 0.28 : 0.18))
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                        }
+                        .overlay(
+                            Circle()
+                                .strokeBorder(rtBorder, lineWidth: surfaceStyle.borderWidth)
+                                .allowsHitTesting(false)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                let shape = Capsule(style: .circular)
+                Button(action: action) {
+                    content
+                        .padding(.horizontal, tint == nil ? 16 : 18).padding(.vertical, tint == nil ? 11 : 10)
+                        .background {
+                            ZStack {
+                                shape
+                                    .fill(opaqueBase.opacity(surfaceStyle.opaqueBackingOpacity))
+                                    .allowsHitTesting(false)
+                                if let tint {
+                                    shape
+                                        .fill(tint.opacity(isDark ? 0.28 : 0.18))
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                        }
+                        .overlay(
+                            shape
+                                .strokeBorder(rtBorder, lineWidth: surfaceStyle.borderWidth)
+                                .allowsHitTesting(false)
+                        )
+                        .contentShape(shape)
+                }
+                .buttonStyle(.plain)
+            }
+        } else if #available(macOS 26.0, *) {
             if isIncreasedContrast {
                 if circle {
                     Button(action: action) {

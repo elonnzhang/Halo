@@ -836,6 +836,7 @@ final class SettingsToastCenter: ObservableObject {
 struct SettingsToastOverlay: View {
     @ObservedObject var center: SettingsToastCenter
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
@@ -912,7 +913,30 @@ struct SettingsToastOverlay: View {
             .padding(.vertical, 9)
         }
 
-        if #available(macOS 26.0, *) {
+        let surfaceStyle = OnboardingGeometry.appGlassSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        if !surfaceStyle.usesTranslucentGlass {
+            let opaqueBase: Color = isDark
+                ? (isIncreasedContrast ? Color(white: 0.10) : Color(white: 0.16))
+                : Color.white
+            let rtBorderColor: Color = isIncreasedContrast
+                ? (isDark ? .white.opacity(0.65) : .black.opacity(0.55))
+                : (isDark ? .white.opacity(0.24) : .black.opacity(0.18))
+            content
+                .background(
+                    shape
+                        .fill(opaqueBase.opacity(surfaceStyle.opaqueBackingOpacity))
+                        .allowsHitTesting(false)
+                )
+                .overlay(
+                    shape.strokeBorder(rtBorderColor, lineWidth: surfaceStyle.borderWidth)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(shadowOpacity), radius: 12, y: 4)
+        } else if #available(macOS 26.0, *) {
             content
                 .background {
                     if isIncreasedContrast {

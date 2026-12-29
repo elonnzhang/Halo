@@ -764,11 +764,17 @@ struct KeyCapChip: ViewModifier {
     let active: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
         let isIncreasedContrast = colorSchemeContrast == .increased
         let isDark = colorScheme == .dark
+        let surfaceStyle = OnboardingGeometry.appGlassSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
         let backingColor: Color = isDark ? .black : .white
         let borderColor: Color = {
             if active {
@@ -781,7 +787,34 @@ struct KeyCapChip: ViewModifier {
         }()
         let borderWidth: CGFloat = isIncreasedContrast ? 1.5 : (active ? 1 : 0.75)
 
-        if #available(macOS 26.0, *) {
+        if !surfaceStyle.usesTranslucentGlass {
+            let opaqueBase: Color = isDark
+                ? (isIncreasedContrast ? Color(white: 0.12) : Color(white: 0.18))
+                : Color.white
+            let rtBorderColor: Color = active
+                ? Color.accentColor
+                : (isIncreasedContrast
+                    ? (isDark ? Color.white.opacity(0.65) : Color.black.opacity(0.55))
+                    : (isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.20)))
+            content
+                .foregroundStyle(.primary)
+                .background {
+                    ZStack {
+                        shape
+                            .fill(opaqueBase.opacity(surfaceStyle.opaqueBackingOpacity))
+                            .allowsHitTesting(false)
+                        if active {
+                            shape
+                                .fill(Color.accentColor.opacity(isDark ? 0.30 : 0.18))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(rtBorderColor, lineWidth: max(borderWidth, surfaceStyle.borderWidth))
+                        .allowsHitTesting(false)
+                )
+        } else if #available(macOS 26.0, *) {
             if isIncreasedContrast {
                 content
                     .foregroundStyle(.primary)

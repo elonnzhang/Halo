@@ -1386,10 +1386,12 @@ private struct ProfileChipDropDelegate: DropDelegate {
     }
 }
 
-/// macOS 26+: circular glass button beside header controls; before: bordered/borderless menu button.
+/// macOS 26+: circular glass button beside header controls; before (or under Reduce Transparency): bordered/borderless menu button.
 private struct ManageMenuStyle: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
+        if !reduceTransparency, #available(macOS 26.0, *) {
             content
                 .menuStyle(.button)
                 .buttonStyle(.glass)
@@ -1405,7 +1407,8 @@ private struct ManageMenuStyle: ViewModifier {
 /// Keeps default macOS 26+ Liquid Glass and macOS 13–25 material visuals
 /// identical while layering a sibling high-contrast backing plate and 1.5pt
 /// border when Increase Contrast is enabled (never putting an opaque underlay
-/// inside `.glassEffect`).
+/// inside `.glassEffect`), and switching to a crisp opaque adaptive capsule
+/// when Reduce Transparency is enabled.
 private struct ProfileCapsuleSurface: ViewModifier {
     let fallbackFill: Color
     let glassTint: Color?
@@ -1414,11 +1417,43 @@ private struct ProfileCapsuleSurface: ViewModifier {
     let borderWidth: CGFloat
     let isIncreasedContrast: Bool
     let isDark: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let shape = Capsule(style: .circular)
         let backingColor: Color = isDark ? .black : .white
-        if #available(macOS 26.0, *) {
+        let surfaceStyle = OnboardingGeometry.appGlassSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        if !surfaceStyle.usesTranslucentGlass {
+            let opaqueBase: Color = isDark
+                ? (isIncreasedContrast ? Color(white: 0.12) : Color(white: 0.18))
+                : Color.white
+            let accentOverlay = hcAccentTint ?? glassTint
+            let rtBorderColor: Color = (accentOverlay != nil || isIncreasedContrast)
+                ? borderColor
+                : (isDark ? Color.white.opacity(0.24) : Color.black.opacity(0.20))
+            content
+                .background {
+                    ZStack {
+                        shape
+                            .fill(opaqueBase.opacity(surfaceStyle.opaqueBackingOpacity))
+                            .allowsHitTesting(false)
+                        if let accentOverlay {
+                            shape
+                                .fill(accentOverlay)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                }
+                .overlay(
+                    shape.strokeBorder(rtBorderColor, lineWidth: max(borderWidth, surfaceStyle.borderWidth))
+                        .allowsHitTesting(false)
+                )
+                .contentShape(shape)
+        } else if #available(macOS 26.0, *) {
             if isIncreasedContrast {
                 content
                     .background {

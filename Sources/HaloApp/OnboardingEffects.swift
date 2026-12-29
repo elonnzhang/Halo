@@ -42,6 +42,7 @@ struct AuroraBackdrop: View {
     let stepIndex: Int
     let isDark: Bool
     let reduceMotion: Bool
+    var reduceTransparency: Bool = false
 
     /// Normalised blob centres per step (x, y in 0…1 of the screen).
     private static let layouts: [[CGPoint]] = [
@@ -55,36 +56,50 @@ struct AuroraBackdrop: View {
     ]
 
     var body: some View {
-        GeometryReader { proxy in
-            let size = proxy.size
-            let layout = Self.layouts[stepIndex % Self.layouts.count]
-            let blob = max(size.width, size.height) * 0.46
-            ZStack {
-                (isDark ? Color.black.opacity(0.70) : Color.black.opacity(0.42))
-                ForEach(0..<4, id: \.self) { i in
-                    let color = blobColor(i)
-                    Circle()
-                        .fill(color)
-                        .frame(width: blob * (i == 0 ? 1.15 : 0.9), height: blob * (i == 0 ? 1.15 : 0.9))
-                        .position(x: layout[i].x * size.width, y: layout[i].y * size.height)
-                        .opacity(isDark ? 0.42 : 0.34)
+        let style = OnboardingGeometry.onboardingBackdropStyle(
+            isDark: isDark,
+            reduceTransparency: reduceTransparency
+        )
+        if style.usesOpaqueScrim {
+            (isDark
+                ? Color(red: 0x14 / 255.0, green: 0x16 / 255.0, blue: 0x1B / 255.0)
+                : Color(red: 0xEA / 255.0, green: 0xEC / 255.0, blue: 0xEF / 255.0))
+                .opacity(style.scrimOpacity)
+                .allowsHitTesting(false)
+        } else {
+            GeometryReader { proxy in
+                let size = proxy.size
+                let layout = Self.layouts[stepIndex % Self.layouts.count]
+                let blob = max(size.width, size.height) * 0.46
+                ZStack {
+                    Color.black.opacity(style.scrimOpacity)
+                    if style.rendersBlurBlobs {
+                        ForEach(0..<4, id: \.self) { i in
+                            let color = blobColor(i)
+                            Circle()
+                                .fill(color)
+                                .frame(width: blob * (i == 0 ? 1.15 : 0.9), height: blob * (i == 0 ? 1.15 : 0.9))
+                                .position(x: layout[i].x * size.width, y: layout[i].y * size.height)
+                                .opacity(isDark ? 0.42 : 0.34)
+                        }
+                        // Capped: on 5K displays blob * 0.28 passes 300pt, which
+                        // costs far more GPU time than it adds softness.
+                        .blur(radius: min(blob * 0.28, 120))
+                    }
+                    // Vignette keeps the card's surroundings dark enough to read.
+                    RadialGradient(
+                        colors: [.clear, .black.opacity(isDark ? 0.55 : 0.35)],
+                        center: .center,
+                        startRadius: min(size.width, size.height) * 0.25,
+                        endRadius: max(size.width, size.height) * 0.75
+                    )
                 }
-                // Capped: on 5K displays blob * 0.28 passes 300pt, which
-                // costs far more GPU time than it adds softness.
-                .blur(radius: min(blob * 0.28, 120))
-                // Vignette keeps the card's surroundings dark enough to read.
-                RadialGradient(
-                    colors: [.clear, .black.opacity(isDark ? 0.55 : 0.35)],
-                    center: .center,
-                    startRadius: min(size.width, size.height) * 0.25,
-                    endRadius: max(size.width, size.height) * 0.75
-                )
+                .animation(OnboardingMotion.aurora(reduceMotion: reduceMotion), value: stepIndex)
+                .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.8), value: focus)
             }
-            .animation(OnboardingMotion.aurora(reduceMotion: reduceMotion), value: stepIndex)
-            .animation(reduceMotion ? .easeOut(duration: 0.05) : .easeOut(duration: 0.8), value: focus)
+            .drawingGroup()
+            .allowsHitTesting(false)
         }
-        .drawingGroup()
-        .allowsHitTesting(false)
     }
 
     private func blobColor(_ i: Int) -> Color {

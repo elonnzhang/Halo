@@ -192,24 +192,14 @@ extension RadialView {
         // on dark mode, where black weight-shadow stacked on a black
         // background highlighted every alpha step).
         //
+        // Under Reduce Transparency (`!chrome.usesTranslucentBackdrop`), skip
+        // the feathered transparency mask completely so desktop pixels never
+        // leak through the outer rim; clip cleanly to the opaque disc circle.
+        //
         // The matching `softEdgeStart` constant in `sectorView`'s mask
         // must stay in lockstep so sector strokes/glow fade out together
         // with the disc, not past it.
-        .mask(
-            Circle()
-                .fill(
-                    RadialGradient(
-                        stops: [
-                            .init(color: .black, location: 0.0),
-                            .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
-                            .init(color: .clear, location: 1.0)
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: d / 2
-                    )
-                )
-        )
+        .modifier(WheelDiscEdgeMask(diameter: d, usesSoftEdge: chrome.usesTranslucentBackdrop))
         // One unified soft drop. The previous double-shadow stack
         // (radius 32 + radius 8) compounded the rim alpha steps into a
         // visibly notched "tire" silhouette; one larger, slightly
@@ -226,7 +216,12 @@ extension RadialView {
         // good-enough rim feathering without forfeiting vibrancy.
         .shadow(color: .black.opacity(0.34), radius: 28, x: 0, y: 14)
         .overlay {
-            if chrome.highContrast {
+            if !chrome.usesTranslucentBackdrop {
+                Circle()
+                    .strokeBorder(chrome.opaqueRimStroke, lineWidth: chrome.opaqueRimWidth)
+                    .frame(width: d, height: d)
+                    .allowsHitTesting(false)
+            } else if chrome.highContrast {
                 let rimDiameter = Self.highContrastRimDiameter(for: layout)
                 Circle()
                     .strokeBorder(chrome.highContrastRim, lineWidth: 1.5)
@@ -236,13 +231,18 @@ extension RadialView {
         }
     }
 
-    /// Base glass disc. Liquid Glass on macOS 26+, `NSVisualEffectView`
-    /// (`.hudWindow` / `.behindWindow`) elsewhere. The wheel's signature
-    /// finish — depth gradient, weight shadow, rim stroke, specular arc —
-    /// is rendered on top in `wheelBackground`, regardless of OS.
+    /// Base glass disc. Opaque adaptive circle under Reduce Transparency;
+    /// Liquid Glass on macOS 26+, `NSVisualEffectView` (`.hudWindow` /
+    /// `.behindWindow`) elsewhere. The wheel's signature finish — depth
+    /// gradient, weight shadow, rim stroke, specular arc — is rendered on
+    /// top in `wheelBackground`, regardless of OS.
     @ViewBuilder
     private func glassDisc(diameter d: CGFloat) -> some View {
-        if #available(macOS 26.0, *) {
+        if !chrome.usesTranslucentBackdrop {
+            Circle()
+                .fill(chrome.opaqueDiscFill)
+                .frame(width: d, height: d)
+        } else if #available(macOS 26.0, *) {
             Circle()
                 .fill(.clear)
                 .glassEffect(in: Circle())
@@ -561,6 +561,33 @@ private struct CenterHubIconView: View {
     }
 }
 
+private struct WheelDiscEdgeMask: ViewModifier {
+    let diameter: CGFloat
+    let usesSoftEdge: Bool
+
+    func body(content: Content) -> some View {
+        if usesSoftEdge {
+            content.mask(
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: .black, location: 0.0),
+                                .init(color: .black, location: HaloUI.Geometry.softEdgeStart),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: diameter / 2
+                        )
+                    )
+            )
+        } else {
+            content.clipShape(Circle())
+        }
+    }
+}
+
 // MARK: - Theme-aware chrome palette
 
 /// All the chrome colors the wheel mixes per layer — specular, depth
@@ -568,13 +595,34 @@ private struct CenterHubIconView: View {
 /// Picks one ramp for `colorScheme == .dark` and a softened inverted ramp
 /// for light mode so the same compositional intent (lit-from-above glass
 /// pebble with a recessed lens) reads correctly against either appearance.
-struct WheelChrome {
-    let isDark: Bool
-    let highContrast: Bool
+public struct WheelChrome {
+    public let isDark: Bool
+    public let highContrast: Bool
+    public let reduceTransparency: Bool
 
-    init(isDark: Bool, highContrast: Bool = false) {
+    public init(isDark: Bool, highContrast: Bool = false, reduceTransparency: Bool = false) {
         self.isDark = isDark
         self.highContrast = highContrast
+        self.reduceTransparency = reduceTransparency
+    }
+
+    public var usesTranslucentBackdrop: Bool { !reduceTransparency }
+
+    public var opaqueDiscFill: Color {
+        isDark
+            ? Color(.sRGB, red: 0.12, green: 0.13, blue: 0.16, opacity: 0.98)
+            : Color(.sRGB, red: 0.95, green: 0.96, blue: 0.98, opacity: 0.98)
+    }
+
+    public var opaqueRimStroke: Color {
+        if highContrast {
+            return highContrastRim
+        }
+        return isDark ? .white.opacity(0.24) : .black.opacity(0.18)
+    }
+
+    public var opaqueRimWidth: CGFloat {
+        highContrast ? 1.5 : 1.0
     }
 
     // High-contrast backing plate and outer rim (only applied when `highContrast` is true).
@@ -595,15 +643,24 @@ struct WheelChrome {
 
     // Centre hub recess.
     var hubFill: Color {
+        if reduceTransparency { return isDark ? .black.opacity(0.94) : .white.opacity(0.96) }
         if highContrast { return isDark ? .black.opacity(0.76) : .white.opacity(0.88) }
         return isDark ? .black.opacity(0.32) : .black.opacity(0.10)
     }
     var hubInnerShadow: Color { isDark ? .black.opacity(0.40) : .black.opacity(0.22) }
     var hubRimTop: Color {
+        if reduceTransparency {
+            if highContrast { return isDark ? .white.opacity(0.78) : .black.opacity(0.62) }
+            return isDark ? .white.opacity(0.38) : .black.opacity(0.30)
+        }
         if highContrast { return isDark ? .white.opacity(0.72) : .black.opacity(0.55) }
         return isDark ? .white.opacity(0.24) : .black.opacity(0.18)
     }
     var hubRimBottom: Color {
+        if reduceTransparency {
+            if highContrast { return isDark ? .white.opacity(0.44) : .black.opacity(0.36) }
+            return isDark ? .white.opacity(0.16) : .black.opacity(0.12)
+        }
         if highContrast { return isDark ? .white.opacity(0.36) : .black.opacity(0.28) }
         return isDark ? .white.opacity(0.06) : .black.opacity(0.04)
     }
@@ -652,12 +709,22 @@ struct WheelChrome {
     var emptyMarkTextActive: Color { ink.opacity(highContrast ? 0.95 : (isDark ? 0.68 : 0.70)) }
 
     // Outer-ring digit-key hint glyph.
-    var keyHintIdle:   Color { ink.opacity(highContrast ? 0.92 : (isDark ? 0.52 : 0.48)) }
+    var keyHintIdle: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.96 : (isDark ? 0.72 : 0.68))
+        }
+        return ink.opacity(highContrast ? 0.92 : (isDark ? 0.52 : 0.48))
+    }
     var keyHintActive: Color { ink }
     var keyHintEmphasizedStroke: Color { ink.opacity(highContrast ? 0.45 : 0.22) }
 
     // Multi-ring divider & launchable (hollow) run-state ring.
-    var ringDividerStroke:   Color { ink.opacity(highContrast ? 0.24 : 0.09) }
+    var ringDividerStroke: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.32 : 0.18)
+        }
+        return ink.opacity(highContrast ? 0.24 : 0.09)
+    }
     var launchableDotStroke: Color { ink.opacity(highContrast ? 0.82 : 0.50) }
 
     // Centre-hub idle fallback glyph (`circle.dotted`).

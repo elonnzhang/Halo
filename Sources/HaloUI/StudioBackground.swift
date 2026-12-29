@@ -29,6 +29,7 @@ public struct StudioBackground: View {
     let live: Bool
     let animateTransitions: Bool
     let opacityOverride: Double?
+    let reduceTransparencyOverride: Bool?
     let prefs: AppPreferences
 
     public init(
@@ -37,6 +38,7 @@ public struct StudioBackground: View {
         live: Bool = false,
         animateTransitions: Bool = true,
         opacityOverride: Double? = nil,
+        reduceTransparencyOverride: Bool? = nil,
         prefs: AppPreferences = .shared
     ) {
         self.artwork = artwork
@@ -44,6 +46,7 @@ public struct StudioBackground: View {
         self.live = live
         self.animateTransitions = animateTransitions
         self.opacityOverride = opacityOverride
+        self.reduceTransparencyOverride = reduceTransparencyOverride
         self.prefs = prefs
     }
 
@@ -53,6 +56,10 @@ public struct StudioBackground: View {
 
     internal var observesSharedPreferences: Bool {
         opacityOverride == nil
+    }
+
+    nonisolated public static func blurBackdropUsesVisualEffect(reduceTransparency: Bool) -> Bool {
+        !reduceTransparency
     }
 
     nonisolated public static func shouldAnimateBackdropTransition(
@@ -77,7 +84,8 @@ public struct StudioBackground: View {
                 center: center,
                 live: live,
                 animateTransitions: animateTransitions,
-                effectiveOpacity: opacityOverride
+                effectiveOpacity: opacityOverride,
+                reduceTransparencyOverride: reduceTransparencyOverride
             )
         } else {
             StudioBackgroundPreferencesReader(
@@ -85,6 +93,7 @@ public struct StudioBackground: View {
                 center: center,
                 live: live,
                 animateTransitions: animateTransitions,
+                reduceTransparencyOverride: reduceTransparencyOverride,
                 prefs: prefs
             )
         }
@@ -96,6 +105,7 @@ private struct StudioBackgroundPreferencesReader: View {
     let center: UnitPoint
     let live: Bool
     let animateTransitions: Bool
+    let reduceTransparencyOverride: Bool?
     @ObservedObject var prefs: AppPreferences
 
     var body: some View {
@@ -104,7 +114,8 @@ private struct StudioBackgroundPreferencesReader: View {
             center: center,
             live: live,
             animateTransitions: animateTransitions,
-            effectiveOpacity: prefs.backdropOpacity
+            effectiveOpacity: prefs.backdropOpacity,
+            reduceTransparencyOverride: reduceTransparencyOverride
         )
     }
 }
@@ -115,7 +126,9 @@ private struct StudioBackgroundContent: View {
     let live: Bool
     let animateTransitions: Bool
     let effectiveOpacity: Double
+    let reduceTransparencyOverride: Bool?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @State private var lastBackdrop: StudioTheme.Backdrop
 
     init(
@@ -123,14 +136,20 @@ private struct StudioBackgroundContent: View {
         center: UnitPoint,
         live: Bool,
         animateTransitions: Bool,
-        effectiveOpacity: Double
+        effectiveOpacity: Double,
+        reduceTransparencyOverride: Bool? = nil
     ) {
         self.artwork = artwork
         self.center = center
         self.live = live
         self.animateTransitions = animateTransitions
         self.effectiveOpacity = effectiveOpacity
+        self.reduceTransparencyOverride = reduceTransparencyOverride
         self._lastBackdrop = State(initialValue: artwork.theme.backdrop)
+    }
+
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
     }
 
     var body: some View {
@@ -172,11 +191,23 @@ private struct StudioBackgroundContent: View {
         case .transparent, .dim:
             Color.clear
         case .blur:
-            VisualEffectBackground(
-                material: .hudWindow,
-                blendingMode: live ? .behindWindow : .withinWindow,
-                alpha: CGFloat(opacity)
-            )
+            if StudioBackground.blurBackdropUsesVisualEffect(reduceTransparency: effectiveReduceTransparency) {
+                VisualEffectBackground(
+                    material: .hudWindow,
+                    blendingMode: live ? .behindWindow : .withinWindow,
+                    alpha: CGFloat(opacity)
+                )
+            } else {
+                LinearGradient(
+                    colors: [
+                        Color(.sRGB, red: 0.10, green: 0.11, blue: 0.14),
+                        Color(.sRGB, red: 0.06, green: 0.07, blue: 0.09),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .opacity(max(0.96, opacity))
+            }
         case .image:
             if let image = artwork.image {
                 GeometryReader { proxy in
@@ -571,9 +602,23 @@ public struct StudioWidgets: View {
 
     /// Resolves backing plate, rim stroke, digit font weight, and shadow opacity
     /// for the Studio Clock dwell widget. Preserves unbacked `.light` digits
-    /// when `highContrast == false` and adds a smoked opaque plate, crisp rim
-    /// border, and `.medium` weight when `highContrast == true`.
-    internal static func clockChromeStyle(highContrast: Bool) -> ClockChromeStyle {
+    /// when `highContrast == false && reduceTransparency == false`, adds an
+    /// opaque dark rounded backing when `reduceTransparency == true`, and adds
+    /// a smoked opaque plate, crisp rim border, and `.medium` weight when
+    /// `highContrast == true`.
+    internal static func clockChromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false
+    ) -> ClockChromeStyle {
+        if reduceTransparency {
+            return ClockChromeStyle(
+                backingOpacity: 0.92,
+                borderOpacity: highContrast ? 0.72 : 0.36,
+                borderWidth: highContrast ? 1.5 : 1.0,
+                usesMediumWeight: highContrast,
+                shadowOpacity: highContrast ? 0.65 : 0.50
+            )
+        }
         if !highContrast {
             return ClockChromeStyle(
                 backingOpacity: 0.0,
@@ -592,8 +637,10 @@ public struct StudioWidgets: View {
         )
     }
 
-    /// High Contrast chrome tokens for `StudioWidgets.agentPill`.
+    /// High Contrast and Reduce Transparency chrome tokens for `StudioWidgets.agentPill`.
     internal struct AgentPillChromeStyle: Equatable, Sendable {
+        let usesTranslucentMaterial: Bool
+        let opaqueBackingOpacity: Double
         let glassBackingOpacity: Double
         let fallbackBackingOpacity: Double
         let borderOpacity: Double
@@ -602,8 +649,8 @@ public struct StudioWidgets: View {
 
         /// Effective smoked fill opacity layered as a sibling plate over
         /// tint-free Liquid Glass: preserves the 0.36 standard scrim when
-        /// `glassBackingOpacity == 0` and uses the High Contrast backing
-        /// opacity when active.
+        /// `glassBackingOpacity == 0` and uses the High Contrast / opaque
+        /// backing opacity when active.
         var glassFillOpacity: Double {
             glassBackingOpacity > 0 ? glassBackingOpacity : 0.36
         }
@@ -646,11 +693,29 @@ public struct StudioWidgets: View {
 
     /// Resolves backing, rim stroke, and secondary status ink opacity for the
     /// Studio agent status pill. Preserves the default translucent treatment
-    /// when `highContrast == false` and strengthens legibility on both Liquid
-    /// Glass (macOS 26+) and the macOS 13–25 fallback when `highContrast == true`.
-    internal static func agentPillChromeStyle(highContrast: Bool) -> AgentPillChromeStyle {
+    /// when `highContrast == false && reduceTransparency == false`, switches to
+    /// an opaque dark capsule when `reduceTransparency == true`, and strengthens
+    /// legibility on both Liquid Glass (macOS 26+) and the macOS 13–25 fallback
+    /// when `highContrast == true`.
+    internal static func agentPillChromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false
+    ) -> AgentPillChromeStyle {
+        if reduceTransparency {
+            return AgentPillChromeStyle(
+                usesTranslucentMaterial: false,
+                opaqueBackingOpacity: 0.96,
+                glassBackingOpacity: 0.96,
+                fallbackBackingOpacity: 0.96,
+                borderOpacity: highContrast ? 0.68 : 0.36,
+                borderWidth: highContrast ? 1.5 : 1.0,
+                statusTextOpacity: highContrast ? 0.96 : 0.92
+            )
+        }
         if !highContrast {
             return AgentPillChromeStyle(
+                usesTranslucentMaterial: true,
+                opaqueBackingOpacity: 0.0,
                 glassBackingOpacity: 0.0,
                 fallbackBackingOpacity: 0.48,
                 borderOpacity: 0.22,
@@ -659,6 +724,8 @@ public struct StudioWidgets: View {
             )
         }
         return AgentPillChromeStyle(
+            usesTranslucentMaterial: true,
+            opaqueBackingOpacity: 0.0,
             glassBackingOpacity: 0.78,
             fallbackBackingOpacity: 0.84,
             borderOpacity: 0.68,
@@ -1036,17 +1103,27 @@ public struct StudioWidgets: View {
 /// Isolated observer view for the Studio clock dwell widget so unrelated
 /// `AppPreferences` writes do not re-evaluate `StudioWidgets`'s `GeometryReader`
 /// or clock `TimelineView`.
-private struct StudioClockWidget: View {
+internal struct StudioClockWidget: View {
     let date: Date
+    var highContrastOverride: Bool? = nil
+    var reduceTransparencyOverride: Bool? = nil
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     private var effectiveHighContrast: Bool {
-        prefs.highContrastWheel || colorSchemeContrast == .increased
+        highContrastOverride ?? (prefs.highContrastWheel || colorSchemeContrast == .increased)
+    }
+
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
     }
 
     var body: some View {
-        let style = StudioWidgets.clockChromeStyle(highContrast: effectiveHighContrast)
+        let style = StudioWidgets.clockChromeStyle(
+            highContrast: effectiveHighContrast,
+            reduceTransparency: effectiveReduceTransparency
+        )
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         Text(date, style: .time)
             .monospacedDigit()
@@ -1082,15 +1159,24 @@ internal struct StudioAgentPill: View {
     let statusText: Text
     let live: Bool
     var highContrastOverride: Bool? = nil
+    var reduceTransparencyOverride: Bool? = nil
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     private var effectiveHighContrast: Bool {
         highContrastOverride ?? (prefs.highContrastWheel || colorSchemeContrast == .increased)
     }
 
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
+    }
+
     var body: some View {
-        let style = StudioWidgets.agentPillChromeStyle(highContrast: effectiveHighContrast)
+        let style = StudioWidgets.agentPillChromeStyle(
+            highContrast: effectiveHighContrast,
+            reduceTransparency: effectiveReduceTransparency
+        )
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         let pillContent = HStack(spacing: 8) {
             Circle().fill(statusColor).frame(width: 8, height: 8)
@@ -1107,7 +1193,14 @@ internal struct StudioAgentPill: View {
         .frame(height: 50)
 
         Group {
-            if #available(macOS 26.0, *) {
+            if !style.usesTranslucentMaterial {
+                pillContent
+                    .background {
+                        shape
+                            .fill(Color(.sRGB, red: 0.11, green: 0.12, blue: 0.15, opacity: style.opaqueBackingOpacity))
+                            .allowsHitTesting(false)
+                    }
+            } else if #available(macOS 26.0, *) {
                 // Apply `.glassEffect(.regular, in: shape)` directly on the pill
                 // `HStack` (tint-free so AppKit off-screen `cacheDisplay` stays
                 // clean) and layer the smoked scrim or High Contrast backing plate

@@ -81,8 +81,10 @@ public struct RadialView: View {
     @ObservedObject var state: HaloState
     @ObservedObject var prefs: AppPreferences = .shared
     let practice: RadialPracticeOverlay?
+    let reduceTransparencyOverride: Bool?
 
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) var systemReduceTransparency
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.colorSchemeContrast) var colorSchemeContrast
     @Environment(\.controlActiveState) var controlActiveState
@@ -96,17 +98,30 @@ public struct RadialView: View {
     /// keyboard or scroll-wheel selection.
     @State private var pointerGate = PointerReclaimGate()
 
-    public init(state: HaloState, practice: RadialPracticeOverlay? = nil) {
+    public init(
+        state: HaloState,
+        practice: RadialPracticeOverlay? = nil,
+        reduceTransparencyOverride: Bool? = nil
+    ) {
         self.state = state
         self.practice = practice
+        self.reduceTransparencyOverride = reduceTransparencyOverride
     }
 
     var isHighContrast: Bool {
         prefs.highContrastWheel || colorSchemeContrast == .increased
     }
 
+    var isReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
+    }
+
     var chrome: WheelChrome {
-        WheelChrome(isDark: colorScheme == .dark, highContrast: isHighContrast)
+        WheelChrome(
+            isDark: colorScheme == .dark,
+            highContrast: isHighContrast,
+            reduceTransparency: isReduceTransparency
+        )
     }
 
     var ringLayout: RadialRingLayout {
@@ -251,6 +266,7 @@ public struct RadialView: View {
                     ringLayout: layout,
                     canvasDiameter: diameter,
                     isHighContrast: isHighContrast,
+                    reduceTransparencyOverride: isReduceTransparency,
                     visibleBounds: state.visibleCanvasBounds,
                     selectedWindowIndex: state.arcSelectedWindowIndex,
                     onSelectChip: { idx in
@@ -388,7 +404,8 @@ public struct RadialView: View {
             activeID: state.activeProfileID,
             onSwitch: { id in state.onSwitchProfile?(id) },
             onSecondaryClick: arcActive ? nil : { id, point in state.onProfileContextMenu?(id, point) },
-            maxWidth: max(0, canvasDiameter - 16)
+            maxWidth: max(0, canvasDiameter - 16),
+            reduceTransparencyOverride: isReduceTransparency
         )
         .padding(.top, placeBelow ? 0 : 38)
         .padding(.bottom, placeBelow ? 38 : 0)

@@ -104,7 +104,7 @@ struct StudioInspector: View {
                         .frame(minWidth: 74, alignment: .trailing)
                 }
                 .buttonStyle(.borderless)
-                .disabled(model.loading || model.saving)
+                .disabled(!model.canEditDraft)
                 .help("Locks protect layers from Agent edits. You can still adjust them here.")
                 .accessibilityValue(locked ? Text("Locked") : Text("Unlocked"))
             }
@@ -123,23 +123,27 @@ struct StudioInspector: View {
                 Text("Theme presets").font(HaloFont.sectionTitle)
                 Spacer()
                 Button("Restore built-in appearance") {
-                    lastForgedColor = nil
-                    lastForgedTheme = nil
-                    model.showHandles = false
-                    model.set(StudioTheme())
+                    guard StudioWindowLifecyclePolicy.canMutateInspectorDraft(canEditDraft: model.canEditDraft) else { return }
+                    if model.set(StudioTheme()) {
+                        lastForgedColor = nil
+                        lastForgedTheme = nil
+                        model.setShowHandles(false)
+                    }
                 }
                     .buttonStyle(.link)
                     .font(HaloFont.caption)
-                    .disabled(theme == StudioTheme())
+                    .disabled(theme == StudioTheme() || !StudioWindowLifecyclePolicy.canMutateInspectorDraft(canEditDraft: model.canEditDraft))
             }
             HStack(spacing: 8) {
                 ForEach(StudioPreset.allCases, id: \.self) { preset in
                     let sample = preset.theme
                     tile(preset.name, selected: theme == sample, height: 62, action: {
-                        lastForgedColor = nil
-                        lastForgedTheme = nil
-                        model.showHandles = false
-                        model.set(sample)
+                        guard StudioWindowLifecyclePolicy.canMutateInspectorDraft(canEditDraft: model.canEditDraft) else { return }
+                        if model.set(sample) {
+                            lastForgedColor = nil
+                            lastForgedTheme = nil
+                            model.setShowHandles(false)
+                        }
                     }) {
                         ZStack {
                             StudioBackground(artwork: StudioArtwork(theme: sample), opacityOverride: 1.0)
@@ -177,7 +181,6 @@ struct StudioInspector: View {
                 ForEach(StudioForgeMood.allCases, id: \.self) { mood in
                     let isActive = forgeMood == mood && model.theme == lastForgedTheme
                     Button {
-                        forgeMood = mood
                         reharmonize(for: mood)
                     } label: {
                         Text(mood.name)
@@ -215,10 +218,12 @@ struct StudioInspector: View {
             ? (colorScheme == .dark ? Color.white.opacity(0.75) : Color.black.opacity(0.65))
             : Color.white.opacity(0.32)
         return Button {
-            lastForgedColor = nil
-            lastForgedTheme = nil
-            model.showHandles = false
-            model.set(sample)
+            guard StudioWindowLifecyclePolicy.canMutateInspectorDraft(canEditDraft: model.canEditDraft) else { return }
+            if model.set(sample) {
+                lastForgedColor = nil
+                lastForgedTheme = nil
+                model.setShowHandles(false)
+            }
         } label: {
             badge
                 .fill(LinearGradient(
@@ -255,18 +260,19 @@ struct StudioInspector: View {
     /// Routed through `model.edit` so any active widget drag settles before
     /// reading the base theme and ⌘Z undoes it cleanly.
     private func forgeNextHue() {
-        forgeHue = StudioThemeForge.normalizedHue(forgeHue + StudioThemeForge.goldenAngle)
-        let nextHue = forgeHue
+        guard StudioWindowLifecyclePolicy.canMutateInspectorDraft(canEditDraft: model.canEditDraft) else { return }
+        let nextHue = StudioThemeForge.normalizedHue(forgeHue + StudioThemeForge.goldenAngle)
         let mood = forgeMood
         var forgedOutput: StudioTheme?
-        model.edit { base in
+        let accepted = model.edit { base in
             var preserved = base
             if preserved.shape == .classic { preserved.shape = .glass }
             let forged = StudioThemeForge.forge(hueDegrees: nextHue, mood: mood, preserving: preserved)
             forgedOutput = forged
             base = forged
         }
-        if let forgedOutput, model.theme == forgedOutput {
+        if accepted, let forgedOutput, model.theme == forgedOutput {
+            forgeHue = nextHue
             lastForgedColor = forgedOutput.color
             lastForgedTheme = forgedOutput
         }
@@ -276,22 +282,24 @@ struct StudioInspector: View {
     /// the exact `forgeHue` while stepping across moods (zero sRGB drift), and
     /// extracts the hue from `theme.color` whenever the user changed colours.
     private func reharmonize(for mood: StudioForgeMood) {
+        guard StudioWindowLifecyclePolicy.canMutateInspectorDraft(canEditDraft: model.canEditDraft) else { return }
         let hue: Double
         if theme.color == lastForgedColor {
             hue = forgeHue
         } else {
             hue = StudioThemeForge.hueDegrees(fromHex: theme.color) ?? forgeHue
-            forgeHue = hue
         }
         var forgedOutput: StudioTheme?
-        model.edit { base in
+        let accepted = model.edit { base in
             var preserved = base
             if preserved.shape == .classic { preserved.shape = .glass }
             let forged = StudioThemeForge.forge(hueDegrees: hue, mood: mood, preserving: preserved)
             forgedOutput = forged
             base = forged
         }
-        if let forgedOutput, model.theme == forgedOutput {
+        if accepted, let forgedOutput, model.theme == forgedOutput {
+            forgeHue = hue
+            forgeMood = mood
             lastForgedColor = forgedOutput.color
             lastForgedTheme = forgedOutput
         }
@@ -321,10 +329,14 @@ struct StudioInspector: View {
         }
         HStack(spacing: 8) {
             if hasContour {
-                Button { model.showHandles = true } label: {
+                Button { model.setShowHandles(true) } label: {
                     Label("Edit contour…", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
                 }
                 .compatGlassButtonStyle()
+                .disabled(!StudioWindowLifecyclePolicy.canEnterContourHandles(
+                    canEditDraft: model.canEditDraft,
+                    hasContour: hasContour
+                ))
             }
             Button("Import texture…") { model.importFile(.texture) }
                 .compatGlassButtonStyle()
@@ -381,7 +393,7 @@ struct StudioInspector: View {
             colorPicker("Gradient end", hex: model.binding(\.color, gesture: "color-wheel"))
         }
         if theme.backdrop != .transparent {
-            BackdropOpacitySlider(prefs: model.prefs)
+            BackdropOpacitySlider(prefs: model.prefs, isEnabled: model.canEditDraft)
             slider("Dimming", \.dim, 0...0.85)
         }
         if theme.backdrop == .image {
@@ -670,6 +682,17 @@ struct StudioInspector: View {
 
 private struct BackdropOpacitySlider: View {
     @ObservedObject var prefs: AppPreferences
+    var isEnabled: Bool = true
+
+    private var guardedOpacity: Binding<Double> {
+        Binding(
+            get: { prefs.backdropOpacity },
+            set: { newValue in
+                guard isEnabled, NSApp?.modalWindow == nil else { return }
+                prefs.backdropOpacity = newValue
+            }
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -682,7 +705,8 @@ private struct BackdropOpacitySlider: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
-            Slider(value: $prefs.backdropOpacity, in: AppPreferences.backdropOpacityRange, step: 0.05)
+            Slider(value: guardedOpacity, in: AppPreferences.backdropOpacityRange, step: 0.05)
+                .disabled(!isEnabled)
                 .accessibilityLabel(Text("Backdrop opacity"))
                 .accessibilityValue(Text(prefs.backdropOpacity, format: .percent.precision(.fractionLength(0))))
         }

@@ -390,20 +390,37 @@ public final class OnboardingOverlay {
 // MARK: - SwiftUI chip
 
 struct OnboardingChip: View {
+    internal struct ChromeStyle: Equatable, Sendable {
+        let usesTranslucentMaterial: Bool
+        let opaqueFillOpacity: Double
+        let glassBackingOpacity: Double
+        let legacyBackingOpacity: Double
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        let borderUsesPrimaryInk: Bool
+    }
+
     let gestureFlow: String
     private let isHighContrastOverride: Bool?
+    private let isReduceTransparencyOverride: Bool?
 
     @ObservedObject private var prefs: AppPreferences = .shared
     @State private var appear = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private let cornerRadius: CGFloat = 12
 
-    init(gestureFlow: String, isHighContrast: Bool? = nil) {
+    init(
+        gestureFlow: String,
+        isHighContrast: Bool? = nil,
+        isReduceTransparency: Bool? = nil
+    ) {
         self.gestureFlow = gestureFlow
         self.isHighContrastOverride = isHighContrast
+        self.isReduceTransparencyOverride = isReduceTransparency
     }
 
     private var effectiveHighContrast: Bool {
@@ -414,12 +431,54 @@ struct OnboardingChip: View {
         )
     }
 
+    private var effectiveReduceTransparency: Bool {
+        Self.resolvedReduceTransparency(
+            override: isReduceTransparencyOverride,
+            systemReduceTransparency: systemReduceTransparency
+        )
+    }
+
     internal static func resolvedHighContrast(
         override: Bool?,
         prefsHighContrast: Bool,
         systemContrast: ColorSchemeContrast
     ) -> Bool {
         override ?? (prefsHighContrast || systemContrast == .increased)
+    }
+
+    internal static func resolvedReduceTransparency(
+        override: Bool?,
+        systemReduceTransparency: Bool
+    ) -> Bool {
+        override ?? systemReduceTransparency
+    }
+
+    internal static func chromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false,
+        isDark: Bool
+    ) -> ChromeStyle {
+        if reduceTransparency {
+            let opaqueOpacity: Double = isDark ? 0.96 : 0.98
+            return ChromeStyle(
+                usesTranslucentMaterial: false,
+                opaqueFillOpacity: opaqueOpacity,
+                glassBackingOpacity: opaqueOpacity,
+                legacyBackingOpacity: opaqueOpacity,
+                borderOpacity: highContrast ? (isDark ? 0.60 : 0.48) : (isDark ? 0.28 : 0.22),
+                borderWidth: highContrast ? 1.25 : 1.0,
+                borderUsesPrimaryInk: false
+            )
+        }
+        return ChromeStyle(
+            usesTranslucentMaterial: true,
+            opaqueFillOpacity: 0.0,
+            glassBackingOpacity: highContrast ? (isDark ? 0.72 : 0.86) : 0.0,
+            legacyBackingOpacity: highContrast ? (isDark ? 0.78 : 0.90) : (isDark ? 0.38 : 0.46),
+            borderOpacity: highContrast ? (isDark ? 0.60 : 0.48) : 0.10,
+            borderWidth: highContrast ? 1.25 : 0.6,
+            borderUsesPrimaryInk: !highContrast
+        )
     }
 
     static func entryDuration(reduceMotion: Bool) -> TimeInterval {
@@ -432,12 +491,16 @@ struct OnboardingChip: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
-        let rimColor: Color = effectiveHighContrast
-            ? (isDark ? .white.opacity(0.60) : .black.opacity(0.48))
-            : Color.primary.opacity(0.10)
-        let rimWidth: CGFloat = effectiveHighContrast ? 1.25 : 0.6
+        let style = Self.chromeStyle(
+            highContrast: effectiveHighContrast,
+            reduceTransparency: effectiveReduceTransparency,
+            isDark: isDark
+        )
+        let rimColor: Color = style.borderUsesPrimaryInk
+            ? Color.primary.opacity(style.borderOpacity)
+            : (isDark ? Color.white.opacity(style.borderOpacity) : Color.black.opacity(style.borderOpacity))
 
-        chipSurface(isDark: isDark, rimColor: rimColor, rimWidth: rimWidth)
+        chipSurface(isDark: isDark, style: style, rimColor: rimColor, rimWidth: style.borderWidth)
             .frame(width: 368, height: 86)
             // Two-layer shadow: a tight contact shadow + a much softer halo
             // that fades to transparent over 30+ points. The host panel has
@@ -460,7 +523,10 @@ struct OnboardingChip: View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     }
 
-    /// Dual-branch glass surface per Halo's Liquid Glass rules:
+    /// Dual-branch glass surface per Halo's Liquid Glass rules, plus opaque
+    /// Reduce Transparency branch:
+    /// - Reduce Transparency: crisp opaque adaptive rounded rectangle + border
+    ///   without `.glassEffect` or `VisualEffectBackground`.
     /// - macOS 26+: native `.glassEffect(.regular, in: chipShape)` applied
     ///   directly on `chipContent` (tint-free so AppKit off-screen
     ///   `cacheDisplay` stays clean), with High Contrast layering a crisp
@@ -470,15 +536,34 @@ struct OnboardingChip: View {
     ///   clipped to `chipShape` plus a theme tint fill so the non-activating
     ///   panel never flattens its blur.
     @ViewBuilder
-    private func chipSurface(isDark: Bool, rimColor: Color, rimWidth: CGFloat) -> some View {
+    private func chipSurface(
+        isDark: Bool,
+        style: ChromeStyle,
+        rimColor: Color,
+        rimWidth: CGFloat
+    ) -> some View {
         let backingColor: Color = isDark ? .black : .white
-        let glassBackingOpacity: Double = effectiveHighContrast ? (isDark ? 0.72 : 0.86) : 0.0
-        if #available(macOS 26.0, *) {
+        if !style.usesTranslucentMaterial {
+            let opaqueFill = isDark
+                ? Color(.sRGB, red: 0.12, green: 0.13, blue: 0.16, opacity: style.opaqueFillOpacity)
+                : Color(.sRGB, red: 0.95, green: 0.96, blue: 0.98, opacity: style.opaqueFillOpacity)
             chipContent
                 .background {
-                    if glassBackingOpacity > 0 {
+                    chipShape
+                        .fill(opaqueFill)
+                        .allowsHitTesting(false)
+                }
+                .overlay(
+                    chipShape
+                        .strokeBorder(rimColor, lineWidth: rimWidth)
+                        .allowsHitTesting(false)
+                )
+        } else if #available(macOS 26.0, *) {
+            chipContent
+                .background {
+                    if style.glassBackingOpacity > 0 {
                         chipShape
-                            .fill(backingColor.opacity(glassBackingOpacity))
+                            .fill(backingColor.opacity(style.glassBackingOpacity))
                             .allowsHitTesting(false)
                     }
                 }
@@ -500,7 +585,7 @@ struct OnboardingChip: View {
                         .clipShape(chipShape)
                         .allowsHitTesting(false)
                         chipShape
-                            .fill(legacyTintFill(isDark: isDark))
+                            .fill(backingColor.opacity(style.legacyBackingOpacity))
                             .allowsHitTesting(false)
                     }
                 }
@@ -510,13 +595,6 @@ struct OnboardingChip: View {
                         .allowsHitTesting(false)
                 )
         }
-    }
-
-    private func legacyTintFill(isDark: Bool) -> Color {
-        if effectiveHighContrast {
-            return isDark ? Color.black.opacity(0.78) : Color.white.opacity(0.90)
-        }
-        return isDark ? Color.black.opacity(0.38) : Color.white.opacity(0.46)
     }
 
     private var chipContent: some View {

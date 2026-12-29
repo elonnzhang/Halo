@@ -171,7 +171,7 @@ extension RadialView {
                         height: layout.discDiameter
                     )
                     .mask {
-                        if Self.usesSoftEdgeSectorMask(for: theme.shape) {
+                        if !isReduceTransparency && Self.usesSoftEdgeSectorMask(for: theme.shape) {
                             Circle()
                                 .fill(
                                     RadialGradient(
@@ -247,7 +247,7 @@ extension RadialView {
                     // stay unclipped so outer hover tint, inner glow, High
                     // Contrast borders, and Practice overlays reach their tips.
                     .mask {
-                        if Self.usesSoftEdgeSectorMask(for: theme.shape) {
+                        if !isReduceTransparency && Self.usesSoftEdgeSectorMask(for: theme.shape) {
                             Circle()
                                 .fill(
                                     RadialGradient(
@@ -427,7 +427,8 @@ extension RadialView {
                     isActive: isActive,
                     accent: accent,
                     large: prefs.effectiveLargeSlotNumbers && !layout.isMultiRing,
-                    highContrast: isHighContrast
+                    highContrast: isHighContrast,
+                    reduceTransparency: isReduceTransparency
                 )
                 .offset(x: hintCenter.x, y: -hintCenter.y)
             }
@@ -449,7 +450,7 @@ extension RadialView {
         )
             .id("\(slotIndex)-\(reduceMotion)")
             .frame(width: layout.discDiameter, height: layout.discDiameter)
-        if Self.usesSoftEdgeSectorMask(for: theme.shape) {
+        if !isReduceTransparency && Self.usesSoftEdgeSectorMask(for: theme.shape) {
             pulse
                 .mask {
                     Circle()
@@ -513,10 +514,11 @@ extension RadialView {
 
     /// Keeps `GlassEffectContainer` stably mounted on macOS 26+ while the
     /// pointer sweeps across the deadzone or empty slots so hovered label
-    /// chips morph smoothly between slots via `glassEffectID`.
+    /// chips morph smoothly between slots via `glassEffectID`. Skips the
+    /// glass container when Reduce Transparency is active.
     @ViewBuilder
     private func hoveredLabelChipContainer(layout: RadialRingLayout) -> some View {
-        if #available(macOS 26.0, *) {
+        if !isReduceTransparency, #available(macOS 26.0, *) {
             GlassEffectContainer {
                 if let slot = hoveredSlot,
                    slot.app != nil,
@@ -555,6 +557,20 @@ extension RadialView {
 
     private func compactSlotLabel(for slot: HaloSlot, layout: RadialRingLayout) -> some View {
         let center = labelPosition(for: slot, chipHalfW: 38, chipHalfH: 10, rimGap: 6, layout: layout)
+        let fill: Color = {
+            if isReduceTransparency {
+                return colorScheme == .dark
+                    ? Color(.sRGB, red: 0.12, green: 0.13, blue: 0.16, opacity: 0.96)
+                    : Color(.sRGB, red: 0.95, green: 0.96, blue: 0.98, opacity: 0.98)
+            }
+            return colorScheme == .dark
+                ? Color.black.opacity(isHighContrast ? 0.82 : 0.52)
+                : Color.white.opacity(isHighContrast ? 0.92 : 0.72)
+        }()
+        let borderOpacity: Double = isHighContrast
+            ? (colorScheme == .dark ? 0.55 : 0.35)
+            : (isReduceTransparency ? (colorScheme == .dark ? 0.30 : 0.24) : (colorScheme == .dark ? 0.16 : 0.12))
+        let borderWidth: CGFloat = (isHighContrast || isReduceTransparency) ? 1.0 : 0.5
         return Text(slot.app?.name ?? "")
             .font(.system(size: isHighContrast ? 11.5 : 10.5, weight: .semibold))
             .foregroundStyle(chrome.labelText.opacity(isHighContrast ? 1.0 : 0.90))
@@ -564,16 +580,12 @@ extension RadialView {
             .padding(.vertical, 3.5)
             .background(
                 Capsule(style: .continuous)
-                    .fill(colorScheme == .dark
-                          ? Color.black.opacity(isHighContrast ? 0.82 : 0.52)
-                          : Color.white.opacity(isHighContrast ? 0.92 : 0.72))
+                    .fill(fill)
                     .overlay(
                         Capsule(style: .continuous)
                             .strokeBorder(
-                                colorScheme == .dark
-                                    ? Color.white.opacity(isHighContrast ? 0.55 : 0.16)
-                                    : Color.black.opacity(isHighContrast ? 0.35 : 0.12),
-                                lineWidth: isHighContrast ? 1.0 : 0.5
+                                (colorScheme == .dark ? Color.white : Color.black).opacity(borderOpacity),
+                                lineWidth: borderWidth
                             )
                     )
             )
@@ -652,7 +664,8 @@ extension RadialView {
                 namespace: glassNamespace,
                 slotID: slot.id,
                 isPracticeMode: isPracticeMode,
-                isHighContrast: isHighContrast
+                isHighContrast: isHighContrast,
+                isReduceTransparency: isReduceTransparency
             )
         )
         .shadow(color: .black.opacity(0.38), radius: 10, x: 0, y: 5)
@@ -1010,12 +1023,19 @@ private struct KeyHint: View {
     let accent: Color
     let large: Bool
     let highContrast: Bool
+    var reduceTransparency: Bool? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     var body: some View {
-        let chrome = WheelChrome(isDark: colorScheme == .dark, highContrast: highContrast)
+        let effectiveRT = reduceTransparency ?? systemReduceTransparency
+        let chrome = WheelChrome(
+            isDark: colorScheme == .dark,
+            highContrast: highContrast,
+            reduceTransparency: effectiveRT
+        )
         let emphasized = large || highContrast
         return Text(glyph)
             .font(.system(size: large ? 13 : (highContrast ? 11.5 : 10),
@@ -1028,8 +1048,8 @@ private struct KeyHint: View {
                 if emphasized {
                     Circle()
                         .fill(colorScheme == .dark
-                              ? Color.black.opacity(highContrast ? 0.80 : 0.48)
-                              : Color.white.opacity(highContrast ? 0.92 : 0.68))
+                              ? Color.black.opacity(effectiveRT ? 0.94 : (highContrast ? 0.80 : 0.48))
+                              : Color.white.opacity(effectiveRT ? 0.96 : (highContrast ? 0.92 : 0.68)))
                         .overlay(
                             Circle().strokeBorder(
                                 isActive ? accent.opacity(0.9) : chrome.keyHintEmphasizedStroke,
@@ -1307,9 +1327,12 @@ internal struct PracticeGuidedPulse: View {
 /// Capsule background for the floating label chip. macOS 26+ uses
 /// `glassEffect` + `glassEffectID` so the chip morphs between slots inside
 /// the shared `GlassEffectContainer`. Older systems fall back to the manual
-/// `VisualEffectBackground` + capsule rim composition.
+/// `VisualEffectBackground` + capsule rim composition. Under Reduce
+/// Transparency, both branches switch to an opaque adaptive capsule + border.
 struct GlassChipBackground: ViewModifier {
     struct ChromeStyle: Equatable, Sendable {
+        let usesTranslucentMaterial: Bool
+        let opaqueFillOpacity: Double
         let glassBackingOpacity: Double
         let legacyBackingOpacity: Double
         let backingIsDark: Bool
@@ -1324,16 +1347,42 @@ struct GlassChipBackground: ViewModifier {
     let slotID: Int
     let isPracticeMode: Bool
     var isHighContrast: Bool = false
+    var isReduceTransparency: Bool? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     /// Resolves backing opacity and rim stroke tokens for the floating label
-    /// chip across Liquid Glass (macOS 26+) and `VisualEffectBackground`
-    /// (macOS 13–25). Under High Contrast, raises backing legibility to match
-    /// or exceed resting `compactSlotLabel` (`0.82` dark / `0.92` light).
-    internal static func chromeStyle(highContrast: Bool, isDark: Bool) -> ChromeStyle {
+    /// chip across Liquid Glass (macOS 26+), `VisualEffectBackground`
+    /// (macOS 13–25), and Reduce Transparency opaque mode. Under High Contrast,
+    /// raises backing legibility to match or exceed resting `compactSlotLabel`
+    /// (`0.82` dark / `0.92` light).
+    internal static func chromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false,
+        isDark: Bool
+    ) -> ChromeStyle {
+        if reduceTransparency {
+            let opaqueOpacity: Double = isDark ? 0.96 : 0.98
+            let rimTop: Double = highContrast ? (isDark ? 0.65 : 0.48) : (isDark ? 0.34 : 0.26)
+            let rimBot: Double = highContrast ? (isDark ? 0.55 : 0.42) : (isDark ? 0.22 : 0.18)
+            return ChromeStyle(
+                usesTranslucentMaterial: false,
+                opaqueFillOpacity: opaqueOpacity,
+                glassBackingOpacity: opaqueOpacity,
+                legacyBackingOpacity: opaqueOpacity,
+                backingIsDark: isDark,
+                rimTopOpacity: rimTop,
+                rimBottomOpacity: rimBot,
+                legacyRimTopOpacity: rimTop,
+                legacyRimBottomOpacity: rimBot,
+                borderWidth: highContrast ? 1.25 : 1.0
+            )
+        }
         if !highContrast {
             return ChromeStyle(
+                usesTranslucentMaterial: true,
+                opaqueFillOpacity: 0.0,
                 glassBackingOpacity: 0.0,
                 legacyBackingOpacity: isDark ? 0.06 : 0.05,
                 backingIsDark: !isDark,
@@ -1345,6 +1394,8 @@ struct GlassChipBackground: ViewModifier {
             )
         }
         return ChromeStyle(
+            usesTranslucentMaterial: true,
+            opaqueFillOpacity: 0.0,
             glassBackingOpacity: isDark ? 0.82 : 0.92,
             legacyBackingOpacity: isDark ? 0.84 : 0.92,
             backingIsDark: isDark,
@@ -1358,8 +1409,40 @@ struct GlassChipBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         let isDark = colorScheme == .dark
-        let style = Self.chromeStyle(highContrast: isHighContrast, isDark: isDark)
-        if #available(macOS 26.0, *) {
+        let effectiveReduceTransparency = isReduceTransparency ?? systemReduceTransparency
+        let style = Self.chromeStyle(
+            highContrast: isHighContrast,
+            reduceTransparency: effectiveReduceTransparency,
+            isDark: isDark
+        )
+        if !style.usesTranslucentMaterial {
+            let shape = Capsule(style: .continuous)
+            let opaqueFill = isDark
+                ? Color(.sRGB, red: 0.12, green: 0.13, blue: 0.16, opacity: style.opaqueFillOpacity)
+                : Color(.sRGB, red: 0.95, green: 0.96, blue: 0.98, opacity: style.opaqueFillOpacity)
+            let rimBase: Color = isDark ? .white : .black
+            content
+                .background {
+                    shape
+                        .fill(opaqueFill)
+                        .allowsHitTesting(false)
+                }
+                .overlay {
+                    shape
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    rimBase.opacity(style.rimTopOpacity),
+                                    rimBase.opacity(style.rimBottomOpacity)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: style.borderWidth
+                        )
+                        .allowsHitTesting(false)
+                }
+        } else if #available(macOS 26.0, *) {
             let shape = Capsule(style: .continuous)
             let rimBase: Color = isDark ? .white : .black
             let rimTop = rimBase.opacity(style.rimTopOpacity)
