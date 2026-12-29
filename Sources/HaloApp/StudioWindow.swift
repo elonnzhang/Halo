@@ -11,6 +11,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let model: StudioModel
     private var systemSuspendState = SystemSuspendState()
+    nonisolated(unsafe) private var keyMonitor: Any?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var distributedSystemObservers: [NSObjectProtocol] = []
@@ -18,6 +19,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
     private struct SystemObserverTeardownHandles: @unchecked Sendable {
         let workspace: [NSObjectProtocol]
         let distributed: [NSObjectProtocol]
+        let keyMonitor: Any?
     }
 
     init(prefs: AppPreferences, storage: StudioStorage, activity: StudioActivity,
@@ -53,9 +55,10 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         }
         let handles = SystemObserverTeardownHandles(
             workspace: workspaceSystemObservers,
-            distributed: distributedSystemObservers
+            distributed: distributedSystemObservers,
+            keyMonitor: keyMonitor
         )
-        if !handles.workspace.isEmpty || !handles.distributed.isEmpty {
+        if !handles.workspace.isEmpty || !handles.distributed.isEmpty || handles.keyMonitor != nil {
             let cleanup: @MainActor () -> Void = {
                 let workspaceCenter = NSWorkspace.shared.notificationCenter
                 for observer in handles.workspace {
@@ -64,6 +67,9 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
                 let distributedCenter = DistributedNotificationCenter.default()
                 for observer in handles.distributed {
                     distributedCenter.removeObserver(observer)
+                }
+                if let monitor = handles.keyMonitor {
+                    NSEvent.removeMonitor(monitor)
                 }
             }
             if Thread.isMainThread {
@@ -93,9 +99,60 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
         if wasOpen {
             clampToScreenIfNeeded()
         }
+        installKeyMonitor()
         installScreenObserver()
         installSystemLifecycleObservers()
         if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+    }
+
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleKeyDown(event)
+        }
+    }
+
+    private func removeKeyMonitor() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
+    private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+        guard event.window === window else { return event }
+        let mods = HotkeyModifiers(nsEventFlags: event.modifierFlags)
+        guard mods == .command,
+              let delta = KeyboardLayoutResolver.profileCycleDelta(
+                  characters: event.characters,
+                  charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                  keyCode: Int(event.keyCode)
+              )
+        else {
+            return event
+        }
+        let hasAttachedSheet = window.attachedSheet != nil || !window.sheets.isEmpty
+        let hasInteractiveChild = (window.childWindows ?? []).contains {
+            $0.isVisible && !$0.ignoresMouseEvents && $0.canBecomeKey
+        }
+        let isTextEditing = window.firstResponder is NSTextView
+        guard StudioWindowLifecyclePolicy.canHandlePetalCycleShortcut(
+            isWindowKey: window.isKeyWindow,
+            hasAttachedSheet: hasAttachedSheet,
+            hasInteractiveChild: hasInteractiveChild,
+            isTextEditing: isTextEditing,
+            isImmersive: model.immersive,
+            canEditDraft: model.canEditDraft && NSApp?.modalWindow == nil,
+            isPetalTab: model.tab == .petal,
+            hasMultipleApps: model.profileUniqueApps.count > 1
+        ) else {
+            return event
+        }
+        if !event.isARepeat {
+            model.stepPetal(forward: delta > 0)
+        }
+        return nil
     }
 
     private func positionOnCurrentScreen() {
@@ -280,6 +337,7 @@ final class StudioWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         _ = systemSuspendState.clearAll()
+        removeKeyMonitor()
         removeScreenObserver()
         removeSystemLifecycleObservers()
         model.prepareForClose()
@@ -344,8 +402,7 @@ private struct StudioEditor: View {
                 if !model.immersive {
                     StudioInspector(
                         model: model,
-                        escapeEnabled: !composerFocused && !composerExpanded && model.canEditDraft && !model.generating,
-                        petalShortcutsEnabled: !composerFocused && model.canEditDraft
+                        escapeEnabled: !composerFocused && !composerExpanded && model.canEditDraft && !model.generating
                     )
                     .frame(width: 324)
                     .disabled(!model.canEditDraft)

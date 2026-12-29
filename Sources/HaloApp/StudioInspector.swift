@@ -6,7 +6,6 @@ import HaloUI
 struct StudioInspector: View {
     @ObservedObject var model: StudioModel
     var escapeEnabled: Bool = true
-    var petalShortcutsEnabled: Bool = true
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var forgeHue: Double = 0
@@ -572,13 +571,11 @@ struct StudioInspector: View {
                     Button { model.stepPetal(forward: false) } label: {
                         Image(systemName: "chevron.left")
                     }
-                    .keyboardShortcut((petalShortcutsEnabled && model.canEditDraft) ? KeyboardShortcut("[", modifiers: .command) : nil)
                     .help(canStep ? Text("Previous app (⌘[)") : Text("Only one app in this profile"))
                     .accessibilityLabel(Text("Previous app"))
                     Button { model.stepPetal(forward: true) } label: {
                         Image(systemName: "chevron.right")
                     }
-                    .keyboardShortcut((petalShortcutsEnabled && model.canEditDraft) ? KeyboardShortcut("]", modifiers: .command) : nil)
                     .help(canStep ? Text("Next app (⌘])") : Text("Only one app in this profile"))
                     .accessibilityLabel(Text("Next app"))
                 }

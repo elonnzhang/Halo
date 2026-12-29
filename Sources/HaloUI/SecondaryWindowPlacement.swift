@@ -453,6 +453,29 @@ public enum StudioWindowLifecyclePolicy {
         !isImmersive && canEditDraft
     }
 
+    /// Returns `true` when Halo Studio's window-level `⌘[` / `⌘]` local key
+    /// monitor should cycle per-app petals (layout-aware across ISO layouts and
+    /// non-Latin IMEs via `KeyboardLayoutResolver.profileCycleDelta`).
+    public static func canHandlePetalCycleShortcut(
+        isWindowKey: Bool,
+        hasAttachedSheet: Bool,
+        hasInteractiveChild: Bool,
+        isTextEditing: Bool,
+        isImmersive: Bool,
+        canEditDraft: Bool,
+        isPetalTab: Bool,
+        hasMultipleApps: Bool
+    ) -> Bool {
+        isWindowKey
+            && !hasAttachedSheet
+            && !hasInteractiveChild
+            && !isTextEditing
+            && !isImmersive
+            && canEditDraft
+            && isPetalTab
+            && hasMultipleApps
+    }
+
     public static func canInteractWithStageWheel(
         isImmersive: Bool,
         canEditDraft: Bool,

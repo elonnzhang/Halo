@@ -11,9 +11,19 @@ struct AboutTab: View {
     var isWindowOpen: Bool = true
     var isWindowMiniaturized: Bool = false
     var isSystemSuspended: Bool = false
+    @ObservedObject private var diagnosticsState = SettingsDiagnosticsState.shared
     @State private var showingDiagnostics = false
-    @State private var exportLogTask: Task<Void, Never>?
+    @State private var exportLogHandle: SettingsDiagnostics.ExportHandle?
     @State private var exportLogTaskID = UUID()
+
+    private var canExportDiagnosticLog: Bool {
+        SettingsExportGate.canInitiateExportButton(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isExporting: diagnosticsState.isExporting
+        )
+    }
 
     var body: some View {
         SettingsForm(section: .about) {
@@ -78,18 +88,19 @@ struct AboutTab: View {
                 }
                 LabeledContent("Diagnostic log") {
                     Button("Export diagnostic log…") {
-                        guard isWindowOpen else { return }
+                        guard canExportDiagnosticLog else { return }
                         let currentID = UUID()
-                        if let task = SettingsDiagnostics.export(onCleanup: {
+                        if let handle = SettingsDiagnostics.export(onCleanup: {
                             if exportLogTaskID == currentID {
-                                exportLogTask = nil
+                                exportLogHandle = nil
                             }
                         }) {
                             exportLogTaskID = currentID
-                            exportLogTask = task
+                            exportLogHandle = handle
                         }
                     }
                     .compatGlassButtonStyle()
+                    .disabled(!canExportDiagnosticLog)
                 }
             }
         }
@@ -123,8 +134,8 @@ struct AboutTab: View {
     private func teardownTransientState(cancelWindowScopedTasks: Bool) {
         showingDiagnostics = false
         if cancelWindowScopedTasks {
-            exportLogTask?.cancel()
-            exportLogTask = nil
+            exportLogHandle?.cancel()
+            exportLogHandle = nil
             exportLogTaskID = UUID()
         }
     }

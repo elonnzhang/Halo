@@ -1985,27 +1985,24 @@ public final class GridState: ObservableObject {
             return list[target].bundleID
         }
 
-        let isHorizontal = (delta == 1 || delta == -1)
-        let axis: CGPoint = isHorizontal
-            ? CGPoint(x: delta > 0 ? 1 : -1, y: 0)
-            : CGPoint(x: 0, y: delta > 0 ? 1 : -1)
-
-        var best: (index: Int, score: CGFloat)?
-        for candidateIndex in list.indices where candidateIndex != idx && candidateIndex < points.count {
-            let point = points[candidateIndex]
-            guard point.x.isFinite, point.y.isFinite else { continue }
-            let vx = point.x - currentPoint.x
-            let vy = point.y - currentPoint.y
-            let directional = vx * axis.x + vy * axis.y
-            guard directional.isFinite, directional > 0.001 else { continue }
-            let lateral = abs(vx * axis.y - vy * axis.x)
-            let score = lateral * 3 + directional
-            guard score.isFinite else { continue }
-            if best == nil || score < best!.score {
-                best = (candidateIndex, score)
-            }
+        let direction: HoneycombLensGeometry.NavigationDirection
+        if delta == 1 {
+            direction = .right
+        } else if delta == -1 {
+            direction = .left
+        } else if delta > 1 {
+            direction = .down
+        } else {
+            direction = .up
         }
-        return best.map { list[$0.index].bundleID } ?? list[idx].bundleID
+        if let targetIndex = HoneycombLensGeometry.neighbourIndex(
+            from: idx,
+            direction: direction,
+            in: points
+        ), list.indices.contains(targetIndex) {
+            return list[targetIndex].bundleID
+        }
+        return list[idx].bundleID
     }
 
     /// Append a printable character to the search query and auto-select the

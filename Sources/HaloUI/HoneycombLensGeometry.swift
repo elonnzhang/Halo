@@ -279,6 +279,114 @@ public enum HoneycombLensGeometry {
         return best?.index
     }
 
+    /// Cardinal navigation directions used by keyboard arrow navigation in the
+    /// ALL honeycomb grid.
+    public enum NavigationDirection: Equatable, Sendable {
+        case left
+        case right
+        case up
+        case down
+    }
+
+    /// Resolves the visually adjacent honeycomb cell index in `direction`
+    /// from `index` without skipping staggered hex rows.
+    ///
+    /// - Horizontal moves (`.left`, `.right`) apply a `3.0` lateral weight so
+    ///   same-row neighbours (`lateral == 0`) always outrank diagonal cells.
+    /// - Vertical moves (`.up`, `.down`) apply a `1.0` lateral weight so
+    ///   staggered adjacent-row neighbours (`0.5s + 0.866s = 1.366s`) always
+    ///   outrank skipped two-row cells (`0 + 1.732s = 1.732s`).
+    /// - Tied symmetric vertical neighbours break by current row parity (even
+    ///   rows prefer `vx > 0`, odd rows prefer `vx < 0`, matching
+    ///   `HoneycombGeometry.center`'s `+spacing/2` odd-row shift) so `.down`
+    ///   and `.up` are exact inverses with zero horizontal drift across rows.
+    public static func neighbourIndex(
+        from index: Int,
+        direction: NavigationDirection,
+        in cells: [CGPoint]
+    ) -> Int? {
+        guard cells.indices.contains(index) else { return nil }
+        let current = cells[index]
+        guard current.x.isFinite, current.y.isFinite else { return nil }
+
+        let isHorizontal: Bool
+        let axis: CGPoint
+        switch direction {
+        case .right:
+            isHorizontal = true
+            axis = CGPoint(x: 1, y: 0)
+        case .left:
+            isHorizontal = true
+            axis = CGPoint(x: -1, y: 0)
+        case .down:
+            isHorizontal = false
+            axis = CGPoint(x: 0, y: 1)
+        case .up:
+            isHorizontal = false
+            axis = CGPoint(x: 0, y: -1)
+        }
+        let lateralWeight: CGFloat = isHorizontal ? 3.0 : 1.0
+
+        var best: (index: Int, score: CGFloat, directional: CGFloat, lateral: CGFloat, vx: CGFloat)?
+
+        for candidateIndex in cells.indices where candidateIndex != index {
+            let point = cells[candidateIndex]
+            guard point.x.isFinite, point.y.isFinite else { continue }
+            let vx = point.x - current.x
+            let vy = point.y - current.y
+            guard vx.isFinite, vy.isFinite else { continue }
+            let directional = vx * axis.x + vy * axis.y
+            guard directional.isFinite, directional > 0.001 else { continue }
+            let lateral = abs(vx * axis.y - vy * axis.x)
+            let score = lateral * lateralWeight + directional
+            guard lateral.isFinite, score.isFinite else { continue }
+
+            guard let currentBest = best else {
+                best = (candidateIndex, score, directional, lateral, vx)
+                continue
+            }
+
+            let scoreTol = max(1e-4, currentBest.score * 1e-4)
+            if score < currentBest.score - scoreTol {
+                best = (candidateIndex, score, directional, lateral, vx)
+            } else if abs(score - currentBest.score) <= scoreTol {
+                let isBetter: Bool
+                if !isHorizontal {
+                    let pitch = min(directional, currentBest.directional)
+                    let rawRow = pitch > 0.001 ? (current.y / pitch) : .nan
+                    if rawRow.isFinite && abs(rawRow) < CGFloat(Int.max / 2) {
+                        let rowIndex = Int(rawRow.rounded())
+                        let preferPositiveX = rowIndex.isMultiple(of: 2)
+                        let candidateMatchesParity = preferPositiveX ? (vx > 0) : (vx < 0)
+                        let bestMatchesParity = preferPositiveX ? (currentBest.vx > 0) : (currentBest.vx < 0)
+                        if candidateMatchesParity != bestMatchesParity {
+                            if candidateMatchesParity {
+                                best = (candidateIndex, score, directional, lateral, vx)
+                            }
+                            continue
+                        }
+                    }
+                }
+                let lateralTol = max(1e-6, currentBest.lateral * 1e-6)
+                if abs(lateral - currentBest.lateral) > lateralTol {
+                    isBetter = lateral < currentBest.lateral
+                } else {
+                    let dirTol = max(1e-6, currentBest.directional * 1e-6)
+                    if abs(directional - currentBest.directional) > dirTol {
+                        isBetter = directional < currentBest.directional
+                    } else {
+                        isBetter = candidateIndex < currentBest.index
+                    }
+                }
+                if isBetter {
+                    best = (candidateIndex, score, directional, lateral, vx)
+                }
+            }
+        }
+
+        return best?.index
+    }
+
     // MARK: - Pan, rubber-band, and zoom math
 
     /// Clamp a world-space point into `bounds`.

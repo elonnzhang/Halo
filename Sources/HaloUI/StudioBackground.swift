@@ -62,6 +62,22 @@ public struct StudioBackground: View {
         !reduceTransparency
     }
 
+    nonisolated internal static func effectiveBackdropOpacity(
+        for backdrop: StudioTheme.Backdrop,
+        opacity: Double,
+        reduceTransparency: Bool
+    ) -> Double {
+        let safe = opacity.isFinite ? min(max(opacity, 0), 1) : 1
+        switch backdrop {
+        case .transparent:
+            return 0
+        case .dim:
+            return safe
+        case .blur, .image, .gradient, .pond, .dawn, .night:
+            return reduceTransparency ? max(0.96, safe) : safe
+        }
+    }
+
     nonisolated public static func shouldAnimateBackdropTransition(
         from previous: StudioTheme.Backdrop,
         to next: StudioTheme.Backdrop,
@@ -165,17 +181,22 @@ private struct StudioBackgroundContent: View {
             animateTransitions: animateTransitions
         )
         let effectiveAnimation = animateChange ? transitionAnimation : nil
+        let resolvedOpacity = StudioBackground.effectiveBackdropOpacity(
+            for: theme.backdrop,
+            opacity: effectiveOpacity,
+            reduceTransparency: effectiveReduceTransparency
+        )
 
         ZStack {
             ZStack {
-                backdropLayer(for: theme, opacity: effectiveOpacity)
+                backdropLayer(for: theme, opacity: resolvedOpacity)
                     .id(backdropKey)
                     .transition(animateChange ? .opacity : .identity)
             }
             .animation(effectiveAnimation, value: backdropKey)
 
             Color.black
-                .opacity(theme.backdrop == .transparent ? 0 : theme.dim * effectiveOpacity)
+                .opacity(theme.backdrop == .transparent ? 0 : theme.dim * resolvedOpacity)
                 .animation(effectiveAnimation, value: theme.backdrop)
         }
         .compatOnChange(of: theme.backdrop) { next in
@@ -206,7 +227,7 @@ private struct StudioBackgroundContent: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
-                .opacity(max(0.96, opacity))
+                .opacity(opacity)
             }
         case .image:
             if let image = artwork.image {

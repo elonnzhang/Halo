@@ -11,6 +11,7 @@ struct StudioBotanicalWheel: View, Equatable {
 
     let artwork: StudioArtwork
     let layout: RadialRingLayout
+    let reduceTransparency: Bool
     private let slotKeys: [SlotKey]
 
     private static let petalShadeColor = Color(studioHex: "#53112F")
@@ -20,9 +21,15 @@ struct StudioBotanicalWheel: View, Equatable {
     private static let leafJadeColor   = Color(studioHex: "#00352D")
     private static let leafSunColor    = Color(studioHex: "#E0F9A4")
 
-    init(artwork: StudioArtwork, layout: RadialRingLayout, slots: [HaloSlot]) {
+    init(
+        artwork: StudioArtwork,
+        layout: RadialRingLayout,
+        slots: [HaloSlot],
+        reduceTransparency: Bool = false
+    ) {
         self.artwork = artwork
         self.layout = layout
+        self.reduceTransparency = reduceTransparency
         self.slotKeys = slots.map { SlotKey(id: $0.id, bundleID: $0.app?.bundleID) }
     }
 
@@ -30,15 +37,20 @@ struct StudioBotanicalWheel: View, Equatable {
         lhs.artwork.theme == rhs.artwork.theme
             && lhs.artwork.texture === rhs.artwork.texture
             && lhs.layout == rhs.layout
+            && lhs.reduceTransparency == rhs.reduceTransparency
             && lhs.slotKeys == rhs.slotKeys
+    }
+
+    nonisolated internal static func effectiveOpacity(
+        themeOpacity: Double,
+        reduceTransparency: Bool
+    ) -> Double {
+        let safe = themeOpacity.isFinite ? min(max(themeOpacity, 0), 1) : 1
+        return reduceTransparency ? max(0.96, safe) : safe
     }
 
     private var safeDiscDiameter: CGFloat {
         (layout.discDiameter.isFinite && layout.discDiameter > 0) ? layout.discDiameter : 0
-    }
-
-    private var safeOpacity: Double {
-        artwork.theme.opacity.isFinite ? min(max(artwork.theme.opacity, 0), 1) : 1
     }
 
     var body: some View {
@@ -92,7 +104,7 @@ struct StudioBotanicalWheel: View, Equatable {
             }
         }
         .frame(width: discDiameter, height: discDiameter)
-        .opacity(safeOpacity)
+        .opacity(Self.effectiveOpacity(themeOpacity: artwork.theme.opacity, reduceTransparency: reduceTransparency))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

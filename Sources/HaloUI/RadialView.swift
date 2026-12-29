@@ -232,8 +232,13 @@ public struct RadialView: View {
                     hideIdentities: needsIdentityFilter,
                     isIdentityHidden: isIdentityHidden(for:)
                 )
-                StudioBotanicalWheel(artwork: state.artwork, layout: layout, slots: botanicalSlots)
-                    .equatable()
+                StudioBotanicalWheel(
+                    artwork: state.artwork,
+                    layout: layout,
+                    slots: botanicalSlots,
+                    reduceTransparency: isReduceTransparency
+                )
+                .equatable()
             }
             // Hue-style directional beam: a soft identity-coloured wedge from
             // the hub toward the hovered slot's icon. Sits above the disc /

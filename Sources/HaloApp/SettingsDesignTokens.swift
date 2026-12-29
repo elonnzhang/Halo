@@ -515,6 +515,20 @@ struct SettingsEmptyState<Actions: View>: View {
 // MARK: - Shared diagnostic log export
 
 @MainActor
+final class SettingsDiagnosticsState: ObservableObject {
+    static let shared = SettingsDiagnosticsState()
+
+    @Published private(set) var isExporting: Bool = false
+
+    private init() {}
+
+    fileprivate func setExporting(_ value: Bool) {
+        guard isExporting != value else { return }
+        isExporting = value
+    }
+}
+
+@MainActor
 enum SettingsDiagnostics {
     private static var exportGate = SettingsExportGate()
 
@@ -531,6 +545,7 @@ enum SettingsDiagnostics {
 
         func releaseGateAndCleanup() {
             SettingsDiagnostics.exportGate.release(token: token)
+            SettingsDiagnosticsState.shared.setExporting(SettingsDiagnostics.exportGate.isBusy)
             guard !didInvokeCleanup else { return }
             didInvokeCleanup = true
             let cleanup = onCleanup
@@ -539,7 +554,8 @@ enum SettingsDiagnostics {
         }
     }
 
-    /// Cancellable handle returned by `SettingsDiagnostics.runExport`.
+    /// Cancellable handle returned by `SettingsDiagnostics.runExport` and
+    /// `SettingsDiagnostics.export`.
     /// Calling `cancel()` cancels the underlying `Task` and synchronously
     /// releases the export gate and runs the cleanup hook (idempotently) so a
     /// subsequent export can begin immediately without waiting for any detached
@@ -578,6 +594,7 @@ enum SettingsDiagnostics {
         completion: @escaping @MainActor (Result<URL, Error>) -> Void
     ) -> ExportHandle? {
         guard let token = exportGate.tryBegin() else { return nil }
+        SettingsDiagnosticsState.shared.setExporting(exportGate.isBusy)
         let session = ExportSession(token: token, onCleanup: onCleanup)
 
         let task = Task { @MainActor in
@@ -612,7 +629,7 @@ enum SettingsDiagnostics {
     static func export(
         toastCenter: SettingsToastCenter = .shared,
         onCleanup: (@MainActor () -> Void)? = nil
-    ) -> Task<Void, Never>? {
+    ) -> ExportHandle? {
         guard SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
             isWindowOpen: toastCenter.isHostVisible,
             isMiniaturized: toastCenter.isHostMiniaturized,
@@ -672,7 +689,7 @@ enum SettingsDiagnostics {
         toastCenter.registerWindowScopedTask(id: registrationID) {
             handle.cancel()
         }
-        return handle.task
+        return handle
     }
 }
 

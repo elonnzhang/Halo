@@ -33,6 +33,15 @@ public struct SettingsExportGate: Sendable, Equatable {
         activeToken == token
     }
 
+    public static func canInitiateExportButton(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        isExporting: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended && !isExporting
+    }
+
     /// Runs `operation` synchronously on `@MainActor` when already executing on
     /// the main thread, otherwise schedules it asynchronously on `@MainActor`.
     /// Intended for nonisolated `withTaskCancellationHandler` `onCancel` hooks

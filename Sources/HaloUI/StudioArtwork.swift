@@ -122,6 +122,22 @@ struct StudioSectorFill: View {
         !reduceTransparency && (shape == .glass || shape == .classic)
     }
 
+    nonisolated internal static func effectiveOpacity(
+        themeOpacity: Double,
+        shape: StudioTheme.Shape,
+        reduceTransparency: Bool
+    ) -> Double {
+        let safe = themeOpacity.isFinite ? min(max(themeOpacity, 0), 1) : 1
+        return (reduceTransparency && shape == .bubble) ? max(0.96, safe) : safe
+    }
+
+    nonisolated internal static func usesOpaqueBubbleBacking(
+        for shape: StudioTheme.Shape,
+        reduceTransparency: Bool
+    ) -> Bool {
+        reduceTransparency && shape == .bubble
+    }
+
     private var safeDiscDiameter: CGFloat {
         (discDiameter.isFinite && discDiameter > 0) ? discDiameter : 0
     }
@@ -136,10 +152,6 @@ struct StudioSectorFill: View {
             return fallback
         }
         return outerRadius
-    }
-
-    private var safeOpacity: Double {
-        artwork.theme.opacity.isFinite ? min(max(artwork.theme.opacity, 0), 1) : 1
     }
 
     var body: some View {
@@ -186,7 +198,13 @@ struct StudioSectorFill: View {
                 Rectangle()
             }
         }
-        .opacity(safeOpacity)
+        .opacity(
+            Self.effectiveOpacity(
+                themeOpacity: artwork.theme.opacity,
+                shape: sector.shape,
+                reduceTransparency: reduceTransparency
+            )
+        )
     }
 
     @ViewBuilder
@@ -195,6 +213,9 @@ struct StudioSectorFill: View {
         let rawEnd: CGFloat = gradStart > 0 ? effectiveOuterRadius : radius
         let gradEnd: CGFloat = max(gradStart, rawEnd)
         if sector.shape == .bubble {
+            if Self.usesOpaqueBubbleBacking(for: sector.shape, reduceTransparency: reduceTransparency) {
+                sector.fill(color)
+            }
             sector.fill(
                 RadialGradient(
                     stops: [
