@@ -434,6 +434,53 @@ public struct RadialView: View {
         return (left, right, max(0, right - left))
     }
 
+    nonisolated internal static func profileTabStripVerticalPadding(
+        canvasDiameter: CGFloat,
+        placeBelow: Bool,
+        visibleBounds: CGRect?,
+        basePadding: CGFloat = 38,
+        edgeMargin: CGFloat = 8,
+        stripHeight: CGFloat = 36
+    ) -> CGFloat {
+        let fallbackPadding: CGFloat = basePadding.isFinite ? max(0, basePadding) : 38
+        guard canvasDiameter.isFinite, canvasDiameter > 0,
+              basePadding.isFinite, basePadding >= 0,
+              edgeMargin.isFinite, edgeMargin >= 0,
+              stripHeight.isFinite, stripHeight >= 0,
+              let visibleBounds,
+              !visibleBounds.isNull,
+              !visibleBounds.isInfinite,
+              visibleBounds.origin.x.isFinite,
+              visibleBounds.origin.y.isFinite,
+              visibleBounds.size.width.isFinite,
+              visibleBounds.size.height.isFinite,
+              visibleBounds.size.width > 0,
+              visibleBounds.size.height > 0,
+              visibleBounds.minY.isFinite,
+              visibleBounds.maxY.isFinite
+        else { return fallbackPadding }
+
+        let canvasHalf = canvasDiameter / 2
+        let visibleTop = min(canvasDiameter, max(0, visibleBounds.minY + canvasHalf))
+        let visibleBottom = min(canvasDiameter, max(visibleTop, visibleBounds.maxY + canvasHalf))
+        let maxCanvasPadding = max(0, canvasDiameter - stripHeight)
+
+        if !placeBelow {
+            let minTopPadding = visibleTop + edgeMargin
+            let maxTopPadding = max(minTopPadding, visibleBottom - stripHeight - edgeMargin)
+            let desired = max(basePadding, minTopPadding)
+            let clamped = min(desired, min(maxTopPadding, maxCanvasPadding))
+            return clamped.isFinite ? max(0, clamped) : fallbackPadding
+        } else {
+            let visibleBottomInset = max(0, canvasDiameter - visibleBottom)
+            let minBottomPadding = visibleBottomInset + edgeMargin
+            let maxBottomPadding = max(minBottomPadding, canvasDiameter - visibleTop - stripHeight - edgeMargin)
+            let desired = max(basePadding, minBottomPadding)
+            let clamped = min(desired, min(maxBottomPadding, maxCanvasPadding))
+            return clamped.isFinite ? max(0, clamped) : fallbackPadding
+        }
+    }
+
     nonisolated internal static func clampedHorizontalCenter(
         contentWidth: CGFloat,
         leftBound: CGFloat,
@@ -514,6 +561,11 @@ public struct RadialView: View {
             canvasDiameter: canvasDiameter,
             visibleBounds: practice == nil ? state.visibleCanvasBounds : nil
         )
+        let verticalPadding = Self.profileTabStripVerticalPadding(
+            canvasDiameter: canvasDiameter,
+            placeBelow: placeBelow,
+            visibleBounds: practice == nil ? state.visibleCanvasBounds : nil
+        )
         return ClampedHorizontalStripLayout(leftBound: hBounds.left, rightBound: hBounds.right) {
             ProfileTabBar(
                 pills: state.profilePills,
@@ -524,8 +576,8 @@ public struct RadialView: View {
                 reduceTransparencyOverride: isReduceTransparency
             )
         }
-        .padding(.top, placeBelow ? 0 : 38)
-        .padding(.bottom, placeBelow ? 38 : 0)
+        .padding(.top, placeBelow ? 0 : verticalPadding)
+        .padding(.bottom, placeBelow ? verticalPadding : 0)
         .frame(width: canvasDiameter,
                height: canvasDiameter,
                alignment: placeBelow ? .bottom : .top)

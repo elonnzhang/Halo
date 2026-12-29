@@ -56,12 +56,68 @@ internal struct StudioBackdropGeometry: Equatable {
     let visibleSize: CGSize
     let visibleOffset: CGPoint
 
-    init(wheelFrame: CGRect, screenFrame frame: CGRect, visibleFrame visible: CGRect) {
+    /// Tight visible bounds of the wheel disc (plus `ProfileTabBar` when
+    /// multiple profiles are active) inside `panelFrame` (AppKit y-up screen
+    /// coordinates), excluding the transparent outer margin that hosts hover
+    /// labels and Action Arcs.
+    internal static func visibleReservedFrame(
+        forPanelFrame panelFrame: CGRect,
+        discDiameter: CGFloat,
+        wheelScale: CGFloat,
+        hasProfileStrip: Bool,
+        edgeAnchor: SummonEdgeAnchor
+    ) -> CGRect {
+        guard !panelFrame.isNull, !panelFrame.isInfinite,
+              panelFrame.origin.x.isFinite, panelFrame.origin.y.isFinite,
+              panelFrame.size.width.isFinite, panelFrame.size.height.isFinite,
+              panelFrame.size.width > 0, panelFrame.size.height > 0,
+              panelFrame.midX.isFinite, panelFrame.midY.isFinite,
+              panelFrame.maxX.isFinite, panelFrame.maxY.isFinite,
+              discDiameter.isFinite, discDiameter > 0,
+              wheelScale.isFinite, wheelScale > 0 else {
+            return panelFrame
+        }
+
+        let rawScaledDisc = discDiameter * wheelScale
+        guard rawScaledDisc.isFinite, rawScaledDisc > 0 else {
+            return panelFrame
+        }
+
+        let clampedDisc = min(rawScaledDisc, min(panelFrame.width, panelFrame.height))
+        let halfDisc = clampedDisc / 2
+        let minX = panelFrame.midX - halfDisc
+        let maxX = panelFrame.midX + halfDisc
+        var minY = panelFrame.midY - halfDisc
+        var maxY = panelFrame.midY + halfDisc
+
+        if hasProfileStrip {
+            let stripPadding = 38 * wheelScale
+            if stripPadding.isFinite {
+                if edgeAnchor == .top {
+                    // ProfileTabBar sits at the bottom of panelFrame in Cocoa y-up.
+                    minY = min(minY, min(panelFrame.maxY, max(panelFrame.minY, panelFrame.minY + stripPadding)))
+                } else {
+                    // ProfileTabBar sits at the top of panelFrame in Cocoa y-up.
+                    maxY = max(maxY, max(panelFrame.minY, min(panelFrame.maxY, panelFrame.maxY - stripPadding)))
+                }
+            }
+        }
+
+        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+    }
+
+    init(
+        wheelFrame: CGRect,
+        reservedFrame: CGRect? = nil,
+        screenFrame frame: CGRect,
+        visibleFrame visible: CGRect
+    ) {
+        let reserve = reservedFrame ?? wheelFrame
         reserved = CGRect(
-            x: wheelFrame.minX - visible.minX,
-            y: visible.maxY - wheelFrame.maxY,
-            width: wheelFrame.width,
-            height: wheelFrame.height
+            x: reserve.minX - visible.minX,
+            y: visible.maxY - reserve.maxY,
+            width: reserve.width,
+            height: reserve.height
         )
         center = UnitPoint(
             x: frame.width > 0 ? (wheelFrame.midX - frame.minX) / frame.width : 0.5,
@@ -301,8 +357,22 @@ final class StudioBackdropPanel {
     }
 
     private func applyGeometry(wheelFrame: CGRect, screen: NSScreen, to window: NSPanel) {
+        let reservedFrame: CGRect
+        if let state = model.state {
+            let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
+            reservedFrame = StudioBackdropGeometry.visibleReservedFrame(
+                forPanelFrame: wheelFrame,
+                discDiameter: layout.discDiameter,
+                wheelScale: state.wheelScale,
+                hasProfileStrip: state.profilePills.count > 1,
+                edgeAnchor: state.edgeAnchor
+            )
+        } else {
+            reservedFrame = wheelFrame
+        }
         let geometry = StudioBackdropGeometry(
             wheelFrame: wheelFrame,
+            reservedFrame: reservedFrame,
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame
         )

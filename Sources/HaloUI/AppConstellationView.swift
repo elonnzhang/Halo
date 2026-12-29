@@ -38,6 +38,28 @@ public enum ConstellationInteractionPolicy: Sendable {
 /// only redraws when its inputs, hovered star, or selected star change.
 /// Layout and hit-testing live in `ConstellationGeometry`.
 public struct AppConstellationView: View {
+    internal enum FooterLayoutPolicy: Sendable {
+        static let singleRowMinHeight: CGFloat = 38
+        static let verticalPadding: CGFloat = 7
+        static let singleRowAppNameMinWidth: CGFloat = 72
+        static let singleRowLegendMinInnerWidth: CGFloat = 550
+        static let singleRowLegendWithOpenMinInnerWidth: CGFloat = 600
+        static let singleRowDetailsMinInnerWidth: CGFloat = 520
+        static let singleRowDetailsWithPinMinInnerWidth: CGFloat = 600
+
+        static func usesCompactLegendLayout(availableWidth: CGFloat, hasOpenSource: Bool) -> Bool {
+            let threshold = hasOpenSource ? singleRowLegendWithOpenMinInnerWidth : singleRowLegendMinInnerWidth
+            guard availableWidth.isFinite, availableWidth > 0 else { return true }
+            return availableWidth < threshold
+        }
+
+        static func usesCompactDetailsLayout(availableWidth: CGFloat, showsPinButton: Bool) -> Bool {
+            let threshold = showsPinButton ? singleRowDetailsWithPinMinInnerWidth : singleRowDetailsMinInnerWidth
+            guard availableWidth.isFinite, availableWidth > 0 else { return true }
+            return availableWidth < threshold
+        }
+    }
+
     internal struct ChromeStyle: Equatable, Sendable {
         let innerOrbitOpacity: Double
         let outerOrbitOpacity: Double
@@ -93,7 +115,6 @@ public struct AppConstellationView: View {
     }
 
     private static let cornerRadius: CGFloat = 12
-    private static let infoBarHeight: CGFloat = 38
 
     internal static func chromeStyle(highContrast: Bool, isDark: Bool) -> ChromeStyle {
         guard highContrast else {
@@ -164,15 +185,49 @@ public struct AppConstellationView: View {
         self.isInteractive = isInteractive
     }
 
+    internal init(
+        nodes: [ConstellationNodeInput],
+        canTogglePin: Bool = false,
+        pinnedBundleIDs: Set<String>? = nil,
+        onTogglePin: ((String) -> Void)? = nil,
+        onSelectionChange: ((String?) -> Void)? = nil,
+        clearSelectionToken: UInt64 = 0,
+        highContrastOverride: Bool? = nil,
+        isPrefetchEnabled: Bool = true,
+        isInteractive: Bool = true,
+        initialSelectedID: String?
+    ) {
+        self.nodes = nodes
+        self.canTogglePin = canTogglePin
+        self.pinnedBundleIDs = pinnedBundleIDs
+        self.onTogglePin = onTogglePin
+        self.onSelectionChange = onSelectionChange
+        self.clearSelectionToken = clearSelectionToken
+        self.highContrastOverride = highContrastOverride
+        self.isPrefetchEnabled = isPrefetchEnabled
+        self.isInteractive = isInteractive
+        self._selectedID = State(initialValue: initialSelectedID)
+    }
+
     public var body: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         let plotted = ConstellationGeometry.plottedNodes(from: nodes)
+        let activeNode = plotted.first(where: { $0.id == activeID })
         VStack(spacing: 0) {
             GeometryReader { proxy in
                 stage(size: proxy.size, plotted: plotted)
             }
-            infoBar(plotted: plotted)
-                .frame(height: Self.infoBarHeight)
+            ConstellationFooterBar(
+                activeNode: activeNode,
+                hasOpenSource: plotted.contains(where: { $0.isSlotted && $0.source == .openApp }),
+                isSelected: activeNode.map { $0.id == selectedID } ?? false,
+                isPinned: activeNode.map(isPinned) ?? false,
+                canTogglePin: canTogglePin,
+                isInteractive: isInteractive,
+                highContrastOverride: highContrastOverride,
+                hostIsDarkOverride: hostColorScheme == .dark,
+                onTogglePin: onTogglePin
+            )
         }
         .background(stageBackground(shape))
         .clipShape(shape)
@@ -463,138 +518,6 @@ public struct AppConstellationView: View {
         }
     }
 
-    // MARK: - Info bar
-
-    @ViewBuilder
-    private func infoBar(plotted: [ConstellationNodeInput]) -> some View {
-        let style = currentChromeStyle
-        ZStack {
-            if let active = plotted.first(where: { $0.id == activeID }) {
-                hoverDetails(active)
-                    .transition(.opacity)
-            } else {
-                legend(plotted: plotted)
-                    .transition(.opacity)
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(style.footerBackgroundOpacity))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.white.opacity(style.footerDividerOpacity))
-                .frame(height: style.footerDividerHeight)
-        }
-    }
-
-    private func hoverDetails(_ node: ConstellationNodeInput) -> some View {
-        let style = currentChromeStyle
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(node.color.swiftUIColor)
-                .frame(width: 8, height: 8)
-            Text(verbatim: node.label)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
-            Text(verbatim: activationsText(node))
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(
-                    isHighContrast
-                        ? AnyShapeStyle(Color.white.opacity(style.secondaryTextOpacity))
-                        : AnyShapeStyle(.secondary)
-                )
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            let badgeColor = sourceColor(for: node)
-            Text(verbatim: sourceText(node))
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(badgeColor)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(badgeColor.opacity(0.16)))
-                .overlay {
-                    if style.sourceBadgeBorderWidth > 0 {
-                        Capsule()
-                            .strokeBorder(
-                                badgeColor.opacity(style.sourceBadgeBorderOpacity),
-                                lineWidth: style.sourceBadgeBorderWidth
-                            )
-                    }
-                }
-                .lineLimit(1)
-            if isInteractive, canTogglePin, selectedID == node.id, let onTogglePin {
-                let pinned = isPinned(node)
-                Button {
-                    guard isInteractive else { return }
-                    onTogglePin(node.id)
-                } label: {
-                    Label(
-                        pinned
-                            ? NSLocalizedString("Unpin", bundle: .main, comment: "Constellation action: unpin selected app")
-                            : NSLocalizedString("Pin", bundle: .main, comment: "Constellation action: pin selected app"),
-                        systemImage: pinned ? "pin.slash" : "pin.fill"
-                    )
-                }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
-                .fixedSize()
-                .help(
-                    Text(
-                        verbatim: pinned
-                            ? NSLocalizedString("Unpin from active profile", bundle: .main, comment: "Constellation pin button tooltip")
-                            : NSLocalizedString("Pin to active profile", bundle: .main, comment: "Constellation pin button tooltip")
-                    )
-                )
-            }
-        }
-    }
-
-    private func legend(plotted: [ConstellationNodeInput]) -> some View {
-        let style = currentChromeStyle
-        return HStack(spacing: 12) {
-            HStack(spacing: 5) {
-                Circle()
-                    .strokeBorder(
-                        Color.white.opacity(style.legendInnerRingOpacity),
-                        lineWidth: style.legendRingWidth
-                    )
-                    .frame(width: 9, height: 9)
-                Text("Inner ring · Wheel")
-            }
-            HStack(spacing: 5) {
-                Circle()
-                    .strokeBorder(
-                        Color.white.opacity(style.legendOuterRingOpacity),
-                        style: StrokeStyle(lineWidth: style.legendRingWidth, dash: [1.5, 1.5])
-                    )
-                    .frame(width: 9, height: 9)
-                Text("Outer ring · Runner-ups")
-            }
-            Spacer(minLength: 8)
-            legendDot(sourceColor(for: .pinned, isSlotted: true), "Pinned")
-            legendDot(sourceColor(for: .mfu, isSlotted: true), "MFU")
-            legendDot(sourceColor(for: .mru, isSlotted: true), "MRU")
-            if plotted.contains(where: { $0.isSlotted && $0.source == .openApp }) {
-                legendDot(sourceColor(for: .openApp, isSlotted: true), "Open")
-            }
-            legendDot(sourceColor(for: .empty, isSlotted: false), "Runner-up")
-        }
-        .font(.system(size: 10.5))
-        .foregroundStyle(
-            isHighContrast
-                ? AnyShapeStyle(Color.white.opacity(style.secondaryTextOpacity))
-                : AnyShapeStyle(.secondary)
-        )
-        .lineLimit(1)
-    }
-
-    private func legendDot(_ color: Color, _ title: LocalizedStringKey) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(title)
-        }
-    }
-
     // MARK: - Stage chrome
 
     /// Dark smoked stage matching Settings' wheel preview surface so the
@@ -671,21 +594,25 @@ public struct AppConstellationView: View {
         }
     }
 
-    private func sourceColor(for source: SlotSource, isSlotted: Bool) -> Color {
-        let components = Self.sourceColorComponents(
+    internal static func sourceColor(
+        for source: SlotSource,
+        isSlotted: Bool,
+        highContrast: Bool
+    ) -> Color {
+        let components = sourceColorComponents(
             for: source,
             isSlotted: isSlotted,
-            highContrast: isHighContrast
+            highContrast: highContrast
         )
         return Color(.sRGB, red: components.r, green: components.g, blue: components.b, opacity: 1.0)
     }
 
     private func sourceColor(for node: ConstellationNodeInput) -> Color {
-        sourceColor(for: node.source, isSlotted: node.isSlotted)
+        Self.sourceColor(for: node.source, isSlotted: node.isSlotted, highContrast: isHighContrast)
     }
 
     /// `Slot 2 · Pinned`, or `Runner-up` for apps without a wheel slot.
-    private func sourceText(_ node: ConstellationNodeInput) -> String {
+    internal static func sourceText(_ node: ConstellationNodeInput) -> String {
         guard node.isSlotted, let slotIndex = node.slotIndex else {
             return NSLocalizedString("Runner-up", bundle: .main, comment: "Constellation: app without a wheel slot")
         }
@@ -704,7 +631,7 @@ public struct AppConstellationView: View {
         return "\(slot) · \(source)"
     }
 
-    private func activationsText(_ node: ConstellationNodeInput) -> String {
+    internal static func activationsText(_ node: ConstellationNodeInput) -> String {
         let share = node.activationShare.isFinite ? max(0, min(1, node.activationShare)) : 0
         return String(
             format: NSLocalizedString(
@@ -718,10 +645,271 @@ public struct AppConstellationView: View {
     }
 
     private func accessibilitySummary(_ node: ConstellationNodeInput) -> String {
-        "\(node.label), \(sourceText(node)), \(activationsText(node))"
+        "\(node.label), \(Self.sourceText(node)), \(Self.activationsText(node))"
     }
 
     private func initial(of label: String) -> String {
         label.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
+    }
+}
+
+/// Mounted footer bar for `AppConstellationView` that switches cleanly between
+/// single-row and compact two-row layouts for both the hovered/selected app
+/// details bar and the ring/source legend without clipping.
+internal struct ConstellationFooterBar: View {
+    let activeNode: ConstellationNodeInput?
+    let hasOpenSource: Bool
+    let isSelected: Bool
+    let isPinned: Bool
+    let canTogglePin: Bool
+    let isInteractive: Bool
+    let highContrastOverride: Bool?
+    let hostIsDarkOverride: Bool?
+    let onTogglePin: ((String) -> Void)?
+
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.colorScheme) private var colorScheme
+
+    init(
+        activeNode: ConstellationNodeInput?,
+        hasOpenSource: Bool,
+        isSelected: Bool = false,
+        isPinned: Bool = false,
+        canTogglePin: Bool = false,
+        isInteractive: Bool = true,
+        highContrastOverride: Bool? = nil,
+        hostIsDarkOverride: Bool? = nil,
+        onTogglePin: ((String) -> Void)? = nil
+    ) {
+        self.activeNode = activeNode
+        self.hasOpenSource = hasOpenSource
+        self.isSelected = isSelected
+        self.isPinned = isPinned
+        self.canTogglePin = canTogglePin
+        self.isInteractive = isInteractive
+        self.highContrastOverride = highContrastOverride
+        self.hostIsDarkOverride = hostIsDarkOverride
+        self.onTogglePin = onTogglePin
+    }
+
+    private var isHighContrast: Bool {
+        highContrastOverride ?? (colorSchemeContrast == .increased)
+    }
+
+    private var isHostDark: Bool {
+        hostIsDarkOverride ?? (colorScheme == .dark)
+    }
+
+    private var style: AppConstellationView.ChromeStyle {
+        AppConstellationView.chromeStyle(highContrast: isHighContrast, isDark: isHostDark)
+    }
+
+    var body: some View {
+        ZStack {
+            if let active = activeNode {
+                hoverDetails(active)
+                    .transition(.opacity)
+            } else {
+                legend
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, AppConstellationView.FooterLayoutPolicy.verticalPadding)
+        .frame(maxWidth: .infinity, minHeight: AppConstellationView.FooterLayoutPolicy.singleRowMinHeight)
+        .background(Color.black.opacity(style.footerBackgroundOpacity))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.white.opacity(style.footerDividerOpacity))
+                .frame(height: style.footerDividerHeight)
+        }
+    }
+
+    private func hoverDetails(_ node: ConstellationNodeInput) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(node.color.swiftUIColor)
+                    .frame(width: 8, height: 8)
+                Text(verbatim: node.label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                activationsLabel(for: node)
+                    .fixedSize()
+                Spacer(minLength: 8)
+                sourceBadge(for: node)
+                    .fixedSize()
+                pinToggleButton(for: node)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(node.color.swiftUIColor)
+                        .frame(width: 8, height: 8)
+                    Text(verbatim: node.label)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    sourceBadge(for: node)
+                        .fixedSize()
+                    pinToggleButton(for: node)
+                }
+                activationsLabel(for: node)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func activationsLabel(for node: ConstellationNodeInput) -> some View {
+        Text(verbatim: AppConstellationView.activationsText(node))
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(
+                isHighContrast
+                    ? AnyShapeStyle(Color.white.opacity(style.secondaryTextOpacity))
+                    : AnyShapeStyle(.secondary)
+            )
+            .lineLimit(1)
+    }
+
+    private func sourceBadge(for node: ConstellationNodeInput) -> some View {
+        let badgeColor = AppConstellationView.sourceColor(
+            for: node.source,
+            isSlotted: node.isSlotted,
+            highContrast: isHighContrast
+        )
+        return Text(verbatim: AppConstellationView.sourceText(node))
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(badgeColor)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(badgeColor.opacity(0.16)))
+            .overlay {
+                if style.sourceBadgeBorderWidth > 0 {
+                    Capsule()
+                        .strokeBorder(
+                            badgeColor.opacity(style.sourceBadgeBorderOpacity),
+                            lineWidth: style.sourceBadgeBorderWidth
+                        )
+                }
+            }
+            .lineLimit(1)
+    }
+
+    @ViewBuilder
+    private func pinToggleButton(for node: ConstellationNodeInput) -> some View {
+        if isInteractive, canTogglePin, isSelected, let onTogglePin {
+            Button {
+                guard isInteractive else { return }
+                onTogglePin(node.id)
+            } label: {
+                Label(
+                    isPinned
+                        ? NSLocalizedString("Unpin", bundle: .main, comment: "Constellation action: unpin selected app")
+                        : NSLocalizedString("Pin", bundle: .main, comment: "Constellation action: pin selected app"),
+                    systemImage: isPinned ? "pin.slash" : "pin.fill"
+                )
+            }
+            .compatGlassButtonStyle()
+            .controlSize(.small)
+            .fixedSize()
+            .help(
+                Text(
+                    verbatim: isPinned
+                        ? NSLocalizedString("Unpin from active profile", bundle: .main, comment: "Constellation pin button tooltip")
+                        : NSLocalizedString("Pin to active profile", bundle: .main, comment: "Constellation pin button tooltip")
+                )
+            )
+        }
+    }
+
+    private var legend: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                legendInnerRingItem.fixedSize()
+                legendOuterRingItem.fixedSize()
+                Spacer(minLength: 8)
+                legendSourceDots
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 12) {
+                    legendInnerRingItem.fixedSize()
+                    legendOuterRingItem.fixedSize()
+                }
+                HStack(spacing: 12) {
+                    legendSourceDots
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 10.5))
+        .foregroundStyle(
+            isHighContrast
+                ? AnyShapeStyle(Color.white.opacity(style.secondaryTextOpacity))
+                : AnyShapeStyle(.secondary)
+        )
+        .lineLimit(1)
+    }
+
+    private var legendInnerRingItem: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .strokeBorder(
+                    Color.white.opacity(style.legendInnerRingOpacity),
+                    lineWidth: style.legendRingWidth
+                )
+                .frame(width: 9, height: 9)
+            Text("Inner ring · Wheel")
+        }
+    }
+
+    private var legendOuterRingItem: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .strokeBorder(
+                    Color.white.opacity(style.legendOuterRingOpacity),
+                    style: StrokeStyle(lineWidth: style.legendRingWidth, dash: [1.5, 1.5])
+                )
+                .frame(width: 9, height: 9)
+            Text("Outer ring · Runner-ups")
+        }
+    }
+
+    @ViewBuilder
+    private var legendSourceDots: some View {
+        legendDot(
+            AppConstellationView.sourceColor(for: .pinned, isSlotted: true, highContrast: isHighContrast),
+            "Pinned"
+        ).fixedSize()
+        legendDot(
+            AppConstellationView.sourceColor(for: .mfu, isSlotted: true, highContrast: isHighContrast),
+            "MFU"
+        ).fixedSize()
+        legendDot(
+            AppConstellationView.sourceColor(for: .mru, isSlotted: true, highContrast: isHighContrast),
+            "MRU"
+        ).fixedSize()
+        if hasOpenSource {
+            legendDot(
+                AppConstellationView.sourceColor(for: .openApp, isSlotted: true, highContrast: isHighContrast),
+                "Open"
+            ).fixedSize()
+        }
+        legendDot(
+            AppConstellationView.sourceColor(for: .empty, isSlotted: false, highContrast: isHighContrast),
+            "Runner-up"
+        ).fixedSize()
+    }
+
+    private func legendDot(_ color: Color, _ title: LocalizedStringKey) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(title)
+        }
     }
 }

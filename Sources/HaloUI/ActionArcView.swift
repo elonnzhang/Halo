@@ -43,7 +43,6 @@ public struct ActionArcView: View {
     /// Geometry mirrors `ActionArcGeometry` so render and hit-test stay
     /// in lockstep — touching one constant in `ActionArcGeometry`
     /// updates both.
-    private var arcRadius: CGFloat { ActionArcGeometry.arcRadius(for: ringLayout) }
     private var chipDiameter: CGFloat { ActionArcGeometry.chipDiameter }
     /// Long custom labels truncate instead of colliding with neighbours.
     private let chipLabelMaxWidth: CGFloat = 104
@@ -352,8 +351,16 @@ public struct ActionArcView: View {
             // desktops, dark Docks, and colorful app icons alike. Kept outside
             // the disc's hover scaleEffect so its vertical offset stays fixed
             // at +32pt and clears the next chip's top-left digit badge.
-            chipLabel(label, isHovered: isHovered, dimmed: unavailable, accent: accent, chrome: chrome)
-                .offset(y: chipDiameter / 2 + 11)
+            // Clamped horizontally to the visible display/canvas bounds so wide
+            // labels near screen edges shift inward without crowding the disc.
+            ClampedChipLabelLayout(
+                chipCenterX: position.x,
+                canvasDiameter: canvasDiameter,
+                visibleBounds: visibleBounds
+            ) {
+                chipLabel(label, isHovered: isHovered, dimmed: unavailable, accent: accent, chrome: chrome)
+            }
+            .offset(y: chipDiameter / 2 + 11)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: label))
@@ -1316,6 +1323,44 @@ struct ActionArcEntryPose: Equatable, Sendable {
             offset: shown ? target : origin,
             scale: shown ? 1.0 : initialScale,
             opacity: shown ? 1.0 : 0.0
+        )
+    }
+}
+
+/// Shifts an Action Arc chip caption pill horizontally inward by its exact
+/// measured overflow so wide captions never clip past the visible display edge.
+private struct ClampedChipLabelLayout: Layout {
+    let chipCenterX: CGFloat
+    let canvasDiameter: CGFloat
+    let visibleBounds: CGRect?
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        return subview.sizeThatFits(proposal)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let subview = subviews.first else { return }
+        let subviewSize = subview.sizeThatFits(.unspecified)
+        let dx = ActionArcGeometry.clampedChipLabelOffsetX(
+            chipCenterX: chipCenterX,
+            labelWidth: subviewSize.width,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
+        )
+        subview.place(
+            at: CGPoint(x: bounds.midX + dx, y: bounds.midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: subviewSize.width, height: subviewSize.height)
         )
     }
 }

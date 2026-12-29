@@ -475,6 +475,71 @@ public enum ActionArcGeometry {
         )
     }
 
+    /// Returns the horizontal shift (in canvas points, relative to the chip
+    /// disc's center) needed to keep a chip's caption pill inside the visible
+    /// display bounds (and canvas bounds) with `edgeMargin` clearance.
+    /// Returns `0` when the centered pill already fits or inputs are non-finite.
+    public static func clampedChipLabelOffsetX(
+        chipCenterX: CGFloat,
+        labelWidth: CGFloat,
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect?,
+        edgeMargin: CGFloat = 8
+    ) -> CGFloat {
+        guard chipCenterX.isFinite,
+              labelWidth.isFinite, labelWidth > 0,
+              canvasDiameter.isFinite, canvasDiameter > 0,
+              edgeMargin.isFinite, edgeMargin >= 0
+        else { return 0 }
+
+        let canvasHalf = canvasDiameter / 2
+        var rawLeft = -canvasHalf
+        var rawRight = canvasHalf
+
+        if let visibleBounds,
+           !visibleBounds.isNull,
+           !visibleBounds.isInfinite,
+           visibleBounds.origin.x.isFinite,
+           visibleBounds.origin.y.isFinite,
+           visibleBounds.size.width.isFinite,
+           visibleBounds.size.height.isFinite,
+           visibleBounds.size.width > 0,
+           visibleBounds.size.height > 0,
+           visibleBounds.minX.isFinite,
+           visibleBounds.maxX.isFinite {
+            rawLeft = max(rawLeft, visibleBounds.minX)
+            rawRight = min(rawRight, visibleBounds.maxX)
+        }
+
+        let leftBound = rawLeft + edgeMargin
+        let rightBound = rawRight - edgeMargin
+        guard leftBound.isFinite, rightBound.isFinite else { return 0 }
+
+        if rightBound <= leftBound {
+            let rawSpan = rawRight - rawLeft
+            if rawSpan.isFinite, rawSpan > 0 {
+                let mid = rawLeft + rawSpan / 2
+                let dx = mid - chipCenterX
+                return dx.isFinite ? dx : 0
+            }
+            return 0
+        }
+
+        let span = rightBound - leftBound
+        guard span.isFinite else { return 0 }
+
+        if labelWidth >= span {
+            let mid = leftBound + span / 2
+            let dx = mid - chipCenterX
+            return dx.isFinite ? dx : 0
+        } else {
+            let half = labelWidth / 2
+            let targetCenterX = min(max(chipCenterX, leftBound + half), rightBound - half)
+            let dx = targetCenterX - chipCenterX
+            return dx.isFinite ? dx : 0
+        }
+    }
+
     /// Centre of chip `idx` (math-convention coords, y-up) for a specific ring
     /// layout. Mirrors `ActionArcView.chipPosition(at:canvasDiameter:)`.
     @MainActor

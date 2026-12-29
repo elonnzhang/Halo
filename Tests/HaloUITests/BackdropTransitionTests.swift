@@ -341,8 +341,17 @@ final class BackdropTransitionTests: XCTestCase {
         wheel.setFrame(grown, display: false)
         backdrop.syncGeometry(behind: wheel, on: screen)
 
+        let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
+        let expectedReservedFrame = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: grown,
+            discDiameter: layout.discDiameter,
+            wheelScale: state.wheelScale,
+            hasProfileStrip: state.profilePills.count > 1,
+            edgeAnchor: state.edgeAnchor
+        )
         let expected = StudioBackdropGeometry(
             wheelFrame: grown,
+            reservedFrame: expectedReservedFrame,
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame
         )
@@ -408,8 +417,17 @@ final class BackdropTransitionTests: XCTestCase {
 
         let grownFrame = window.panel.frame
         XCTAssertGreaterThan(grownFrame.width, initialFrame.width + 1, "envelope growth should resize the wheel panel")
+        let grownLayout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
+        let expectedReservedFrame = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: grownFrame,
+            discDiameter: grownLayout.discDiameter,
+            wheelScale: state.wheelScale,
+            hasProfileStrip: state.profilePills.count > 1,
+            edgeAnchor: state.edgeAnchor
+        )
         let expected = StudioBackdropGeometry(
             wheelFrame: grownFrame,
+            reservedFrame: expectedReservedFrame,
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame
         )
@@ -1368,8 +1386,17 @@ final class BackdropTransitionTests: XCTestCase {
 
         XCTAssertEqual(backdrop.panelLevel, NSWindow.Level(rawValue: raisedLevel.rawValue - 1))
         XCTAssertEqual(backdrop.panelFrame, screen.frame)
+        let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
+        let expectedReservedFrame = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: shiftedWheel,
+            discDiameter: layout.discDiameter,
+            wheelScale: state.wheelScale,
+            hasProfileStrip: state.profilePills.count > 1,
+            edgeAnchor: state.edgeAnchor
+        )
         let expected = StudioBackdropGeometry(
             wheelFrame: shiftedWheel,
+            reservedFrame: expectedReservedFrame,
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame
         )
@@ -1744,5 +1771,283 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertEqual(gridWindow.panel.frame.minY, screen.frame.minY, accuracy: 0.5)
         XCTAssertEqual(gridWindow.panel.frame.width, screen.frame.width, accuracy: 0.5)
         XCTAssertEqual(gridWindow.panel.frame.height, screen.frame.height, accuracy: 0.5)
+    }
+
+    // MARK: - StudioBackdropGeometry.visibleReservedFrame (Batch 328 / F3)
+
+    func test_visibleReservedFrame_topCenterClockStaysAtPreferredOn1440x820WithAndWithoutProfileStrip() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 820)
+        let area = CGRect(origin: .zero, size: visible.size)
+        let discDiameter: CGFloat = 380
+        let panelDiameter: CGFloat = discDiameter + 280
+        let wheelScale: CGFloat = 1.0
+        let panelFrame = CGRect(
+            x: visible.midX - panelDiameter / 2,
+            y: visible.midY - panelDiameter / 2,
+            width: panelDiameter,
+            height: panelDiameter
+        )
+
+        let clock = StudioTheme.Widget(x: 0.5, y: 0.02)
+        let clockSize = CGSize(width: 166, height: 72)
+        // Exact expected preferred top-center coordinates inside `area.insetBy(dx: 10, dy: 10)`:
+        // x = 10 + (1420 - 166) * 0.5 = 637
+        // y = 10 + (800 - 72) * 0.02 = 24.56 (maxY = 96.56)
+        let expectedPreferred = CGRect(x: 637, y: 24.56, width: 166, height: 72)
+
+        for hasProfileStrip in [false, true] {
+            let reservedScreen = StudioBackdropGeometry.visibleReservedFrame(
+                forPanelFrame: panelFrame,
+                discDiameter: discDiameter,
+                wheelScale: wheelScale,
+                hasProfileStrip: hasProfileStrip,
+                edgeAnchor: .none
+            )
+            let geometry = StudioBackdropGeometry(
+                wheelFrame: panelFrame,
+                reservedFrame: reservedScreen,
+                screenFrame: screen,
+                visibleFrame: visible
+            )
+
+            // Exact top margin math in visible-frame y-down coordinates:
+            // panelFrame.maxY = 740 -> without strip disc top is 410 + 190 = 600 -> y-down minY = 220;
+            // with strip top extends to 740 - 38 = 702 -> y-down minY = 118 (inflated minY = 110 > 96.56).
+            let expectedReservedMinY: CGFloat = hasProfileStrip ? 118 : 220
+            XCTAssertEqual(geometry.reserved.minY, expectedReservedMinY, accuracy: 0.001)
+            XCTAssertGreaterThan(
+                geometry.reserved.insetBy(dx: -8, dy: -8).minY,
+                expectedPreferred.maxY,
+                "Clock bottom (\(expectedPreferred.maxY)) must clear inflated reserved top (hasProfileStrip=\(hasProfileStrip))"
+            )
+
+            let placed = try XCTUnwrap(
+                StudioGeometry.widget(clock, size: clockSize, in: area, avoiding: [geometry.reserved]),
+                "Clock must remain visible (hasProfileStrip=\(hasProfileStrip))"
+            )
+            XCTAssertEqual(placed.minX, expectedPreferred.minX, accuracy: 0.01)
+            XCTAssertEqual(placed.minY, expectedPreferred.minY, accuracy: 0.01)
+            XCTAssertEqual(placed.width, expectedPreferred.width, accuracy: 0.01)
+            XCTAssertEqual(placed.height, expectedPreferred.height, accuracy: 0.01)
+        }
+    }
+
+    func test_visibleReservedFrame_agentStatusAndScaledClockRemainVisibleOn1280x720At135Percent() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        let visible = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let area = CGRect(origin: .zero, size: visible.size)
+        let discDiameter: CGFloat = 380
+        let panelDiameter: CGFloat = discDiameter + 280
+        let wheelScale: CGFloat = 1.35
+        let scaledPanel = panelDiameter * wheelScale
+        let panelFrame = CGRect(
+            x: visible.midX - scaledPanel / 2,
+            y: visible.midY - scaledPanel / 2,
+            width: scaledPanel,
+            height: scaledPanel
+        )
+
+        let clock = StudioTheme.Widget(x: 0.5, y: 0.02)
+        let clockSize = CGSize(width: 232, height: 101)
+        let agent = StudioTheme.Widget(x: 0.96, y: 0.06)
+        let agentSize = CGSize(width: 214, height: 54)
+
+        for hasProfileStrip in [false, true] {
+            let reservedScreen = StudioBackdropGeometry.visibleReservedFrame(
+                forPanelFrame: panelFrame,
+                discDiameter: discDiameter,
+                wheelScale: wheelScale,
+                hasProfileStrip: hasProfileStrip,
+                edgeAnchor: .none
+            )
+            let geometry = StudioBackdropGeometry(
+                wheelFrame: panelFrame,
+                reservedFrame: reservedScreen,
+                screenFrame: screen,
+                visibleFrame: visible
+            )
+            let inflatedReserved = geometry.reserved.insetBy(dx: -8, dy: -8)
+
+            let clockFrame = try XCTUnwrap(
+                StudioGeometry.widget(clock, size: clockSize, in: area, avoiding: [geometry.reserved]),
+                "Scaled clock must stay visible on 1280x720 at 1.35x (hasProfileStrip=\(hasProfileStrip))"
+            )
+            XCTAssertFalse(
+                inflatedReserved.intersects(clockFrame),
+                "Clock frame must not overlap inflated reserved rect"
+            )
+
+            let agentFrame = try XCTUnwrap(
+                StudioGeometry.widget(agent, size: agentSize, in: area, avoiding: [geometry.reserved, clockFrame]),
+                "Agent status pill must stay visible on 1280x720 at 1.35x (hasProfileStrip=\(hasProfileStrip))"
+            )
+            XCTAssertFalse(
+                inflatedReserved.intersects(agentFrame),
+                "Agent status frame must not overlap inflated reserved rect"
+            )
+            XCTAssertFalse(
+                clockFrame.insetBy(dx: -8, dy: -8).intersects(agentFrame),
+                "Agent status frame must not overlap clock frame"
+            )
+        }
+    }
+
+    func test_visibleReservedFrame_profileStripExpandsVerticallyOnly_andPreservesBackdropCenter() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 820)
+        let discDiameter: CGFloat = 380
+        let wheelScale: CGFloat = 1.1
+        let scaledDisc = discDiameter * wheelScale
+        let panelFrame = CGRect(x: 320, y: 90, width: 726, height: 726)
+
+        let bare = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: panelFrame,
+            discDiameter: discDiameter,
+            wheelScale: wheelScale,
+            hasProfileStrip: false,
+            edgeAnchor: .none
+        )
+        let topStrip = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: panelFrame,
+            discDiameter: discDiameter,
+            wheelScale: wheelScale,
+            hasProfileStrip: true,
+            edgeAnchor: .none
+        )
+        let bottomAnchorTopStrip = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: panelFrame,
+            discDiameter: discDiameter,
+            wheelScale: wheelScale,
+            hasProfileStrip: true,
+            edgeAnchor: .bottom
+        )
+        let topAnchorBottomStrip = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: panelFrame,
+            discDiameter: discDiameter,
+            wheelScale: wheelScale,
+            hasProfileStrip: true,
+            edgeAnchor: .top
+        )
+
+        // Width never widens beyond discDiameter * wheelScale.
+        XCTAssertEqual(bare.width, scaledDisc, accuracy: 0.001)
+        XCTAssertEqual(topStrip.width, scaledDisc, accuracy: 0.001)
+        XCTAssertEqual(bottomAnchorTopStrip.width, scaledDisc, accuracy: 0.001)
+        XCTAssertEqual(topAnchorBottomStrip.width, scaledDisc, accuracy: 0.001)
+        XCTAssertEqual(topStrip.minX, bare.minX, accuracy: 0.001)
+        XCTAssertEqual(topAnchorBottomStrip.minX, bare.minX, accuracy: 0.001)
+
+        // edgeAnchor != .top expands toward top of panelFrame (larger y in AppKit y-up).
+        let stripInset = 38 * wheelScale
+        XCTAssertEqual(topStrip.minY, bare.minY, accuracy: 0.001)
+        XCTAssertEqual(topStrip.maxY, panelFrame.maxY - stripInset, accuracy: 0.001)
+        XCTAssertGreaterThan(topStrip.maxY, bare.maxY)
+        XCTAssertEqual(bottomAnchorTopStrip, topStrip)
+
+        // edgeAnchor == .top expands toward bottom of panelFrame (smaller y in AppKit y-up).
+        XCTAssertEqual(topAnchorBottomStrip.maxY, bare.maxY, accuracy: 0.001)
+        XCTAssertEqual(topAnchorBottomStrip.minY, panelFrame.minY + stripInset, accuracy: 0.001)
+        XCTAssertLessThan(topAnchorBottomStrip.minY, bare.minY)
+
+        // Backdrop radial gradient center remains anchored on wheelFrame center despite asymmetric reserved rect.
+        let bareGeo = StudioBackdropGeometry(
+            wheelFrame: panelFrame,
+            reservedFrame: bare,
+            screenFrame: screen,
+            visibleFrame: visible
+        )
+        let topStripGeo = StudioBackdropGeometry(
+            wheelFrame: panelFrame,
+            reservedFrame: topStrip,
+            screenFrame: screen,
+            visibleFrame: visible
+        )
+        let bottomStripGeo = StudioBackdropGeometry(
+            wheelFrame: panelFrame,
+            reservedFrame: topAnchorBottomStrip,
+            screenFrame: screen,
+            visibleFrame: visible
+        )
+
+        XCTAssertEqual(topStripGeo.center.x, bareGeo.center.x, accuracy: 0.0001)
+        XCTAssertEqual(topStripGeo.center.y, bareGeo.center.y, accuracy: 0.0001)
+        XCTAssertEqual(bottomStripGeo.center.x, bareGeo.center.x, accuracy: 0.0001)
+        XCTAssertEqual(bottomStripGeo.center.y, bareGeo.center.y, accuracy: 0.0001)
+        XCTAssertNotEqual(topStripGeo.reserved.midY, bareGeo.reserved.midY)
+        XCTAssertNotEqual(bottomStripGeo.reserved.midY, bareGeo.reserved.midY)
+
+        // Disc larger than panel clamps cleanly to panel's shorter side.
+        let oversized = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: panelFrame,
+            discDiameter: 900,
+            wheelScale: 1.5,
+            hasProfileStrip: false,
+            edgeAnchor: .none
+        )
+        XCTAssertEqual(oversized.width, panelFrame.width, accuracy: 0.001)
+        XCTAssertEqual(oversized.height, panelFrame.height, accuracy: 0.001)
+    }
+
+    func test_visibleReservedFrame_invalidInputsFallbackToPanelFrame() {
+        let validPanel = CGRect(x: 200, y: 120, width: 660, height: 660)
+
+        let invalidPanels: [CGRect] = [
+            .zero,
+            .null,
+            .infinite,
+            CGRect(x: 0, y: 0, width: -100, height: 400),
+            CGRect(x: 0, y: 0, width: 400, height: 0),
+            CGRect(x: CGFloat.nan, y: 0, width: 400, height: 400),
+            CGRect(x: 0, y: CGFloat.infinity, width: 400, height: 400),
+        ]
+        for panel in invalidPanels {
+            let result = StudioBackdropGeometry.visibleReservedFrame(
+                forPanelFrame: panel,
+                discDiameter: 380,
+                wheelScale: 1.0,
+                hasProfileStrip: true,
+                edgeAnchor: .none
+            )
+            if panel.isNull {
+                XCTAssertTrue(result.isNull)
+            } else if panel.origin.x.isNaN {
+                XCTAssertTrue(result.origin.x.isNaN)
+            } else {
+                XCTAssertEqual(result, panel)
+            }
+        }
+
+        for invalidDisc: CGFloat in [0, -1, .nan, .infinity, -.infinity] {
+            let result = StudioBackdropGeometry.visibleReservedFrame(
+                forPanelFrame: validPanel,
+                discDiameter: invalidDisc,
+                wheelScale: 1.0,
+                hasProfileStrip: true,
+                edgeAnchor: .none
+            )
+            XCTAssertEqual(result, validPanel, "Invalid discDiameter=\(invalidDisc) should fallback to panelFrame")
+        }
+
+        for invalidScale: CGFloat in [0, -0.5, .nan, .infinity, -.infinity] {
+            let result = StudioBackdropGeometry.visibleReservedFrame(
+                forPanelFrame: validPanel,
+                discDiameter: 380,
+                wheelScale: invalidScale,
+                hasProfileStrip: true,
+                edgeAnchor: .top
+            )
+            XCTAssertEqual(result, validPanel, "Invalid wheelScale=\(invalidScale) should fallback to panelFrame")
+        }
+
+        // Overflowing discDiameter * wheelScale also safely falls back to panelFrame.
+        let overflowResult = StudioBackdropGeometry.visibleReservedFrame(
+            forPanelFrame: validPanel,
+            discDiameter: .greatestFiniteMagnitude,
+            wheelScale: 2.0,
+            hasProfileStrip: true,
+            edgeAnchor: .none
+        )
+        XCTAssertEqual(overflowResult, validPanel)
     }
 }
