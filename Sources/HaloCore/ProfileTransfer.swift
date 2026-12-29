@@ -334,6 +334,42 @@ public struct ActionImportBreakdown: Equatable, Sendable {
     }
 }
 
+/// Partition of incoming app auto-switch trigger rules for a profile into
+/// those that will be imported vs. those skipped because an existing local
+/// profile or an earlier profile in the same document already claims them.
+public struct TriggerImportBreakdown: Equatable, Sendable {
+    public let willAddBundleIDs: [String]
+    public let skippedConflictingBundleIDs: [String]
+
+    public init(
+        willAddBundleIDs: [String] = [],
+        skippedConflictingBundleIDs: [String] = []
+    ) {
+        self.willAddBundleIDs = willAddBundleIDs
+        self.skippedConflictingBundleIDs = skippedConflictingBundleIDs
+    }
+
+    public var willAddCount: Int {
+        willAddBundleIDs.count
+    }
+
+    public var skippedConflictingCount: Int {
+        skippedConflictingBundleIDs.count
+    }
+
+    public var totalCount: Int {
+        willAddCount + skippedConflictingCount
+    }
+
+    public var hasConflicts: Bool {
+        skippedConflictingCount > 0
+    }
+
+    public var isEmpty: Bool {
+        totalCount == 0
+    }
+}
+
 /// Pre-import inspection summary showing each profile's resolved name,
 /// slot count, mode/trigger metadata, custom action merge breakdown, and
 /// which referenced bundle IDs are installed vs missing on this Mac.
@@ -352,6 +388,12 @@ public struct ProfileImportPreview: Equatable, Sendable {
         /// `.any` on import because an existing local profile or an earlier
         /// profile in the same document already claims it.
         public let willDropConflictingDisplayTrigger: Bool
+        /// Partition of this profile's app auto-switch triggers into rules that
+        /// will be imported vs. rules skipped due to conflicts when preserving
+        /// missing apps.
+        public let triggerBreakdown: TriggerImportBreakdown
+        /// Same partition when uninstalled apps are skipped during import.
+        public let triggerBreakdownSkippingMissing: TriggerImportBreakdown
         public let installedBundleIDs: [String]
         public let missingBundleIDs: [String]
         /// Safe custom actions bundled with this profile (AppleScript is
@@ -375,6 +417,8 @@ public struct ProfileImportPreview: Equatable, Sendable {
             spatialMemoryMode: Bool = false,
             displayTrigger: ProfileDisplayTrigger = .any,
             willDropConflictingDisplayTrigger: Bool = false,
+            triggerBreakdown: TriggerImportBreakdown = TriggerImportBreakdown(),
+            triggerBreakdownSkippingMissing: TriggerImportBreakdown = TriggerImportBreakdown(),
             installedBundleIDs: [String],
             missingBundleIDs: [String],
             customActionCount: Int,
@@ -391,6 +435,8 @@ public struct ProfileImportPreview: Equatable, Sendable {
             self.spatialMemoryMode = spatialMemoryMode
             self.displayTrigger = displayTrigger
             self.willDropConflictingDisplayTrigger = willDropConflictingDisplayTrigger
+            self.triggerBreakdown = triggerBreakdown
+            self.triggerBreakdownSkippingMissing = triggerBreakdownSkippingMissing
             self.installedBundleIDs = installedBundleIDs
             self.missingBundleIDs = missingBundleIDs
             self.customActionCount = customActionCount
@@ -409,6 +455,10 @@ public struct ProfileImportPreview: Equatable, Sendable {
         public func actionBreakdown(skipMissingApps: Bool) -> ActionImportBreakdown {
             skipMissingApps ? actionBreakdownSkippingMissing : actionBreakdown
         }
+
+        public func triggerBreakdown(skipMissingApps: Bool) -> TriggerImportBreakdown {
+            skipMissingApps ? triggerBreakdownSkippingMissing : triggerBreakdown
+        }
     }
 
     public let document: ProfileTransferDocument
@@ -424,11 +474,15 @@ public struct ProfileImportPreview: Equatable, Sendable {
         existingProfileNames: [String] = [],
         existingActionBundleIDs: Set<String> = [],
         existingDisplayTriggers: Set<ProfileDisplayTrigger> = [],
+        existingTriggerBundleIDs: Set<String> = [],
         isAppInstalled: (String) -> Bool
     ) {
         self.document = document
         var usedNames = existingProfileNames
         var claimedDisplayTriggers = existingDisplayTriggers.filter { $0 != .any }
+        let normalizedExistingTriggers = ProfileTransfer.normalizedBundleIDSet(existingTriggerBundleIDs)
+        var claimedTriggersAll = normalizedExistingTriggers
+        var claimedTriggersSkippingMissing = normalizedExistingTriggers
         var entries: [ProfileEntry] = []
         entries.reserveCapacity(document.profiles.count)
 
@@ -461,6 +515,37 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 includeBundleID: isAppInstalled
             )
 
+            let rawTriggers = profile.triggerBundleIDs ?? []
+            var willAddTriggersAll: [String] = []
+            var skippedConflictingTriggersAll: [String] = []
+            var willAddTriggersInstalled: [String] = []
+            var skippedConflictingTriggersInstalled: [String] = []
+            var seenInProfile: Set<String> = []
+            for raw in rawTriggers {
+                let bid = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !bid.isEmpty, seenInProfile.insert(bid).inserted else { continue }
+                if claimedTriggersAll.insert(bid).inserted {
+                    willAddTriggersAll.append(bid)
+                } else {
+                    skippedConflictingTriggersAll.append(bid)
+                }
+                if isAppInstalled(bid) {
+                    if claimedTriggersSkippingMissing.insert(bid).inserted {
+                        willAddTriggersInstalled.append(bid)
+                    } else {
+                        skippedConflictingTriggersInstalled.append(bid)
+                    }
+                }
+            }
+            let entryTriggerBreakdown = TriggerImportBreakdown(
+                willAddBundleIDs: willAddTriggersAll,
+                skippedConflictingBundleIDs: skippedConflictingTriggersAll
+            )
+            let entryTriggerBreakdownSkippingMissing = TriggerImportBreakdown(
+                willAddBundleIDs: willAddTriggersInstalled,
+                skippedConflictingBundleIDs: skippedConflictingTriggersInstalled
+            )
+
             let resolvedSlotSource = profile.slotSource ?? .usageAndPins
             let resolvedSpatialMemoryMode = resolvedSlotSource == .usageAndPins && (profile.spatialMemoryMode ?? false)
             let resolvedDisplayTrigger = profile.displayTrigger ?? .any
@@ -482,6 +567,8 @@ public struct ProfileImportPreview: Equatable, Sendable {
                 spatialMemoryMode: resolvedSpatialMemoryMode,
                 displayTrigger: resolvedDisplayTrigger,
                 willDropConflictingDisplayTrigger: willDropConflictingDisplayTrigger,
+                triggerBreakdown: entryTriggerBreakdown,
+                triggerBreakdownSkippingMissing: entryTriggerBreakdownSkippingMissing,
                 installedBundleIDs: installed,
                 missingBundleIDs: missing,
                 customActionCount: profile.customActions?.values.reduce(0) { $0 + $1.count } ?? 0,
@@ -1355,6 +1442,7 @@ public enum ProfileTransfer {
         existingProfileNames: [String] = [],
         existingActionBundleIDs: Set<String> = [],
         existingDisplayTriggers: Set<ProfileDisplayTrigger> = [],
+        existingTriggerBundleIDs: Set<String> = [],
         isAppInstalled: (String) -> Bool
     ) -> ProfileImportPreview {
         ProfileImportPreview(
@@ -1362,6 +1450,7 @@ public enum ProfileTransfer {
             existingProfileNames: existingProfileNames,
             existingActionBundleIDs: existingActionBundleIDs,
             existingDisplayTriggers: existingDisplayTriggers,
+            existingTriggerBundleIDs: existingTriggerBundleIDs,
             isAppInstalled: isAppInstalled
         )
     }

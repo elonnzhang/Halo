@@ -882,6 +882,13 @@
 "%@ (skipped)" = "%@ (skipped)";
 "Display trigger skipped — already assigned to another profile." = "Display trigger skipped — already assigned to another profile.";
 
+/* Import preview: app auto-switch trigger disclosure & conflicts */
+"%d app trigger" = "%d app trigger";
+"%d app triggers" = "%d app triggers";
+"%d app trigger skipped — already assigned to another profile." = "%d app trigger skipped — already assigned to another profile.";
+"%d app triggers skipped — already assigned to another profile." = "%d app triggers skipped — already assigned to another profile.";
+"%d of %d app triggers skipped — already assigned to another profile." = "%d of %d app triggers skipped — already assigned to another profile.";
+
 /* Keyboard Shortcuts reference sheet & About tab entry */
 "Shortcuts" = "Shortcuts";
 "Keyboard shortcuts" = "Keyboard shortcuts";

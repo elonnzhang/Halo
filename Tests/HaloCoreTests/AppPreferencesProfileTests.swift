@@ -2258,4 +2258,141 @@ final class AppPreferencesProfileTests: XCTestCase {
         XCTAssertTrue(report.findings(in: .staleOverflowPins).isEmpty)
         XCTAssertEqual(report.findings(in: .conflictingTriggers).count, 2)
     }
+
+    // MARK: - Wave-146 F3: Individual overflow pin removal
+
+    func test_removeOverflowPinnedBundleID_removesNormalizedMatchPreservingOrderVisiblePinsOverridesAndPersists() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+
+        let visiblePins = ["com.app.one", "com.app.two", "com.app.three", "com.app.four"]
+        for (idx, id) in visiblePins.enumerated() {
+            prefs.setPinnedBundleID(id, at: idx)
+        }
+        let overrideColor = IdentityColor(lightness: 0.62, chroma: 0.18, hue: 210)
+        prefs.setIdentityOverride(overrideColor, for: "com.app.one")
+        prefs.setIdentityOverride(overrideColor, for: "com.app.overflowB")
+
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.app.overflowA"), .pinnedToOverflow)
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.app.overflowB"), .pinnedToOverflow)
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.app.overflowC"), .pinnedToOverflow)
+        XCTAssertEqual(
+            prefs.overflowPinnedBundleIDs,
+            ["com.app.overflowA", "com.app.overflowB", "com.app.overflowC"]
+        )
+
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        let removed = prefs.removeOverflowPinnedBundleID("  com.app.overflowB \n\t")
+        XCTAssertTrue(removed)
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.app.overflowA", "com.app.overflowC"])
+        XCTAssertEqual(prefs.pinnedBundleIDs, visiblePins)
+        XCTAssertEqual(prefs.identityOverride(for: "com.app.one"), overrideColor)
+        XCTAssertEqual(prefs.identityOverride(for: "com.app.overflowB"), overrideColor)
+
+        // Persists across reload.
+        let reloaded = AppPreferences(defaults: defaults)
+        XCTAssertEqual(reloaded.overflowPinnedBundleIDs, ["com.app.overflowA", "com.app.overflowC"])
+        XCTAssertEqual(reloaded.pinnedBundleIDs, visiblePins)
+        XCTAssertEqual(reloaded.identityOverride(for: "com.app.overflowB"), overrideColor)
+    }
+
+    func test_removeOverflowPinnedBundleID_forNonActiveProfile_doesNotMutateActiveProfile() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        for idx in 0..<4 {
+            prefs.setPinnedBundleID("com.active.\(idx)", at: idx)
+        }
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.shared.overflow"), .pinnedToOverflow)
+        let activeID = prefs.activeProfileID
+
+        let other = prefs.addProfile(name: "Other", cloning: activeID)
+        XCTAssertEqual(prefs.activeProfileID, activeID)
+
+        let removed = prefs.removeOverflowPinnedBundleID("com.shared.overflow", for: other.id)
+        XCTAssertTrue(removed)
+
+        // Active profile remains untouched.
+        XCTAssertEqual(prefs.activeProfileID, activeID)
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.shared.overflow"])
+        XCTAssertEqual(
+            prefs.pinnedBundleIDs,
+            ["com.active.0", "com.active.1", "com.active.2", "com.active.3"]
+        )
+
+        // Non-active profile had its overflow pin removed while keeping visible pins.
+        let updatedOther = prefs.profiles.first { $0.id == other.id }
+        XCTAssertEqual(updatedOther?.overflowPinnedBundleIDs, [])
+        XCTAssertEqual(
+            updatedOther?.pinnedBundleIDs,
+            ["com.active.0", "com.active.1", "com.active.2", "com.active.3"]
+        )
+    }
+
+    func test_removeOverflowPinnedBundleID_missingProfileUnmatchedOrBlank_areStrictNoOps() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+        prefs.slotSource = .usageAndPins
+        prefs.slotCount = 4
+        for idx in 0..<4 {
+            prefs.setPinnedBundleID("com.app.\(idx)", at: idx)
+        }
+        XCTAssertEqual(prefs.togglePinInActiveProfile(bundleID: "com.app.overflow"), .pinnedToOverflow)
+
+        let beforeData = defaults.data(forKey: "halo.prefs.profiles.v1")
+        var changes = 0
+        let token = prefs.objectWillChange.sink { changes += 1 }
+        defer { token.cancel() }
+
+        XCTAssertFalse(prefs.removeOverflowPinnedBundleID(""))
+        XCTAssertFalse(prefs.removeOverflowPinnedBundleID("   \t\n "))
+        XCTAssertFalse(prefs.removeOverflowPinnedBundleID("com.app.nonexistent"))
+        // Visible pin (not in overflow) is unmatched and must not be touched.
+        XCTAssertFalse(prefs.removeOverflowPinnedBundleID("com.app.0"))
+        // Unknown profile ID is a strict no-op.
+        XCTAssertFalse(prefs.removeOverflowPinnedBundleID("com.app.overflow", for: UUID()))
+
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(defaults.data(forKey: "halo.prefs.profiles.v1"), beforeData)
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.app.overflow"])
+        XCTAssertEqual(prefs.pinnedBundleIDs[0], "com.app.0")
+    }
+
+    func test_removeOverflowPinnedBundleID_worksUnderSpatialMemoryMode_andUpdatesHasClearableBindings() throws {
+        let defaults = freshDefaults()
+        let profile = BindingProfile(
+            name: "SpatialOverflowOnly",
+            pinnedBundleIDs: [nil, nil, nil, nil],
+            overflowPinnedBundleIDs: ["com.app.hidden1", "com.app.hidden2"],
+            identityOverrides: [:],
+            slotCount: 4,
+            slotSource: .usageAndPins,
+            spatialMemoryMode: true
+        )
+        defaults.set(try JSONEncoder().encode([profile]), forKey: "halo.prefs.profiles.v1")
+        defaults.set(profile.id.uuidString, forKey: "halo.prefs.activeProfileID")
+        defaults.set(true, forKey: "halo.prefs.profilesFrequencyMigrated.v1")
+        defaults.set(true, forKey: "halo.prefs.dockDefaultPresetSeeded.v1")
+
+        let prefs = AppPreferences(defaults: defaults)
+        XCTAssertTrue(prefs.spatialMemoryMode)
+        XCTAssertTrue(prefs.activeProfile.hasClearableBindings)
+
+        XCTAssertTrue(prefs.removeOverflowPinnedBundleID("com.app.hidden1"))
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, ["com.app.hidden2"])
+        XCTAssertTrue(prefs.activeProfile.hasClearableBindings)
+        XCTAssertTrue(prefs.spatialMemoryMode)
+
+        XCTAssertTrue(prefs.removeOverflowPinnedBundleID("com.app.hidden2"))
+        XCTAssertEqual(prefs.overflowPinnedBundleIDs, [])
+        XCTAssertFalse(prefs.activeProfile.hasClearableBindings)
+        XCTAssertTrue(prefs.spatialMemoryMode)
+    }
 }

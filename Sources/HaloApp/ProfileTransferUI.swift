@@ -300,6 +300,12 @@ enum ProfileTransferUI {
         let profileNames = prefs.profiles.map(\.name)
         let actionBundleIDs = Set(prefs.allActionBindings.compactMap { $0.value.isEmpty ? nil : $0.key })
         let displayTriggers = Set(prefs.profiles.map(\.displayTrigger).filter { $0 != .any })
+        let triggerBundleIDs = Set(
+            prefs.profiles.flatMap(\.triggerBundleIDs).compactMap { raw -> String? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+        )
         let sourceFilename = url.lastPathComponent
 
         let worker = Task.detached(priority: .userInitiated) { () -> Result<(preview: ProfileImportPreview, installedLookup: [String: Bool]), Error>? in
@@ -324,6 +330,7 @@ enum ProfileTransferUI {
                     existingProfileNames: profileNames,
                     existingActionBundleIDs: actionBundleIDs,
                     existingDisplayTriggers: displayTriggers,
+                    existingTriggerBundleIDs: triggerBundleIDs,
                     isAppInstalled: { bundleID in
                         let normalized = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
                         return installedLookup[normalized] ?? false
@@ -681,6 +688,7 @@ struct ProfileImportPreviewSheet: View {
 
     private func profileCard(_ entry: ProfileImportPreview.ProfileEntry) -> some View {
         let actionBreakdown = entry.actionBreakdown(skipMissingApps: skipMissingApps)
+        let triggerBreakdown = entry.triggerBreakdown(skipMissingApps: skipMissingApps)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Circle()
@@ -704,7 +712,7 @@ struct ProfileImportPreviewSheet: View {
                 }
             }
 
-            if entry.spatialMemoryMode || entry.displayTrigger != .any {
+            if entry.spatialMemoryMode || entry.displayTrigger != .any || !triggerBreakdown.isEmpty {
                 HStack(spacing: 6) {
                     if entry.spatialMemoryMode {
                         quietMetaPill(
@@ -733,11 +741,33 @@ struct ProfileImportPreviewSheet: View {
                             )
                         }
                     }
+                    if !triggerBreakdown.isEmpty {
+                        if triggerBreakdown.hasConflicts {
+                            quietMetaPill(
+                                systemImage: "arrow.triangle.branch",
+                                text: appTriggerCountText(triggerBreakdown.totalCount),
+                                dimmed: triggerBreakdown.willAddCount == 0
+                            )
+                            .help(Text(verbatim: appTriggerConflictCaption(triggerBreakdown)))
+                        } else {
+                            quietMetaPill(
+                                systemImage: "arrow.triangle.branch",
+                                text: appTriggerCountText(triggerBreakdown.totalCount),
+                                dimmed: triggerBreakdown.willAddCount == 0
+                            )
+                        }
+                    }
                 }
             }
 
             if entry.willDropConflictingDisplayTrigger {
                 Text("Display trigger skipped — already assigned to another profile.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if triggerBreakdown.hasConflicts {
+                Text(verbatim: appTriggerConflictCaption(triggerBreakdown))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -923,6 +953,54 @@ struct ProfileImportPreviewSheet: View {
             breakdown.skippedExistingCount
         )
         return "\(totalText) · \(mergeText)"
+    }
+
+    private func appTriggerCountText(_ count: Int) -> String {
+        if count == 1 {
+            return String(
+                format: NSLocalizedString(
+                    "%d app trigger",
+                    comment: "Import preview: singular app auto-switch trigger count pill"
+                ),
+                count
+            )
+        }
+        return String(
+            format: NSLocalizedString(
+                "%d app triggers",
+                comment: "Import preview: plural app auto-switch trigger count pill"
+            ),
+            count
+        )
+    }
+
+    private func appTriggerConflictCaption(_ breakdown: TriggerImportBreakdown) -> String {
+        if breakdown.willAddCount == 0 {
+            if breakdown.skippedConflictingCount == 1 {
+                return String(
+                    format: NSLocalizedString(
+                        "%d app trigger skipped — already assigned to another profile.",
+                        comment: "Import preview: all app triggers skipped (singular)"
+                    ),
+                    breakdown.skippedConflictingCount
+                )
+            }
+            return String(
+                format: NSLocalizedString(
+                    "%d app triggers skipped — already assigned to another profile.",
+                    comment: "Import preview: all app triggers skipped (plural)"
+                ),
+                breakdown.skippedConflictingCount
+            )
+        }
+        return String(
+            format: NSLocalizedString(
+                "%d of %d app triggers skipped — already assigned to another profile.",
+                comment: "Import preview: some app triggers skipped due to conflicts"
+            ),
+            breakdown.skippedConflictingCount,
+            breakdown.totalCount
+        )
     }
 
     private func displayTriggerLabel(_ trigger: ProfileDisplayTrigger) -> String? {

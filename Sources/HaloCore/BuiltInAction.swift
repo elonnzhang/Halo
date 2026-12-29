@@ -63,6 +63,18 @@ public enum ArcChip: Equatable, Sendable {
     case builtin(BuiltInActionKind)
     case custom(HaloAction)
     case emptyCustom
+
+    /// True when the chip operates on a live running process (Quit, Fullscreen,
+    /// Hide). Custom actions and the `+ Add` placeholder remain available even
+    /// when the target app is not currently running.
+    public var requiresRunningApp: Bool {
+        switch self {
+        case .builtin:
+            return true
+        case .custom, .emptyCustom:
+            return false
+        }
+    }
 }
 
 /// Snapshot of the arc when it was summoned. Captured once at trigger time
@@ -85,6 +97,10 @@ public struct ActiveArc: Equatable, Sendable {
     /// Was AX trusted at trigger time? Drives the gated/non-gated style of
     /// the fullscreen chip.
     public let axGranted: Bool
+    /// Was the target app running when the arc opened (or updated live via
+    /// launch/terminate notifications)? Drives availability of built-in
+    /// process-control chips (`Quit`, `Fullscreen`, `Hide`).
+    public let isAppRunning: Bool
     /// Same-app windows offered as capsules beside the arc. Filled in
     /// asynchronously after the arc appears (AX-trusted only); empty when
     /// the app has fewer than two titled windows.
@@ -100,6 +116,7 @@ public struct ActiveArc: Equatable, Sendable {
         chips: [ArcChip],
         appIsFullscreen: Bool,
         axGranted: Bool,
+        isAppRunning: Bool = true,
         sessionID: UUID = UUID()
     ) {
         self.sessionID = sessionID
@@ -109,6 +126,18 @@ public struct ActiveArc: Equatable, Sendable {
         self.chips = chips
         self.appIsFullscreen = appIsFullscreen
         self.axGranted = axGranted
+        self.isAppRunning = isAppRunning
+    }
+
+    /// True when `chip` can be hovered and executed for this arc's current
+    /// running state.
+    public func isChipAvailable(_ chip: ArcChip) -> Bool {
+        isAppRunning || !chip.requiresRunningApp
+    }
+
+    /// True when `index` is within `chips` and the chip at `index` is available.
+    public func isChipAvailable(at index: Int) -> Bool {
+        chips.indices.contains(index) && isChipAvailable(chips[index])
     }
 
     public static func == (lhs: ActiveArc, rhs: ActiveArc) -> Bool {
@@ -118,6 +147,7 @@ public struct ActiveArc: Equatable, Sendable {
             && lhs.chips == rhs.chips
             && lhs.appIsFullscreen == rhs.appIsFullscreen
             && lhs.axGranted == rhs.axGranted
+            && lhs.isAppRunning == rhs.isAppRunning
             && lhs.windows == rhs.windows
     }
 }

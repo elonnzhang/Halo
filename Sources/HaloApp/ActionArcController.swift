@@ -153,7 +153,7 @@ final class ActionArcController {
         cancelInFlightFetches()
         cancelInFlightWindowRaise()
         state.showArc(arc)
-        guard arc.axGranted, state.activeArc != nil else { return }
+        guard arc.axGranted, arc.isAppRunning, state.activeArc != nil else { return }
         let switcher = windowSwitcher
         let bundleID = arc.bundleID
         let slotIndex = arc.slotIndex
@@ -174,6 +174,10 @@ final class ActionArcController {
     func hideArc() {
         cancelInFlightFetches()
         state.hideArc()
+    }
+
+    func cancelPendingFetches() {
+        cancelInFlightFetches()
     }
 
     private func cancelInFlightFetches() {
@@ -218,6 +222,8 @@ final class ActionArcController {
         } else {
             chips.append(contentsOf: customActions.map { ArcChip.custom($0) })
         }
+        let isAppRunning = slot.runState == .running
+            || Self.liveProcessIdentifier(forBundleID: app.bundleID) != nil
         // No synchronous AX here: `present` fills in the real fullscreen
         // state asynchronously.
         return ActiveArc(
@@ -226,7 +232,8 @@ final class ActionArcController {
             appName: app.name,
             chips: chips,
             appIsFullscreen: false,
-            axGranted: AXPermissionGate.isTrusted
+            axGranted: AXPermissionGate.isTrusted,
+            isAppRunning: isAppRunning
         )
     }
 
@@ -262,6 +269,7 @@ final class ActionArcController {
             hasActiveArc: state.activeArc != nil
         ) else { return }
         guard arc.chips.indices.contains(chipIdx) else { return }
+        guard arc.isChipAvailable(at: chipIdx) else { return }
         cancelInFlightWindowRaise()
         NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         let chip = arc.chips[chipIdx]

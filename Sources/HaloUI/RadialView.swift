@@ -541,7 +541,8 @@ public struct RadialView: View {
         if !isPracticeMode, let arc = state.activeArc {
             if let chip = arcChipIndex(arc) {
                 guard arc.chips.indices.contains(chip) else { return }
-                state.updateArcPointer(chip: chip, windowIndex: nil, pointerMoved: true)
+                let availableChip = arc.isChipAvailable(at: chip) ? chip : nil
+                state.updateArcPointer(chip: availableChip, windowIndex: nil, pointerMoved: true)
                 return
             }
             if let winIdx = arcWindowIndex(arc) {
@@ -571,6 +572,7 @@ public struct RadialView: View {
         guard isInteractive, state.phase != .hidden else { return }
         if !isPracticeMode, let arc = state.activeArc {
             if let chip = arcChipIndex(arc) {
+                guard arc.isChipAvailable(at: chip) else { return }
                 handleSelectArcChip(chip, on: state)
                 return
             }
@@ -596,7 +598,8 @@ public struct RadialView: View {
     static func handleSelectArcChip(_ chipIndex: Int, on state: HaloState) {
         guard state.phase != .hidden,
               let arc = state.activeArc,
-              arc.chips.indices.contains(chipIndex)
+              arc.chips.indices.contains(chipIndex),
+              arc.isChipAvailable(at: chipIndex)
         else { return }
         state.arcSelectedWindowIndex = nil
         state.arcHoverWindowIndex = nil

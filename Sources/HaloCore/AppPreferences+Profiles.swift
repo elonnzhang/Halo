@@ -803,6 +803,36 @@ extension AppPreferences {
         activeProfile.overflowPinnedBundleIDs
     }
 
+    /// Remove a single bundle ID from a profile's overflow pins without
+    /// mutating visible `pinnedBundleIDs` or `identityOverrides`. Preserves
+    /// the relative order of remaining overflow pins. Strict no-op (returns
+    /// `false` with zero `objectWillChange` notifications or persistence
+    /// writes) when `bundleID` is blank, `profileID` is missing, or no
+    /// overflow entry matches after whitespace normalization.
+    @discardableResult
+    public func removeOverflowPinnedBundleID(_ bundleID: String, for profileID: UUID) -> Bool {
+        guard let normalized = Self.normalizedBundleID(bundleID) else { return false }
+        var removedProfileName: String?
+        mutateProfiles { profiles in
+            guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
+            let beforeCount = profiles[idx].overflowPinnedBundleIDs.count
+            profiles[idx].overflowPinnedBundleIDs.removeAll {
+                Self.normalizedBundleID($0) == normalized
+            }
+            guard profiles[idx].overflowPinnedBundleIDs.count != beforeCount else { return false }
+            removedProfileName = profiles[idx].name
+            return true
+        }
+        guard let removedProfileName else { return false }
+        HaloLog.settings.info("Removed overflow pin \(normalized) from profile '\(removedProfileName)'")
+        return true
+    }
+
+    @discardableResult
+    public func removeOverflowPinnedBundleID(_ bundleID: String) -> Bool {
+        removeOverflowPinnedBundleID(bundleID, for: activeProfileID)
+    }
+
     public func setPinnedBundleID(_ id: String?, at slot: Int) {
         setPinnedBundleID(id, at: slot, for: activeProfile.id)
     }

@@ -402,7 +402,7 @@ final class UsageStoreTests: XCTestCase {
             }
         }
 
-        // Also verify same-bundleID entries with distinct names sort deterministically by (bundleID, name).
+        // Also verify same-bundleID activations with distinct names consolidate into one canonical entry on disk.
         let renamedOlder = AppRef(bundleID: "com.example.dup", name: "Alpha Name")
         let renamedNewer = AppRef(bundleID: "com.example.dup", name: "Zeta Name")
         let defaults = makeIsolatedDefaults()
@@ -420,10 +420,10 @@ final class UsageStoreTests: XCTestCase {
             [
                 "com.example.a|Alpha",
                 "com.example.dup|Alpha Name",
-                "com.example.dup|Zeta Name",
                 "com.example.z|Zeta",
             ]
         )
+        XCTAssertEqual(decoded.entries[1].stamps, [now, now])
 
         // Repeated reload + compact cycles must produce byte-identical JSON.
         for _ in 0..<10 {
@@ -925,5 +925,133 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.first?.app, safari)
         XCTAssertEqual(reloaded.first?.activations, 3)
         XCTAssertEqual(reloaded.first?.lastUsed, plus299s)
+    }
+
+    // MARK: - Wave-146 F4: Consolidate renamed / re-localized entries on disk
+
+    func test_relocalizedApp_consolidatesToSingleDiskEntryWithSortedTimestamps() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let t1 = Date(timeIntervalSince1970: 2_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+        var current = t1
+        let defaults = makeIsolatedDefaults()
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: AppRef(bundleID: "com.apple.finder", name: "Finder"))
+        current = t2
+        store.recordActivation(of: AppRef(bundleID: "com.apple.finder", name: "Finder"))
+        current = t3
+        store.recordActivation(of: AppRef(bundleID: "com.apple.finder", name: "访达"))
+        store.compact()
+        store.flush()
+
+        let payload = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let decoded = try JSONDecoder().decode(RawBlob.self, from: payload)
+        let finderEntries = decoded.entries.filter { $0.app.bundleID == "com.apple.finder" }
+        XCTAssertEqual(finderEntries.count, 1)
+        XCTAssertEqual(finderEntries[0].app, AppRef(bundleID: "com.apple.finder", name: "访达"))
+        XCTAssertEqual(finderEntries[0].stamps, [t1, t2, t3])
+        XCTAssertEqual(decoded.names["com.apple.finder"], "访达")
+
+        let records = UsageStore(defaults: defaults, clock: { current }).allRecords()
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(records[0].app, AppRef(bundleID: "com.apple.finder", name: "访达"))
+        XCTAssertEqual(records[0].activations, 3)
+        XCTAssertEqual(records[0].lastUsed, t3)
+
+        // Legacy persisted blob with split Finder / 访达 entries also consolidates via compact().
+        let legacyDefaults = makeIsolatedDefaults()
+        let legacyBlob = RawBlob(
+            entries: [
+                RawEntry(app: AppRef(bundleID: "com.apple.finder", name: "Finder"), stamps: [t3, t1]),
+                RawEntry(app: AppRef(bundleID: "com.apple.finder", name: "访达"), stamps: [t2]),
+            ],
+            names: ["com.apple.finder": "访达"]
+        )
+        legacyDefaults.set(try JSONEncoder().encode(legacyBlob), forKey: UsageStore.storageKey)
+
+        let legacyStore = UsageStore(defaults: legacyDefaults, clock: { t3 })
+        legacyStore.compact()
+        legacyStore.flush()
+
+        let consolidatedData = try XCTUnwrap(legacyDefaults.data(forKey: UsageStore.storageKey))
+        let consolidated = try JSONDecoder().decode(RawBlob.self, from: consolidatedData)
+        XCTAssertEqual(consolidated.entries.count, 1)
+        XCTAssertEqual(consolidated.entries[0].app, AppRef(bundleID: "com.apple.finder", name: "访达"))
+        XCTAssertEqual(consolidated.entries[0].stamps, [t1, t2, t3])
+        XCTAssertEqual(consolidated.names, ["com.apple.finder": "访达"])
+    }
+
+    func test_compact_expiredOldNameNeverOverridesInWindowName_andSecondCompactIsIdempotent() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let now = Date(timeIntervalSince1970: 3_000_000)
+        let expiredStamp = now.addingTimeInterval(-(UsageStore.windowSeconds + 3_600))
+        let recentStamp1 = now.addingTimeInterval(-3_600)
+        let recentStamp2 = now.addingTimeInterval(-60)
+
+        let bundleID = "com.example.relocalized"
+        // Use a lexicographically greater expired name ("Zeta Legacy") and empty `names`
+        // so only window-first filtering prevents the expired entry from winning.
+        let seeded = RawBlob(
+            entries: [
+                RawEntry(app: AppRef(bundleID: bundleID, name: "Zeta Legacy"), stamps: [expiredStamp]),
+                RawEntry(app: AppRef(bundleID: bundleID, name: "Alpha Current"), stamps: [recentStamp2, recentStamp1]),
+                RawEntry(app: AppRef(bundleID: "com.example.expired-only", name: "Gone"), stamps: [expiredStamp]),
+            ],
+            names: [
+                "com.example.expired-only": "Gone",
+            ]
+        )
+
+        let defaults = makeIsolatedDefaults()
+        defaults.set(try JSONEncoder().encode(seeded), forKey: UsageStore.storageKey)
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        store.compact()
+        store.flush()
+
+        let firstPayload = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let decoded = try JSONDecoder().decode(RawBlob.self, from: firstPayload)
+        XCTAssertEqual(decoded.entries.count, 1)
+        XCTAssertEqual(decoded.entries[0].app, AppRef(bundleID: bundleID, name: "Alpha Current"))
+        XCTAssertEqual(decoded.entries[0].stamps, [recentStamp1, recentStamp2])
+        XCTAssertEqual(decoded.names, [bundleID: "Alpha Current"])
+
+        // Second compact (both in-memory and freshly reloaded) must be a strict zero-write no-op.
+        let writes = AtomicWriteCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: nil
+        ) { _ in
+            writes.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        store.compact()
+        store.flush()
+        let reloaded = UsageStore(defaults: defaults, clock: { now })
+        reloaded.compact()
+        reloaded.flush()
+
+        XCTAssertEqual(writes.value, 0)
+        XCTAssertEqual(defaults.data(forKey: UsageStore.storageKey), firstPayload)
     }
 }

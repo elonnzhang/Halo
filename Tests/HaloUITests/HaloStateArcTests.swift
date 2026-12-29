@@ -816,6 +816,237 @@ final class HaloStateArcTests: XCTestCase {
         XCTAssertNotEqual(reshownArc.sessionID, secondSessionID)
         XCTAssertNotEqual(ActionArcView.arcViewIdentity(for: reshownArc), secondSessionID)
     }
+
+    // MARK: - Batch 321: Non-running app Action Arc availability & live transitions
+
+    func test_updateActiveArcRunningState_transitionsAndPreservesSessionID() throws {
+        let custom = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")
+        let state = HaloState()
+        var windowCallbackIDs: [Int] = []
+        state.onSelectArcWindow = { id, _ in windowCallbackIDs.append(id) }
+        state.phase = .hovering(2)
+
+        let arc = ActiveArc(
+            slotIndex: 2,
+            bundleID: "com.test.app",
+            appName: "Test",
+            chips: [
+                .builtin(.quit),
+                .builtin(.fullscreenToggle),
+                .builtin(.hide),
+                .custom(custom),
+                .emptyCustom,
+            ],
+            appIsFullscreen: true,
+            axGranted: true,
+            isAppRunning: true
+        )
+        state.showArc(arc)
+        let initialSessionID = try XCTUnwrap(state.activeArc?.sessionID)
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 2)
+        state.arcHoverWindowIndex = 1
+        state.arcSelectedWindowIndex = 0
+        state.arcHoverChip = 0 // builtin Quit
+
+        // Mismatched bundleID or identical state is a no-op.
+        state.updateActiveArcRunningState(false, forBundleID: "com.other.app")
+        XCTAssertEqual(state.activeArc?.isAppRunning, true)
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+        state.updateActiveArcRunningState(true, forBundleID: "com.test.app")
+        XCTAssertEqual(state.activeArc?.sessionID, initialSessionID)
+
+        // Running -> not running preserves sessionID, clears windows, fullscreen,
+        // window hover/focus, and builtin chip hover.
+        state.updateActiveArcRunningState(false, forBundleID: "com.test.app")
+        let stopped = try XCTUnwrap(state.activeArc)
+        XCTAssertEqual(stopped.sessionID, initialSessionID)
+        XCTAssertFalse(stopped.isAppRunning)
+        XCTAssertFalse(stopped.appIsFullscreen)
+        XCTAssertEqual(stopped.windows, [])
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertFalse(stopped.isChipAvailable(at: 0))
+        XCTAssertTrue(stopped.isChipAvailable(at: 3))
+        XCTAssertTrue(stopped.isChipAvailable(at: 4))
+
+        // Not running -> running restores availability while preserving sessionID & callback.
+        state.arcHoverChip = 3
+        state.updateActiveArcRunningState(true, forBundleID: "com.test.app")
+        let restarted = try XCTUnwrap(state.activeArc)
+        XCTAssertEqual(restarted.sessionID, initialSessionID)
+        XCTAssertTrue(restarted.isAppRunning)
+        XCTAssertEqual(state.arcHoverChip, 3)
+        XCTAssertTrue(restarted.isChipAvailable(at: 0))
+        restarted.onSelectWindow?(7, "com.test.app")
+        XCTAssertEqual(windowCallbackIDs, [7])
+
+        // Transitioning true -> false while hovering a custom chip keeps hover intact.
+        state.arcHoverChip = 3
+        state.updateActiveArcRunningState(false, forBundleID: "com.test.app")
+        XCTAssertEqual(state.activeArc?.isAppRunning, false)
+        XCTAssertEqual(state.arcHoverChip, 3)
+
+        // Same for `.emptyCustom` (+ Add).
+        state.updateActiveArcRunningState(true, forBundleID: "com.test.app")
+        state.arcHoverChip = 4
+        state.updateActiveArcRunningState(false, forBundleID: "com.test.app")
+        XCTAssertEqual(state.activeArc?.isAppRunning, false)
+        XCTAssertEqual(state.arcHoverChip, 4)
+    }
+
+    func test_reconcileAndFullscreenUpdate_preserveIsAppRunning() throws {
+        let state = HaloState()
+        state.slotCount = 4
+        state.slots = makeSlots(["com.a", "com.b", "com.test.app", "com.d"])
+        state.phase = .hovering(2)
+
+        let stoppedArc = ActiveArc(
+            slotIndex: 2,
+            bundleID: "com.test.app",
+            appName: "Test",
+            chips: [
+                .builtin(.quit),
+                .builtin(.fullscreenToggle),
+                .builtin(.hide),
+                .emptyCustom,
+            ],
+            appIsFullscreen: false,
+            axGranted: true,
+            isAppRunning: false
+        )
+        state.showArc(stoppedArc)
+        XCTAssertEqual(state.activeArc?.isAppRunning, false)
+
+        // Slot shift preserves `isAppRunning == false`.
+        state.slots = makeSlots(["com.test.app", "com.a", "com.b", "com.d"])
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+        XCTAssertEqual(state.activeArc?.slotIndex, 0)
+        XCTAssertEqual(state.activeArc?.isAppRunning, false)
+
+        // Stale AX fullscreen & window results are ignored while `isAppRunning == false`.
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 2)
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 2)
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 0)
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 0)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, false)
+        XCTAssertEqual(state.activeArc?.windows, [])
+        XCTAssertEqual(state.activeArc?.isAppRunning, false)
+
+        // Live transition `true -> false` also rejects subsequent late AX fullscreen/window results.
+        state.updateActiveArcRunningState(true, forBundleID: "com.test.app")
+        XCTAssertEqual(state.activeArc?.isAppRunning, true)
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 0)
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 0)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, true)
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+        XCTAssertEqual(state.activeArc?.isAppRunning, true)
+
+        // Slot shift preserves `isAppRunning == true` too.
+        state.slots = makeSlots(["com.a", "com.b", "com.d", "com.test.app"])
+        state.reconcileSelectionAndArcAfterSlotUpdate()
+        XCTAssertEqual(state.activeArc?.slotIndex, 3)
+        XCTAssertEqual(state.activeArc?.isAppRunning, true)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, true)
+        XCTAssertEqual(state.activeArc?.windows, twoWindows)
+
+        // App quits -> clears AX-backed fields, and late AX completions cannot repopulate them.
+        state.updateActiveArcRunningState(false, forBundleID: "com.test.app")
+        XCTAssertEqual(state.activeArc?.isAppRunning, false)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, false)
+        XCTAssertEqual(state.activeArc?.windows, [])
+        state.updateActiveArcFullscreen(true, forBundleID: "com.test.app", slotIndex: 3)
+        state.updateActiveArcWindows(twoWindows, forBundleID: "com.test.app", slotIndex: 3)
+        XCTAssertEqual(state.activeArc?.appIsFullscreen, false)
+        XCTAssertEqual(state.activeArc?.windows, [])
+        XCTAssertEqual(state.activeArc?.isAppRunning, false)
+    }
+
+    func test_updateArcPointer_andRadialViewHandlers_ignoreUnavailableChipsAndAllowCustomChips() {
+        let custom = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")
+        let state = HaloState()
+        state.slotCount = 8
+        state.phase = .hovering(3)
+
+        var committedChips: [Int?] = []
+        state.onCommit = {
+            committedChips.append(state.arcHoverChip)
+        }
+
+        let stoppedArc = ActiveArc(
+            slotIndex: 3,
+            bundleID: "com.test.stopped",
+            appName: "Stopped",
+            chips: [
+                .builtin(.quit),
+                .builtin(.fullscreenToggle),
+                .builtin(.hide),
+                .custom(custom),
+                .emptyCustom,
+            ],
+            appIsFullscreen: false,
+            axGranted: false,
+            isAppRunning: false
+        )
+        state.showArc(stoppedArc)
+
+        // `updateArcPointer` ignores unavailable built-in chips 0..2 and allows 3..4.
+        state.updateArcPointer(chip: 3, pointerMoved: true)
+        XCTAssertEqual(state.arcHoverChip, 3)
+
+        for builtinIdx in 0...2 {
+            state.updateArcPointer(chip: builtinIdx, pointerMoved: true)
+            XCTAssertNil(state.arcHoverChip, "Built-in chip \(builtinIdx) must not hover when app is not running")
+        }
+
+        state.updateArcPointer(chip: 4, pointerMoved: true)
+        XCTAssertEqual(state.arcHoverChip, 4)
+
+        // `RadialView.handleGestureChanged` maps unavailable chips to nil hover and keeps arc open.
+        RadialView.handleGestureChanged(
+            on: state,
+            arcChipIndex: { _ in 1 },
+            sectorIndex: { 3 }
+        )
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNotNil(state.activeArc)
+
+        // `RadialView.handleGestureEnded` on unavailable chips does not commit or close arc.
+        for builtinIdx in 0...2 {
+            RadialView.handleGestureEnded(
+                on: state,
+                arcChipIndex: { _ in builtinIdx },
+                sectorIndex: { 3 }
+            )
+        }
+        XCTAssertTrue(committedChips.isEmpty)
+        XCTAssertNotNil(state.activeArc)
+
+        // `RadialView.handleSelectArcChip` directly also refuses unavailable chips.
+        for builtinIdx in 0...2 {
+            RadialView.handleSelectArcChip(builtinIdx, on: state)
+        }
+        XCTAssertTrue(committedChips.isEmpty)
+        XCTAssertNil(state.arcHoverChip)
+
+        // Custom chip (3) and `+ Add` (4) still hover and commit cleanly.
+        RadialView.handleGestureChanged(
+            on: state,
+            arcChipIndex: { _ in 3 },
+            sectorIndex: { 3 }
+        )
+        XCTAssertEqual(state.arcHoverChip, 3)
+
+        RadialView.handleGestureEnded(
+            on: state,
+            arcChipIndex: { _ in 3 },
+            sectorIndex: { 3 }
+        )
+        XCTAssertEqual(committedChips, [3])
+
+        RadialView.handleSelectArcChip(4, on: state)
+        XCTAssertEqual(committedChips, [3, 4])
+    }
 }
 
 @MainActor

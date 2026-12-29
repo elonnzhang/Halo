@@ -3129,4 +3129,185 @@ final class ProfileTransferTests: XCTestCase {
             XCTAssertEqual(sanitized[bundle], [entry.action])
         }
     }
+
+    // MARK: - Batch 321: Import preview app auto-switch trigger breakdown & parity
+
+    func test_triggerImportBreakdown_computedProperties() {
+        let empty = TriggerImportBreakdown()
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertFalse(empty.hasConflicts)
+        XCTAssertEqual(empty.willAddCount, 0)
+        XCTAssertEqual(empty.skippedConflictingCount, 0)
+        XCTAssertEqual(empty.totalCount, 0)
+
+        let partial = TriggerImportBreakdown(
+            willAddBundleIDs: ["com.apple.Safari"],
+            skippedConflictingBundleIDs: ["com.apple.dt.Xcode", "com.microsoft.VSCode"]
+        )
+        XCTAssertFalse(partial.isEmpty)
+        XCTAssertTrue(partial.hasConflicts)
+        XCTAssertEqual(partial.willAddCount, 1)
+        XCTAssertEqual(partial.skippedConflictingCount, 2)
+        XCTAssertEqual(partial.totalCount, 3)
+
+        let clean = TriggerImportBreakdown(willAddBundleIDs: ["com.apple.Notes"])
+        XCTAssertFalse(clean.isEmpty)
+        XCTAssertFalse(clean.hasConflicts)
+        XCTAssertEqual(clean.willAddCount, 1)
+        XCTAssertEqual(clean.totalCount, 1)
+    }
+
+    func test_importPreview_triggerBreakdown_conflictsIntraDocumentAndSkipMissing() {
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Coding",
+                slotCount: 6,
+                pinnedBundleIDs: Array(repeating: nil, count: 6),
+                triggerBundleIDs: [
+                    "com.existing.Local",
+                    "com.missing.Tool",
+                    "com.apple.dt.Xcode",
+                ]
+            ),
+            ExportedProfile(
+                name: "Review",
+                slotCount: 6,
+                pinnedBundleIDs: Array(repeating: nil, count: 6),
+                triggerBundleIDs: [
+                    "com.apple.dt.Xcode",
+                    "com.missing.Tool",
+                    "com.apple.Safari",
+                ]
+            ),
+            ExportedProfile(
+                name: "No Triggers",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4)
+            ),
+        ])
+
+        let installed: Set<String> = [
+            "com.existing.Local",
+            "com.apple.dt.Xcode",
+            "com.apple.Safari",
+        ]
+
+        let preview = ProfileTransfer.preview(
+            doc,
+            existingTriggerBundleIDs: ["  com.existing.Local  ", ""],
+            isAppInstalled: { installed.contains($0) }
+        )
+
+        // Profile 0: skipMissingApps == false
+        let p0All = preview.profiles[0].triggerBreakdown(skipMissingApps: false)
+        XCTAssertEqual(p0All.willAddBundleIDs, ["com.missing.Tool", "com.apple.dt.Xcode"])
+        XCTAssertEqual(p0All.skippedConflictingBundleIDs, ["com.existing.Local"])
+        XCTAssertEqual(p0All.totalCount, 3)
+        XCTAssertTrue(p0All.hasConflicts)
+
+        // Profile 0: skipMissingApps == true (uninstalled com.missing.Tool excluded from both lists)
+        let p0Installed = preview.profiles[0].triggerBreakdown(skipMissingApps: true)
+        XCTAssertEqual(p0Installed.willAddBundleIDs, ["com.apple.dt.Xcode"])
+        XCTAssertEqual(p0Installed.skippedConflictingBundleIDs, ["com.existing.Local"])
+        XCTAssertEqual(p0Installed.totalCount, 2)
+        XCTAssertTrue(p0Installed.hasConflicts)
+
+        // Profile 1: skipMissingApps == false (both Xcode and missing.Tool claimed by profile 0)
+        let p1All = preview.profiles[1].triggerBreakdown(skipMissingApps: false)
+        XCTAssertEqual(p1All.willAddBundleIDs, ["com.apple.Safari"])
+        XCTAssertEqual(p1All.skippedConflictingBundleIDs, ["com.apple.dt.Xcode", "com.missing.Tool"])
+        XCTAssertEqual(p1All.totalCount, 3)
+
+        // Profile 1: skipMissingApps == true (com.missing.Tool omitted; only Xcode conflicts)
+        let p1Installed = preview.profiles[1].triggerBreakdown(skipMissingApps: true)
+        XCTAssertEqual(p1Installed.willAddBundleIDs, ["com.apple.Safari"])
+        XCTAssertEqual(p1Installed.skippedConflictingBundleIDs, ["com.apple.dt.Xcode"])
+        XCTAssertEqual(p1Installed.totalCount, 2)
+
+        // Profile 2: no triggers
+        XCTAssertTrue(preview.profiles[2].triggerBreakdown(skipMissingApps: false).isEmpty)
+        XCTAssertTrue(preview.profiles[2].triggerBreakdown(skipMissingApps: true).isEmpty)
+    }
+
+    @MainActor
+    func test_importPreview_triggerBreakdown_matchesAppPreferencesImportProfilesParity() {
+        let doc = ProfileTransferDocument(profiles: [
+            ExportedProfile(
+                name: "Dev",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.dt.Xcode", nil, nil, nil],
+                triggerBundleIDs: [
+                    "com.existing.Taken",
+                    "com.missing.Alpha",
+                    "com.apple.dt.Xcode",
+                ]
+            ),
+            ExportedProfile(
+                name: "Writing",
+                slotCount: 4,
+                pinnedBundleIDs: ["com.apple.Notes", nil, nil, nil],
+                triggerBundleIDs: [
+                    "com.apple.dt.Xcode",
+                    "com.missing.Alpha",
+                    "com.apple.Notes",
+                ]
+            ),
+            ExportedProfile(
+                name: "All Conflicting",
+                slotCount: 4,
+                pinnedBundleIDs: Array(repeating: nil, count: 4),
+                triggerBundleIDs: [
+                    "com.existing.Taken",
+                    "com.apple.Notes",
+                ]
+            ),
+        ])
+
+        let installed: Set<String> = [
+            "com.existing.Taken",
+            "com.apple.dt.Xcode",
+            "com.apple.Notes",
+        ]
+
+        // Verify parity for skipMissingApps == false
+        let prefsAll = AppPreferences(defaults: makeIsolatedDefaults())
+        prefsAll.setTriggerApps(["com.existing.Taken"], for: prefsAll.activeProfileID)
+        let previewAll = ProfileTransfer.preview(
+            doc,
+            existingProfileNames: prefsAll.profiles.map(\.name),
+            existingTriggerBundleIDs: Set(prefsAll.profiles.flatMap(\.triggerBundleIDs)),
+            isAppInstalled: { installed.contains($0) }
+        )
+        let createdAll = prefsAll.importProfiles(from: doc, skipMissingApps: nil)
+        XCTAssertEqual(createdAll.count, previewAll.profiles.count)
+        for (entry, created) in zip(previewAll.profiles, createdAll) {
+            XCTAssertEqual(
+                created.triggerBundleIDs,
+                entry.triggerBreakdown(skipMissingApps: false).willAddBundleIDs,
+                "skipMissingApps=false parity failed for \(entry.resolvedName)"
+            )
+        }
+
+        // Verify parity for skipMissingApps == true
+        let prefsSkip = AppPreferences(defaults: makeIsolatedDefaults())
+        prefsSkip.setTriggerApps(["com.existing.Taken"], for: prefsSkip.activeProfileID)
+        let previewSkip = ProfileTransfer.preview(
+            doc,
+            existingProfileNames: prefsSkip.profiles.map(\.name),
+            existingTriggerBundleIDs: Set(prefsSkip.profiles.flatMap(\.triggerBundleIDs)),
+            isAppInstalled: { installed.contains($0) }
+        )
+        let createdSkip = prefsSkip.importProfiles(
+            from: doc,
+            skipMissingApps: { installed.contains($0) }
+        )
+        XCTAssertEqual(createdSkip.count, previewSkip.profiles.count)
+        for (entry, created) in zip(previewSkip.profiles, createdSkip) {
+            XCTAssertEqual(
+                created.triggerBundleIDs,
+                entry.triggerBreakdown(skipMissingApps: true).willAddBundleIDs,
+                "skipMissingApps=true parity failed for \(entry.resolvedName)"
+            )
+        }
+    }
 }

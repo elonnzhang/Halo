@@ -363,6 +363,9 @@ final class InputMonitorCoordinator {
                 isRepeat: event.isARepeat
             ) {
             case .triggerArcChip(let chipIdx):
+                guard let arc = state.activeArc, arc.isChipAvailable(at: chipIdx) else {
+                    return nil
+                }
                 state.arcSelectedWindowIndex = nil
                 state.arcHoverChip = chipIdx
                 handlers.commit()

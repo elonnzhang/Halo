@@ -443,4 +443,83 @@ final class ArcExecutorTests: XCTestCase {
             "⌥⇧… must not toggle Action Arc"
         )
     }
+
+    // MARK: - Batch 321: ArcChip.requiresRunningApp & ActiveArc availability
+
+    func test_arcChip_requiresRunningApp() {
+        for kind in BuiltInActionKind.allCases {
+            XCTAssertTrue(ArcChip.builtin(kind).requiresRunningApp)
+        }
+        let customKinds: [(HaloActionKind, String)] = [
+            (.openURL, "https://example.com"),
+            (.openFolder, "/tmp"),
+            (.keyboardShortcut, "cmd+n"),
+            (.runShortcut, "Daily"),
+            (.appleScript, "beep"),
+        ]
+        for (kind, payload) in customKinds {
+            let chip = ArcChip.custom(HaloAction(label: "Test", kind: kind, payload: payload))
+            XCTAssertFalse(chip.requiresRunningApp)
+        }
+        XCTAssertFalse(ArcChip.emptyCustom.requiresRunningApp)
+    }
+
+    func test_activeArc_isChipAvailable_runningVsNonRunning_outOfBounds_andEquatable() {
+        let custom = HaloAction(label: "Docs", kind: .openURL, payload: "https://example.com")
+        let chips: [ArcChip] = [
+            .builtin(.quit),
+            .builtin(.fullscreenToggle),
+            .builtin(.hide),
+            .custom(custom),
+            .emptyCustom,
+        ]
+
+        // Default `isAppRunning` is true for backward compatibility.
+        let runningArc = ActiveArc(
+            slotIndex: 2,
+            bundleID: "com.test.app",
+            appName: "Test",
+            chips: chips,
+            appIsFullscreen: false,
+            axGranted: false
+        )
+        XCTAssertTrue(runningArc.isAppRunning)
+        for idx in chips.indices {
+            XCTAssertTrue(runningArc.isChipAvailable(at: idx))
+            XCTAssertTrue(runningArc.isChipAvailable(chips[idx]))
+        }
+        XCTAssertFalse(runningArc.isChipAvailable(at: -1))
+        XCTAssertFalse(runningArc.isChipAvailable(at: chips.count))
+
+        let stoppedArc = ActiveArc(
+            slotIndex: 2,
+            bundleID: "com.test.app",
+            appName: "Test",
+            chips: chips,
+            appIsFullscreen: false,
+            axGranted: false,
+            isAppRunning: false
+        )
+        XCTAssertFalse(stoppedArc.isAppRunning)
+        XCTAssertFalse(stoppedArc.isChipAvailable(at: 0))
+        XCTAssertFalse(stoppedArc.isChipAvailable(at: 1))
+        XCTAssertFalse(stoppedArc.isChipAvailable(at: 2))
+        XCTAssertTrue(stoppedArc.isChipAvailable(at: 3))
+        XCTAssertTrue(stoppedArc.isChipAvailable(at: 4))
+        XCTAssertFalse(stoppedArc.isChipAvailable(at: -1))
+        XCTAssertFalse(stoppedArc.isChipAvailable(at: chips.count))
+
+        // `Equatable` distinguishes `isAppRunning`.
+        XCTAssertNotEqual(runningArc, stoppedArc)
+        let stoppedArcCopy = ActiveArc(
+            slotIndex: 2,
+            bundleID: "com.test.app",
+            appName: "Test",
+            chips: chips,
+            appIsFullscreen: false,
+            axGranted: false,
+            isAppRunning: false
+        )
+        XCTAssertEqual(stoppedArc, stoppedArcCopy)
+    }
 }

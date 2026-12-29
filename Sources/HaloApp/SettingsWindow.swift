@@ -1222,6 +1222,7 @@ struct AppsTab: View {
     /// too low to surface every pin.
     private var hiddenPinsCard: some View {
         let _ = overflowIconCacheVersion
+        let activeProfileID = prefs.activeProfileID
         return SettingsGroupedCard {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Hidden pins (slot count too low)")
@@ -1229,27 +1230,48 @@ struct AppsTab: View {
                     .textCase(.uppercase)
                     .foregroundStyle(.secondary)
                 ForEach(prefs.overflowPinnedBundleIDs, id: \.self) { id in
+                    let displayName = overflowDisplayNames[id] ?? id
                     HStack(spacing: 8) {
-                        if let icon = AppIconResolver.cachedIcon(for: id) {
-                            Image(nsImage: icon)
-                                .resizable()
-                                .frame(width: 18, height: 18)
-                                .accessibilityHidden(true)
-                        } else {
-                            Image(systemName: "app.dashed")
+                        HStack(spacing: 8) {
+                            if let icon = AppIconResolver.cachedIcon(for: id) {
+                                Image(nsImage: icon)
+                                    .resizable()
+                                    .frame(width: 18, height: 18)
+                                    .accessibilityHidden(true)
+                            } else {
+                                Image(systemName: "app.dashed")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18, height: 18)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(displayName)
+                                .font(HaloFont.body)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text(id)
+                                .font(HaloFont.monoCaption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        .accessibilityElement(children: .combine)
+
+                        Button {
+                            prefs.removeOverflowPinnedBundleID(id, for: activeProfileID)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 18, height: 18)
-                                .accessibilityHidden(true)
                         }
-                        Text(overflowDisplayNames[id] ?? id)
-                            .font(HaloFont.body)
-                        Spacer()
-                        Text(id)
-                            .font(HaloFont.monoCaption)
-                            .foregroundStyle(.secondary)
+                        .buttonStyle(.borderless)
+                        .help(NSLocalizedString("Unpin", comment: "Overflow pin remove button tooltip"))
+                        .accessibilityLabel(
+                            Text(
+                                verbatim: "\(NSLocalizedString("Unpin", comment: "Overflow pin remove button a11y")) \(displayName)"
+                            )
+                        )
                     }
-                    .accessibilityElement(children: .combine)
                 }
             }
             .padding(SettingsLayout.cardHorizontalPadding)

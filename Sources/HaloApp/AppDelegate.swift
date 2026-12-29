@@ -1598,26 +1598,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `.launching` / `.failed` only advance to `.running`; they never fall
     /// back to `.launchable` while the app isn't running yet.
     private func refreshSlotRunStates() {
-        guard state.slots.contains(where: { $0.app != nil && $0.runState != .empty }) else {
-            return
-        }
-        var updated = state.slots
-        var changed = false
-        for index in updated.indices {
-            guard let app = updated[index].app, updated[index].runState != .empty else { continue }
-            let isRunning = NSRunningApplication.haloLiveInstance(forBundleID: app.bundleID) != nil
-            let next: HaloSlot.RunState
-            switch (updated[index].runState, isRunning) {
-            case (_, true): next = .running
-            case (.running, false): next = .launchable
-            case (let current, false): next = current
+        if state.slots.contains(where: { $0.app != nil && $0.runState != .empty }) {
+            var updated = state.slots
+            var changed = false
+            for index in updated.indices {
+                guard let app = updated[index].app, updated[index].runState != .empty else { continue }
+                let isRunning = NSRunningApplication.haloLiveInstance(forBundleID: app.bundleID) != nil
+                let next: HaloSlot.RunState
+                switch (updated[index].runState, isRunning) {
+                case (_, true): next = .running
+                case (.running, false): next = .launchable
+                case (let current, false): next = current
+                }
+                if next != updated[index].runState {
+                    updated[index].runState = next
+                    changed = true
+                }
             }
-            if next != updated[index].runState {
-                updated[index].runState = next
-                changed = true
-            }
+            if changed { state.slots = updated }
         }
-        if changed { state.slots = updated }
+        if let activeArc = state.activeArc {
+            let isRunning: Bool
+            if let matchingSlot = state.slots.first(where: { $0.app?.bundleID == activeArc.bundleID }) {
+                isRunning = matchingSlot.runState == .running
+            } else {
+                isRunning = NSRunningApplication.haloLiveInstance(forBundleID: activeArc.bundleID) != nil
+            }
+            if activeArc.isAppRunning && !isRunning {
+                arc.cancelPendingFetches()
+            }
+            state.updateActiveArcRunningState(isRunning, forBundleID: activeArc.bundleID)
+        }
     }
 
     /// Reset transient `.launching` / `.failed` slot states back to `.running`
@@ -2709,6 +2720,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             if let chipIdx = state.arcHoverChip, activeArc.chips.indices.contains(chipIdx) {
+                guard activeArc.isChipAvailable(at: chipIdx) else {
+                    cancel()
+                    return
+                }
                 arc.commitChip(chipIdx, arc: activeArc)
                 return
             }

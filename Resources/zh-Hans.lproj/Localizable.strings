@@ -882,6 +882,13 @@
 "%@ (skipped)" = "%@（已跳过）";
 "Display trigger skipped — already assigned to another profile." = "显示器触发已跳过 — 已分配给其他场景。";
 
+/* 导入预览：应用自动切换触发规则披露与冲突提示 */
+"%d app trigger" = "%d 个应用触发规则";
+"%d app triggers" = "%d 个应用触发规则";
+"%d app trigger skipped — already assigned to another profile." = "已跳过 %d 个应用触发规则 — 已被其他场景占用。";
+"%d app triggers skipped — already assigned to another profile." = "已跳过 %d 个应用触发规则 — 已被其他场景占用。";
+"%d of %d app triggers skipped — already assigned to another profile." = "已跳过 %d/%d 个应用触发规则 — 已被其他场景占用。";
+
 /* 快捷键速查表与关于页入口 */
 "Shortcuts" = "快捷键";
 "Keyboard shortcuts" = "键盘快捷键";

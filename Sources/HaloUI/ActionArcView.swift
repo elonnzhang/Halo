@@ -253,11 +253,13 @@ public struct ActionArcView: View {
 
     private func chipBaseItem(at idx: Int) -> some View {
         let chip = arc.chips[idx]
-        let isHovered = hoverChip == idx
+        let unavailable = !arc.isChipAvailable(chip)
+        let isHovered = !unavailable && hoverChip == idx
         let accent = chipAccent(for: chip, isDark: colorScheme == .dark)
         let position = chipPosition(at: idx)
-        let gated = isGated(chip)
-        let hoverLift = isHovered && !gated && !reduceMotion
+        let axGated = !unavailable && isGated(chip)
+        let dimmed = unavailable || axGated
+        let hoverLift = isHovered && !dimmed && !reduceMotion
         let chrome = ArcChipChrome(
             isDark: colorScheme == .dark,
             highContrast: effectiveHighContrast,
@@ -265,7 +267,7 @@ public struct ActionArcView: View {
         )
 
         return chipBase(
-            gated: gated,
+            gated: dimmed,
             isHovered: isHovered,
             accent: accent,
             chrome: chrome
@@ -282,11 +284,13 @@ public struct ActionArcView: View {
 
     private func chipForegroundItem(at idx: Int) -> some View {
         let chip = arc.chips[idx]
-        let isHovered = hoverChip == idx
+        let unavailable = !arc.isChipAvailable(chip)
+        let isHovered = !unavailable && hoverChip == idx
         let accent = chipAccent(for: chip, isDark: colorScheme == .dark)
         let position = chipPosition(at: idx)
-        let gated = isGated(chip)
-        let hoverLift = isHovered && !gated && !reduceMotion
+        let axGated = !unavailable && isGated(chip)
+        let dimmed = unavailable || axGated
+        let hoverLift = isHovered && !dimmed && !reduceMotion
         let chrome = ArcChipChrome(
             isDark: colorScheme == .dark,
             highContrast: effectiveHighContrast,
@@ -308,7 +312,7 @@ public struct ActionArcView: View {
                     .foregroundStyle(glyphColor(
                         chip: chip,
                         isHovered: isHovered,
-                        gated: gated,
+                        gated: dimmed,
                         accent: accent,
                         chrome: chrome
                     ))
@@ -318,11 +322,12 @@ public struct ActionArcView: View {
                 // in the foreground layer so Liquid Glass never frosts it.
                 if idx < digitBadgeLimit {
                     digitBadge(idx + 1, chrome: chrome)
+                        .opacity(unavailable ? 0.45 : 1.0)
                         .offset(x: -chipDiameter * 0.36, y: -chipDiameter * 0.36)
                 }
 
                 // AX needed indicator (top-right amber dot)
-                if chip.needsAX, !arc.axGranted {
+                if chip.needsAX, !arc.axGranted, !unavailable {
                     Circle()
                         .fill(Color(red: 0.97, green: 0.71, blue: 0))
                         .overlay(Circle().strokeBorder(Color.black.opacity(0.6), lineWidth: 1))
@@ -337,15 +342,20 @@ public struct ActionArcView: View {
             // desktops, dark Docks, and colorful app icons alike. Kept outside
             // the disc's hover scaleEffect so its vertical offset stays fixed
             // at +32pt and clears the next chip's top-left digit badge.
-            chipLabel(label, isHovered: isHovered, accent: accent, chrome: chrome)
+            chipLabel(label, isHovered: isHovered, dimmed: unavailable, accent: accent, chrome: chrome)
                 .offset(y: chipDiameter / 2 + 11)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: label))
+        .accessibilityValue(
+            unavailable
+                ? Text(verbatim: NSLocalizedString("Not running", comment: "Slot status subtitle"))
+                : Text(verbatim: "")
+        )
         .accessibilityAddTraits(isHovered ? [.isButton, .isSelected] : .isButton)
-        .modifier(OptionalAccessibilityActivate(action: onSelectChip.map { cb in { cb(idx) } }))
+        .modifier(OptionalAccessibilityActivate(action: unavailable ? nil : onSelectChip.map { cb in { cb(idx) } }))
         .accessibilityHint(
-            gated
+            axGated
                 ? Text(verbatim: NSLocalizedString(
                     "Needs Accessibility permission",
                     comment: "Action Arc chip VoiceOver hint when Accessibility permission is required"
@@ -413,14 +423,19 @@ public struct ActionArcView: View {
     internal func chipLabel(
         _ text: String,
         isHovered: Bool,
+        dimmed: Bool = false,
         accent: Color,
         chrome: ArcChipChrome
     ) -> some View {
-        let strokeColor = isHovered ? accent.opacity(0.75) : chrome.labelPlateStroke
+        let activeHover = isHovered && !dimmed
+        let strokeColor = activeHover ? accent.opacity(0.75) : chrome.labelPlateStroke
+        let textColor: Color = dimmed
+            ? chrome.glyphGated
+            : (activeHover ? chrome.labelActive : chrome.labelIdle)
         CappedWidthLayout(maxWidth: chipLabelMaxWidth) {
             Text(text)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(isHovered ? chrome.labelActive : chrome.labelIdle)
+                .foregroundStyle(textColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .fixedSize(horizontal: false, vertical: true)
@@ -432,9 +447,10 @@ public struct ActionArcView: View {
                 .fill(chrome.labelPlateFill)
                 .overlay(
                     Capsule(style: .circular)
-                        .strokeBorder(strokeColor, lineWidth: isHovered ? 1.0 : 0.75)
+                        .strokeBorder(strokeColor, lineWidth: activeHover ? 1.0 : 0.75)
                 )
         )
+        .opacity(dimmed ? 0.78 : 1.0)
         .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
     }
 

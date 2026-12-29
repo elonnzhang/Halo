@@ -187,17 +187,25 @@ public final class UsageStore: @unchecked Sendable {
         queue.sync {
             var blob = loadBlob()
             let now = currentDate()
+            let incomingName = Self.normalizedDisplayName(app.name)
+            if let incomingName {
+                blob.names[bid] = incomingName
+            }
             // Prune stale timestamps before appending. Without this the
             // JSON blob grew unbounded — `allRecords()` filtered at read
             // time but never wrote the filtered view back, so the on-disk
             // representation kept every activation forever.
             blob = pruned(blob, now: now)
-            let incomingName = Self.normalizedDisplayName(app.name)
             let existingName = blob.names[bid].flatMap(Self.normalizedDisplayName)
                 ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
             let resolvedName = incomingName ?? existingName ?? bid
             let canonicalApp = AppRef(bundleID: bid, name: resolvedName)
-            blob.timestamps[canonicalApp, default: []].append(now)
+            var stamps = blob.timestamps[canonicalApp] ?? []
+            stamps.append(now)
+            if stamps.count > 1, stamps[stamps.count - 2] > now {
+                stamps.sort()
+            }
+            blob.timestamps[canonicalApp] = stamps
             if let incomingName {
                 blob.names[bid] = incomingName
             } else if blob.names[bid].flatMap(Self.normalizedDisplayName) == nil {
@@ -230,32 +238,47 @@ public final class UsageStore: @unchecked Sendable {
     private func pruned(_ blob: Blob, now: Date) -> Blob {
         let safeNow = Self.isFiniteDate(now) ? now : Date()
         let canonicalNames = Self.normalizedNames(blob.names)
-        var prunedTimestamps: [AppRef: [Date]] = [:]
-        var activeBundleIDs: Set<String> = []
 
+        // Filter timestamps strictly within the retention window first so
+        // expired or far-future entries never influence display-name fallback.
+        var recentEntries: [(bundleID: String, app: AppRef, stamps: [Date])] = []
+        var recentTimestamps: [AppRef: [Date]] = [:]
         for (app, stamps) in blob.timestamps {
             guard let bid = Self.normalizedBundleID(app.bundleID) else { continue }
             let recent = Self.filterRecentFinite(stamps, now: safeNow)
             guard !recent.isEmpty else { continue }
-            let resolvedName = Self.normalizedDisplayName(app.name)
-                ?? canonicalNames[bid]
-                ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
-                ?? bid
-            let canonicalApp = AppRef(bundleID: bid, name: resolvedName)
-            if var existing = prunedTimestamps[canonicalApp] {
-                existing.append(contentsOf: recent)
-                existing.sort()
-                prunedTimestamps[canonicalApp] = existing
-            } else {
-                prunedTimestamps[canonicalApp] = recent
-            }
-            activeBundleIDs.insert(bid)
+            recentEntries.append((bundleID: bid, app: app, stamps: recent))
+            recentTimestamps[app, default: []].append(contentsOf: recent)
         }
 
+        // Consolidate all recent timestamps for each normalized bundleID under
+        // a single canonical AppRef matching `mergeRecords` name priority.
+        var stampsByBundleID: [String: [Date]] = [:]
+        var fallbackAppNameByBundleID: [String: String] = [:]
+        for entry in recentEntries {
+            stampsByBundleID[entry.bundleID, default: []].append(contentsOf: entry.stamps)
+            if fallbackAppNameByBundleID[entry.bundleID] == nil,
+               let normalizedName = Self.normalizedDisplayName(entry.app.name) {
+                fallbackAppNameByBundleID[entry.bundleID] = normalizedName
+            }
+        }
+
+        var prunedTimestamps: [AppRef: [Date]] = [:]
         var prunedNames: [String: String] = [:]
-        for bundleID in activeBundleIDs {
-            if let name = canonicalNames[bundleID] {
-                prunedNames[bundleID] = name
+
+        for (bid, stamps) in stampsByBundleID {
+            let resolvedName = canonicalNames[bid]
+                ?? Self.bestTimestampDisplayName(for: bid, in: recentTimestamps)
+                ?? fallbackAppNameByBundleID[bid]
+                ?? bid
+            let canonicalApp = AppRef(bundleID: bid, name: resolvedName)
+            prunedTimestamps[canonicalApp] = stamps.sorted()
+
+            if let canonical = canonicalNames[bid] {
+                prunedNames[bid] = canonical
+            } else if resolvedName != bid,
+                      let validName = Self.normalizedDisplayName(resolvedName) {
+                prunedNames[bid] = validName
             }
         }
 

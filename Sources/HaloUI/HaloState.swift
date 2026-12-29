@@ -327,6 +327,7 @@ public final class HaloState: ObservableObject {
             chips: arc.chips,
             appIsFullscreen: arc.appIsFullscreen,
             axGranted: arc.axGranted,
+            isAppRunning: arc.isAppRunning,
             sessionID: UUID()
         )
         presented.windows = arc.windows
@@ -341,14 +342,15 @@ public final class HaloState: ObservableObject {
     }
 
     /// Apply an asynchronously-read fullscreen state to the arc. Ignored
-    /// when the arc has since closed or re-anchored to a different slot or
-    /// app, or when the value is unchanged.
+    /// when the arc has since closed, the app is no longer running, the arc
+    /// re-anchored to a different slot or app, or the value is unchanged.
     public func updateActiveArcFullscreen(
         _ isFullscreen: Bool,
         forBundleID bundleID: String,
         slotIndex: Int
     ) {
         guard let arc = activeArc,
+              arc.isAppRunning,
               arc.bundleID == bundleID,
               arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex,
               arc.appIsFullscreen != isFullscreen
@@ -362,6 +364,7 @@ public final class HaloState: ObservableObject {
             chips: arc.chips,
             appIsFullscreen: isFullscreen,
             axGranted: arc.axGranted,
+            isAppRunning: arc.isAppRunning,
             sessionID: arc.sessionID
         )
         updated.windows = arc.windows
@@ -369,15 +372,57 @@ public final class HaloState: ObservableObject {
         activeArc = updated
     }
 
+    /// Updates `activeArc.isAppRunning` when the anchored app launches or quits
+    /// while the Action Arc is open. Preserves `sessionID` so `ActionArcView`
+    /// stays mounted without replaying its entrance animation. When the app
+    /// transitions `true -> false`, clears `windows`, `appIsFullscreen`, window
+    /// hover/focus, and any hover on a now-unavailable chip while leaving hover
+    /// on `.custom` / `.emptyCustom` chips intact.
+    public func updateActiveArcRunningState(
+        _ isRunning: Bool,
+        forBundleID bundleID: String
+    ) {
+        guard let arc = activeArc,
+              arc.bundleID == bundleID,
+              arc.isAppRunning != isRunning
+        else { return }
+        var updated = ActiveArc(
+            slotIndex: arc.slotIndex,
+            bundleID: arc.bundleID,
+            appName: arc.appName,
+            chips: arc.chips,
+            appIsFullscreen: isRunning ? arc.appIsFullscreen : false,
+            axGranted: arc.axGranted,
+            isAppRunning: isRunning,
+            sessionID: arc.sessionID
+        )
+        updated.windows = isRunning ? arc.windows : []
+        updated.onSelectWindow = arc.onSelectWindow
+        activeArc = updated
+        if !isRunning {
+            if arcSelectedWindowIndex != nil {
+                arcSelectedWindowIndex = nil
+            }
+            if arcHoverWindowIndex != nil {
+                arcHoverWindowIndex = nil
+            }
+            if let hovered = arcHoverChip, !updated.isChipAvailable(at: hovered) {
+                arcHoverChip = nil
+            }
+        }
+    }
+
     /// Attach asynchronously-fetched window capsules to the arc. Ignored
-    /// when the arc has since closed or re-anchored to a different slot or
-    /// app, so a slow fetch can never decorate the wrong arc.
+    /// when the arc has since closed, the app is no longer running, or the
+    /// arc re-anchored to a different slot or app, so a slow fetch can never
+    /// decorate a stale or non-running arc.
     public func updateActiveArcWindows(
         _ windows: [AppWindowSummary],
         forBundleID bundleID: String,
         slotIndex: Int
     ) {
         guard let arc = activeArc,
+              arc.isAppRunning,
               arc.bundleID == bundleID,
               arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex,
               arc.windows != windows
@@ -449,6 +494,7 @@ public final class HaloState: ObservableObject {
                         chips: arc.chips,
                         appIsFullscreen: arc.appIsFullscreen,
                         axGranted: arc.axGranted,
+                        isAppRunning: arc.isAppRunning,
                         sessionID: arc.sessionID
                     )
                     updated.windows = arc.windows
@@ -544,7 +590,11 @@ public final class HaloState: ObservableObject {
             arcSelectedWindowIndex = nil
             inputOwnsSelection = false
         }
-        if let chip {
+        let effectiveChip = chip.flatMap { idx -> Int? in
+            guard let arc = activeArc else { return idx }
+            return arc.isChipAvailable(at: idx) ? idx : nil
+        }
+        if let chip = effectiveChip {
             if arcHoverChip != chip {
                 arcHoverChip = chip
             } else if arcHoverWindowIndex != nil {
