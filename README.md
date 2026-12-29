@@ -10,11 +10,21 @@ Single, self-contained macOS app. **No Accessibility permission** required for t
 ![Halo](./attachment/launcher.png)
 ## Status
 
-**v1.3.0** (2026-12-24) — watchOS Launchpad ALL grid (curved-bezel plateau, 120 Hz Metal `Canvas`, free inertial & two-finger trackpad pan, Digital Crown pinch/wheel zoom, identity-color glow, running dots, fuzzy/acronym search), Halo Studio per-profile themes, auto-switch profiles by frontmost app, shareable profile visual cards, interactive Practice Arena, `.haloprofile` export/import, Config Doctor, 7-day Ranking Insights & Activity Log viewer, focus-aware menu bar quick exclude, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor with `SMAppService` Login Item, and full Liquid Glass on macOS 26.
+**v1.3.0** (2026-12-29) — watchOS Launchpad ALL grid (curved-bezel plateau, 120 Hz Metal `Canvas`, free inertial & two-finger trackpad pan, Digital Crown pinch/wheel zoom, identity-color glow, running dots, fuzzy/acronym search), Halo Studio per-profile themes, auto-switch profiles by frontmost app, shareable profile visual cards, interactive Practice Arena, `.haloprofile` export/import, Config Doctor, 7-day Ranking Insights & Activity Log viewer, focus-aware menu bar quick exclude, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor with `SMAppService` Login Item, and full Liquid Glass on macOS 26.
 
 ## Install
 
 Requires **macOS 13 (Ventura) or later**. Universal binary (Apple Silicon + Intel). Liquid Glass surfaces light up on macOS 26 (Tahoe); older macOS falls back to `NSVisualEffectView` with the same recipe.
+
+### Homebrew
+
+```sh
+brew install --cask elonnzhang/tap/halo
+```
+
+*(Ad-hoc signed build: if macOS Gatekeeper blocks first launch, pass `--no-quarantine` or run `xattr -dr com.apple.quarantine /Applications/Halo.app`.)*
+
+### Build from source
 
 ```sh
 make install           # release build + ad-hoc sign + copy into /Applications

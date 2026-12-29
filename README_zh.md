@@ -11,11 +11,21 @@
 
 ## 状态
 
-**v1.3.0**（2026-12-24）—— watchOS Launchpad 风格 ALL 网格（曲面边界平台、120 Hz Metal `Canvas` 渲染、自由惯性与双指触控板平移、Digital Crown 捏合/滚轮连续缩放、身份色光晕、运行绿点、首字母缩写与模糊搜索）、Halo Studio 场景主题工作台、按前台应用自动切换场景、可分享场景视觉卡片、互动式练习场（Practice Arena）、`.haloprofile` 导出导入、Config Doctor 配置诊断、7 天排序洞察与活动日志查看器、前台感知菜单栏一键排除、[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 辅助功能引导、macOS 13+ 最低系统要求与 `SMAppService` 登录项、以及 macOS 26 完整 Liquid Glass。
+**v1.3.0**（2026-12-29）—— watchOS Launchpad 风格 ALL 网格（曲面边界平台、120 Hz Metal `Canvas` 渲染、自由惯性与双指触控板平移、Digital Crown 捏合/滚轮连续缩放、身份色光晕、运行绿点、首字母缩写与模糊搜索）、Halo Studio 场景主题工作台、按前台应用自动切换场景、可分享场景视觉卡片、互动式练习场（Practice Arena）、`.haloprofile` 导出导入、Config Doctor 配置诊断、7 天排序洞察与活动日志查看器、前台感知菜单栏一键排除、[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 辅助功能引导、macOS 13+ 最低系统要求与 `SMAppService` 登录项、以及 macOS 26 完整 Liquid Glass。
 
 ## 安装
 
 需要 **macOS 13（Ventura）及以上**。通用二进制（Apple Silicon + Intel）。Liquid Glass 表面在 macOS 26（Tahoe）点亮，更早的 macOS 自动回退到 `NSVisualEffectView`，视觉配方保持一致。
+
+### Homebrew
+
+```sh
+brew install --cask elonnzhang/tap/halo
+```
+
+*（当前为 ad-hoc 签名版本：如首次打开触发 Gatekeeper 拦截，安装时可附加 `--no-quarantine`，或执行 `xattr -dr com.apple.quarantine /Applications/Halo.app`。）*
+
+### 从源码构建
 
 ```sh
 make install           # release 构建 + ad-hoc 签名 + 拷贝到 /Applications
