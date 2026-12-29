@@ -105,4 +105,170 @@ final class WheelSlotColorWarmupTests: XCTestCase {
         XCTAssertNil(updates[4])
         XCTAssertNil(updates[6])
     }
+
+    // MARK: - WheelSlotNameWarmupPolicy
+
+    func test_nameWarmupPolicy_resolvedCachedName_honorsPriorityAndTrimsBlankValues() {
+        let nameCache = [
+            "com.example.primary": "  Cached Safari  ",
+            "com.example.blankCache": "   \n\t ",
+            "com.example.allBlank": "   ",
+        ]
+        let runningNames = [
+            "com.example.primary": "Running Safari",
+            "com.example.blankCache": "  Running Notes \n",
+            "com.example.blankRunning": "  ",
+            "com.example.allBlank": "\t",
+        ]
+        let usageNames = [
+            "com.example.primary": "Usage Safari",
+            "com.example.blankCache": "Usage Notes",
+            "com.example.blankRunning": "  Usage Mail  ",
+            "com.example.usageOnly": " Calendar ",
+            "com.example.allBlank": "\n",
+        ]
+
+        // Blank bundleID always resolves to nil.
+        XCTAssertNil(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: "  \n\t ",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            )
+        )
+
+        // nameCache wins over runningNames and usageNames, with trimmed key and value.
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: " com.example.primary \n",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            ),
+            "Cached Safari"
+        )
+
+        // Blank nameCache entry falls through to runningNames.
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: "com.example.blankCache",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            ),
+            "Running Notes"
+        )
+
+        // Blank runningNames entry falls through to usageNames.
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: "com.example.blankRunning",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            ),
+            "Usage Mail"
+        )
+
+        // usageNames-only hit returns trimmed value.
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: "com.example.usageOnly",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            ),
+            "Calendar"
+        )
+
+        // All-blank or absent keys return nil.
+        XCTAssertNil(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: "com.example.allBlank",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            )
+        )
+        XCTAssertNil(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: "com.example.unknown",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            )
+        )
+    }
+
+    func test_nameWarmupPolicy_missingNameBundleIDs_skipsCachedEmptyAndDeduplicatesInSlotOrder() {
+        let snapshot = WheelSlotSnapshot(
+            configuredSlotCount: 8,
+            slots: [
+                resolvedSlot(index: 0, bundleID: nil),                      // empty slot -> skip
+                resolvedSlot(index: 1, bundleID: "   \n "),                 // blank bundleID -> skip
+                resolvedSlot(index: 2, bundleID: "com.example.cached"),     // already cached -> skip
+                resolvedSlot(index: 3, bundleID: "com.example.coldA"),      // include #1
+                resolvedSlot(index: 4, bundleID: "com.example.coldB"),      // include #2
+                resolvedSlot(index: 5, bundleID: "com.example.coldA"),      // duplicate -> skip
+                resolvedSlot(index: 6, bundleID: " com.example.coldC \t"),  // trimmed -> include #3
+                resolvedSlot(index: 7, bundleID: " com.example.cached "),   // trimmed cached -> skip
+            ]
+        )
+
+        let cached: Set<String> = ["com.example.cached"]
+        let missing = WheelSlotNameWarmupPolicy.missingNameBundleIDs(
+            in: snapshot,
+            hasCachedName: { cached.contains($0) }
+        )
+
+        XCTAssertEqual(
+            missing,
+            ["com.example.coldA", "com.example.coldB", "com.example.coldC"]
+        )
+    }
+
+    func test_nameWarmupPolicy_resolvedNameUpdates_onlyPatchesMatchingChangedNonEmptySlots() {
+        let currentSlots: [WheelSlotNameWarmupPolicy.SlotNameState] = [
+            // Slot 0: fallback bundleID -> trimmed localized name -> MUST UPDATE
+            .init(slotID: 0, bundleID: "com.example.safari", appName: "com.example.safari"),
+            // Slot 1: already matches trimmed resolved name -> MUST SKIP
+            .init(slotID: 1, bundleID: "com.example.notes", appName: "Notes"),
+            // Slot 2: missing from resolvedNames -> MUST SKIP
+            .init(slotID: 2, bundleID: "com.example.missing", appName: "com.example.missing"),
+            // Slot 3: empty slot (nil bundleID) -> MUST SKIP
+            .init(slotID: 3, bundleID: nil, appName: nil),
+            // Slot 4: blank bundleID -> MUST SKIP
+            .init(slotID: 4, bundleID: "   ", appName: "Old"),
+            // Slot 5: blank resolved name -> MUST SKIP
+            .init(slotID: 5, bundleID: "com.example.blank", appName: "com.example.blank"),
+            // Slot 6: nil current appName -> valid resolved name -> MUST UPDATE
+            .init(slotID: 6, bundleID: "com.example.music", appName: nil),
+            // Slot 7: padded bundleID -> changed resolved name -> MUST UPDATE
+            .init(slotID: 7, bundleID: " com.example.mail ", appName: "Old Mail"),
+        ]
+
+        let resolvedNames: [String: String] = [
+            "com.example.safari": "  Safari  ",
+            "com.example.notes": " Notes \n",
+            "com.example.blank": "  \t\n ",
+            "com.example.music": "Music",
+            "com.example.mail": "Mail",
+        ]
+
+        let updates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+            currentSlots: currentSlots,
+            resolvedNames: resolvedNames
+        )
+
+        XCTAssertEqual(updates.count, 3)
+        XCTAssertEqual(updates[0], "Safari")
+        XCTAssertEqual(updates[6], "Music")
+        XCTAssertEqual(updates[7], "Mail")
+        XCTAssertNil(updates[1])
+        XCTAssertNil(updates[2])
+        XCTAssertNil(updates[3])
+        XCTAssertNil(updates[4])
+        XCTAssertNil(updates[5])
+    }
 }

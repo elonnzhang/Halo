@@ -439,3 +439,89 @@ public enum WheelSlotColorWarmupPolicy {
         return updates
     }
 }
+
+/// Pure, UI-free policy for resolving wheel-slot display names from in-memory
+/// caches on `@MainActor`, discovering uncached bundle IDs to warm off-main,
+/// and patching only changed, still-matching slots in place.
+public enum WheelSlotNameWarmupPolicy {
+    public struct SlotNameState: Equatable, Sendable {
+        public let slotID: Int
+        public let bundleID: String?
+        public let appName: String?
+
+        public init(slotID: Int, bundleID: String?, appName: String?) {
+            self.slotID = slotID
+            self.bundleID = bundleID
+            self.appName = appName
+        }
+    }
+
+    /// Resolves a cached display name for `bundleID` in priority order:
+    /// `nameCache`, then `runningNames`, then `usageNames`.
+    /// Trims `bundleID` and candidate values, skipping empty/whitespace-only entries.
+    public static func resolvedCachedName(
+        for bundleID: String,
+        nameCache: [String: String],
+        runningNames: [String: String],
+        usageNames: [String: String]
+    ) -> String? {
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+        if let raw = nameCache[key] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let raw = runningNames[key] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        if let raw = usageNames[key] {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    /// Returns deduplicated, non-empty trimmed bundle IDs in slot order for
+    /// occupied slots whose display name is not yet cached (`hasCachedName`).
+    public static func missingNameBundleIDs(
+        in snapshot: WheelSlotSnapshot,
+        hasCachedName: (String) -> Bool
+    ) -> [String] {
+        var seen: Set<String> = []
+        var missing: [String] = []
+        for slot in snapshot.slots {
+            guard let rawBundleID = slot.app?.bundleID else { continue }
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty,
+                  !hasCachedName(bundleID),
+                  seen.insert(bundleID).inserted
+            else { continue }
+            missing.append(bundleID)
+        }
+        return missing
+    }
+
+    /// Returns `[slotID: String]` only for slots whose `bundleID` matches a
+    /// key in `resolvedNames` with a non-empty trimmed name that differs from
+    /// `slot.appName`.
+    public static func resolvedNameUpdates(
+        currentSlots: [SlotNameState],
+        resolvedNames: [String: String]
+    ) -> [Int: String] {
+        var updates: [Int: String] = [:]
+        for current in currentSlots {
+            guard let rawBundleID = current.bundleID else { continue }
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty,
+                  let rawName = resolvedNames[bundleID]
+            else { continue }
+            let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty,
+                  trimmedName != current.appName
+            else { continue }
+            updates[current.slotID] = trimmedName
+        }
+        return updates
+    }
+}

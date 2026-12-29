@@ -361,4 +361,295 @@ final class HoneycombMicroLabelTests: XCTestCase {
             "Reduce Transparency micro-label text must maintain strong contrast over its dark opaque pill"
         )
     }
+
+    // MARK: - Two-pass rendering (all icons before all micro-labels)
+
+    func test_renderPassSequence_drawsAllIconsBeforeAllMicroLabelsWithElevatedLast() {
+        XCTAssertEqual(HoneycombLensView.renderPassSequence(items: []), [])
+
+        let inputs: [HoneycombLensView.RenderPassInput] = [
+            .init(id: "base-0-labeled", hasMicroLabel: true, isElevated: false),
+            .init(id: "elev-selected", hasMicroLabel: true, isElevated: true),
+            .init(id: "base-1-unlabeled", hasMicroLabel: false, isElevated: false),
+            .init(id: "elev-hovered", hasMicroLabel: true, isElevated: true),
+            .init(id: "base-2-labeled", hasMicroLabel: true, isElevated: false),
+            .init(id: "elev-no-label", hasMicroLabel: false, isElevated: true),
+        ]
+
+        let events = HoneycombLensView.renderPassSequence(items: inputs)
+
+        XCTAssertEqual(
+            events,
+            [
+                // Pass 1: all non-elevated icons, then all elevated icons.
+                .icon("base-0-labeled"),
+                .icon("base-1-unlabeled"),
+                .icon("base-2-labeled"),
+                .icon("elev-selected"),
+                .icon("elev-hovered"),
+                .icon("elev-no-label"),
+                // Pass 2: all non-elevated micro-labels, then all elevated micro-labels strictly last.
+                .microLabel("base-0-labeled"),
+                .microLabel("base-2-labeled"),
+                .microLabel("elev-selected"),
+                .microLabel("elev-hovered"),
+            ]
+        )
+
+        let lastIconIndex = events.lastIndex {
+            if case .icon = $0 { return true }
+            return false
+        }
+        let firstLabelIndex = events.firstIndex {
+            if case .microLabel = $0 { return true }
+            return false
+        }
+        XCTAssertNotNil(lastIconIndex)
+        XCTAssertNotNil(firstLabelIndex)
+        if let lastIconIndex, let firstLabelIndex {
+            XCTAssertLessThan(
+                lastIconIndex,
+                firstLabelIndex,
+                "Every icon must be drawn before the first micro-label"
+            )
+        }
+    }
+
+    func test_narrowedSearch_upperRowMicroLabelIsNotOccludedByLowerRowIcon() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        AppIconResolver._resetCacheForTests()
+        defer { AppIconResolver._resetCacheForTests() }
+
+        let prefs = AppPreferences.shared
+        let savedHighContrastWheel = prefs.highContrastWheel
+        let savedPanelScale = prefs.panelScale
+        let savedLensEllipseAuto = prefs.lensEllipseAuto
+        let savedLensEllipseRatio = prefs.lensEllipseRatio
+        let savedLensTilt = prefs.lensTilt
+        let savedLensRimFade = prefs.lensRimFade
+        defer {
+            prefs.highContrastWheel = savedHighContrastWheel
+            prefs.panelScale = savedPanelScale
+            prefs.lensEllipseAuto = savedLensEllipseAuto
+            prefs.lensEllipseRatio = savedLensEllipseRatio
+            prefs.lensTilt = savedLensTilt
+            prefs.lensRimFade = savedLensRimFade
+        }
+        prefs.highContrastWheel = false
+        prefs.panelScale = 1.0
+        prefs.lensEllipseAuto = true
+        prefs.lensEllipseRatio = 1.6
+        prefs.lensTilt = HoneycombLensGeometry.maxTilt
+        prefs.lensRimFade = HoneycombGeometry.rimDepthDefault
+
+        // Create a temporary file with a solid bright magenta custom icon so
+        // lower-row hex icons paint unmistakable RGB(1, 0, 1) pixels.
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-b318-icon-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let magentaFileURL = tempDir.appendingPathComponent("LowerIcon.dat")
+        try Data([0x01]).write(to: magentaFileURL)
+        let magentaImage = NSImage(size: NSSize(width: 128, height: 128), flipped: false) { rect in
+            NSColor(srgbRed: 1.0, green: 0.0, blue: 1.0, alpha: 1.0).setFill()
+            rect.fill()
+            return true
+        }
+        XCTAssertTrue(
+            NSWorkspace.shared.setIcon(magentaImage, forFile: magentaFileURL.path, options: []),
+            "Expected NSWorkspace.setIcon to attach synthetic magenta icon"
+        )
+
+        let upperBundleID = "com.halo.test.upper0"
+        let neighborBundleIDs = (1...6).map { "com.halo.test.neighbor\($0)" }
+        for bundleID in neighborBundleIDs {
+            let cached = AppIconResolver.cgIcon(for: bundleID, url: magentaFileURL)
+            XCTAssertNotNil(cached, "Expected cached CGImage for \(bundleID)")
+        }
+
+        let gridState = GridState()
+        gridState.lens.reduceMotionOverride = true
+        // 7 matching results (<= 14) triggers `showSearchLabels` for every visible hex cell.
+        // Name the upper app so it sorts into `filteredApps[0]` (center cell `(0, 0)`), with
+        // a wide name + running dot so its micro-label pill directly overlaps the top edge of
+        // the lower-row neighbors at `(±50, +86.6)`. Keep `selectedBundleID = nil` so the lens
+        // stays centered at `.zero` and app 0 remains a non-elevated `baseVisible` item drawn
+        // BEFORE the lower-row neighbors in Pass 1 — proving two-pass ordering rather than elevation.
+        var testApps: [GridState.GridApp] = [
+            GridState.GridApp(
+                bundleID: upperBundleID,
+                name: "MatchA UpperWideLabelName",
+                url: tempDir
+            ),
+        ]
+        for (idx, bundleID) in neighborBundleIDs.enumerated() {
+            testApps.append(
+                GridState.GridApp(
+                    bundleID: bundleID,
+                    name: "MatchB Lower\(idx + 1)",
+                    url: magentaFileURL
+                )
+            )
+        }
+        gridState.apps = testApps
+        gridState.runningBundleIDs = [upperBundleID]
+        gridState.searchQuery = "Match"
+        gridState.selectedBundleID = nil
+
+        let size = NSSize(width: 460, height: 460)
+        let topSafeInset: CGFloat = 52
+        let view = ZStack {
+            Color(red: 0.12, green: 0.14, blue: 0.18)
+            HoneycombLensView(
+                gridState: gridState,
+                active: true,
+                topSafeInset: topSafeInset,
+                reduceTransparencyOverride: true,
+                onCommit: {}
+            )
+        }
+        .frame(width: size.width, height: size.height)
+
+        let (_, rep) = try renderHostedBitmap(view, size: size, colorScheme: .dark, settleDuration: 0.12)
+
+        let metrics = HoneycombLensGeometry.Metrics.scaled(
+            HaloUI.Geometry.panelScale,
+            viewSize: size,
+            ratio: prefs.lensEllipseAuto ? nil : prefs.lensEllipseRatio,
+            maxTilt: prefs.lensTilt,
+            rimFade: prefs.lensRimFade,
+            topInset: topSafeInset
+        )
+        let centre = CGPoint(x: size.width / 2, y: topSafeInset + (size.height - topSafeInset) / 2)
+        let cells = gridState.lens.displayCells
+        XCTAssertEqual(cells.count, testApps.count)
+        let upperIndex = try XCTUnwrap(
+            gridState.filteredApps.firstIndex(where: { $0.bundleID == upperBundleID })
+        )
+
+        let upperPlacement = HoneycombLensGeometry.place(
+            cell: cells[upperIndex],
+            at: gridState.lens.at,
+            viewSize: size,
+            metrics: metrics,
+            zoom: gridState.lens.zoom,
+            centre: centre
+        )
+        let hostHighContrast = prefs.highContrastWheel || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let dotStyle = HoneycombLensView.runningDotChromeStyle(highContrast: hostHighContrast)
+        let upperDotSize = max(4, min(6, upperPlacement.size * 0.08)) * dotStyle.sizeScale
+        let upperLabelY = upperPlacement.center.y + upperPlacement.size * 0.5 + upperDotSize * 2.2 + 11
+        let upperPillApprox = CGRect(
+            x: upperPlacement.center.x - 68,
+            y: upperLabelY - 9,
+            width: 136,
+            height: 18
+        )
+
+        // Find a lower-row neighbor whose icon top edge directly overlaps app 0's micro-label.
+        var overlappingLower: (placement: HoneycombLensGeometry.Placement, overlap: CGRect)?
+        for idx in cells.indices where idx != upperIndex {
+            let placement = HoneycombLensGeometry.place(
+                cell: cells[idx],
+                at: gridState.lens.at,
+                viewSize: size,
+                metrics: metrics,
+                zoom: gridState.lens.zoom,
+                centre: centre
+            )
+            guard placement.center.y > upperPlacement.center.y + 40 else { continue }
+            let iconRect = CGRect(
+                x: placement.center.x - placement.size / 2,
+                y: placement.center.y - placement.size / 2,
+                width: placement.size,
+                height: placement.size
+            )
+            let overlap = upperPillApprox.intersection(iconRect)
+            if !overlap.isNull && overlap.width >= 20 && overlap.height >= 8 {
+                overlappingLower = (placement, overlap)
+                break
+            }
+        }
+
+        let target = try XCTUnwrap(
+            overlappingLower,
+            "Expected at least one lower-row hex icon to overlap the upper-row micro-label band"
+        )
+
+        func isBrightMagenta(_ c: NSColor) -> Bool {
+            c.redComponent > 0.65
+                && c.blueComponent > 0.65
+                && (min(c.redComponent, c.blueComponent) - c.greenComponent) > 0.40
+        }
+
+        // 1. Verify the lower-row icon body (below the overlap band) really painted bright magenta.
+        let lowerBodyRect = CGRect(
+            x: target.placement.center.x - 10,
+            y: target.placement.center.y + 4,
+            width: 20,
+            height: 20
+        )
+        var lowerBodyMagentaPixels = 0
+        for y in max(0, Int(lowerBodyRect.minY.rounded(.down)))..<min(rep.pixelsHigh, Int(lowerBodyRect.maxY.rounded(.up))) {
+            for x in max(0, Int(lowerBodyRect.minX.rounded(.down)))..<min(rep.pixelsWide, Int(lowerBodyRect.maxX.rounded(.up))) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if isBrightMagenta(c) {
+                    lowerBodyMagentaPixels += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(
+            lowerBodyMagentaPixels,
+            150,
+            "Lower-row test icon must render bright magenta so occlusion would be unmistakable"
+        )
+
+        // 2. Sample the interior of the overlap band between upper row's micro-label and
+        // lower row's top edge. In two-pass rendering the dark pill + white text sits ON TOP
+        // of the magenta icon (zero bright magenta bleeding through; dark pill & crisp text visible).
+        let overlapInterior = target.overlap.insetBy(dx: 3, dy: 2)
+        var overlapMagentaPixels = 0
+        var overlapDarkPillPixels = 0
+        var overlapTextPixels = 0
+        for y in max(0, Int(overlapInterior.minY.rounded(.down)))..<min(rep.pixelsHigh, Int(overlapInterior.maxY.rounded(.up))) {
+            for x in max(0, Int(overlapInterior.minX.rounded(.down)))..<min(rep.pixelsWide, Int(overlapInterior.maxX.rounded(.up))) {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if isBrightMagenta(c) {
+                    overlapMagentaPixels += 1
+                }
+                let lum = IdentityColor.relativeLuminance(
+                    srgbR: Double(c.redComponent),
+                    srgbG: Double(c.greenComponent),
+                    srgbB: Double(c.blueComponent)
+                )
+                if lum < 0.08 {
+                    overlapDarkPillPixels += 1
+                }
+                // Crisp white/gray micro-label glyph strokes are near-neutral with strong green.
+                if c.greenComponent > 0.35 && abs(c.redComponent - c.greenComponent) < 0.15 {
+                    overlapTextPixels += 1
+                }
+            }
+        }
+
+        XCTAssertEqual(
+            overlapMagentaPixels,
+            0,
+            "Lower-row magenta icon must not occlude the upper-row micro-label pill"
+        )
+        XCTAssertGreaterThan(
+            overlapDarkPillPixels,
+            40,
+            "Upper-row dark micro-label pill must cover the lower-row icon in the overlap band"
+        )
+        XCTAssertGreaterThan(
+            overlapTextPixels,
+            5,
+            "Upper-row crisp white micro-label text must remain visible above the lower-row icon"
+        )
+    }
 }

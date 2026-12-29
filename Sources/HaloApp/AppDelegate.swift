@@ -1809,8 +1809,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `UsageStore` or switch apps.
     /// Pass `runningDockBundleIDs` to reuse a scan the caller already made.
     /// Pass `cachedColorsOnly: true` on UI-opening hot paths to read only
-    /// cached identity colours without synchronous icon decoding or colour
-    /// extraction on `@MainActor`.
+    /// in-memory caches without synchronous icon decoding, colour extraction,
+    /// or LaunchServices/Bundle name lookup on `@MainActor`.
     func wheelSnapshot(
         profile: BindingProfile? = nil,
         runningDockBundleIDs: [String]? = nil,
@@ -1820,14 +1820,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let runningBundleIDs = selected.slotSource == .runningDockApps
             ? (runningDockBundleIDs ?? Self.orderedRunningDockBundleIDs())
             : []
+        let usageRecords = usageStore.allRecords()
+        let usageNames: [String: String]
+        if cachedColorsOnly {
+            var map: [String: String] = [:]
+            map.reserveCapacity(usageRecords.count)
+            for record in usageRecords {
+                let bid = record.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = record.app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !bid.isEmpty, !name.isEmpty, name != bid else { continue }
+                if map[bid] == nil {
+                    map[bid] = name
+                }
+            }
+            usageNames = map
+        } else {
+            usageNames = [:]
+        }
         return WheelSlotResolver.resolve(
             slotCount: selected.slotCount,
             frequencyProfile: selected.frequencyProfile,
             pinnedBundleIDs: selected.pinnedBundleIDs,
-            usageRecords: usageStore.allRecords(),
+            usageRecords: usageRecords,
             identityOverride: { selected.identityOverrides[$0] },
             appRef: { [self] bundleID in
-                self.appRef(forBundleID: bundleID)
+                if cachedColorsOnly {
+                    let resolved = WheelSlotNameWarmupPolicy.resolvedCachedName(
+                        for: bundleID,
+                        nameCache: self.nameCache,
+                        runningNames: [:],
+                        usageNames: usageNames
+                    ) ?? bundleID
+                    return AppRef(bundleID: bundleID, name: resolved)
+                }
+                return self.appRef(forBundleID: bundleID)
             },
             extractColor: { [self] bundleID in
                 if let cached = self.identityColorCache[bundleID] {
@@ -1887,6 +1913,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let needsRunningScan = prefs.activeProfile.slotSource == .runningDockApps
             || prefs.profiles.contains { $0.slotSource == .runningDockApps }
         let runningAppsSnapshot = needsRunningScan ? NSWorkspace.shared.runningApplications : nil
+        if let runningAppsSnapshot {
+            for app in runningAppsSnapshot {
+                guard let bid = GridState.normalizedLiveRegularBundleID(app),
+                      let rawName = app.localizedName
+                else { continue }
+                let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty, nameCache[bid] != trimmed {
+                    nameCache[bid] = trimmed
+                }
+            }
+        }
         let runningDockBundleIDs = runningAppsSnapshot.map { Self.orderedRunningDockBundleIDs(from: $0) } ?? []
         let snapshot = wheelSnapshot(
             runningDockBundleIDs: runningDockBundleIDs,
@@ -1929,13 +1966,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.reconcileSelectionAndArcAfterSlotUpdate()
 
-        // Pre-warm cold wheel slot icons and uncached OKLCH identity colours
-        // off-main so `refreshSlotsBody()` never blocks `@MainActor` with
-        // synchronous icon decoding or dominant-colour extraction.
+        // Pre-warm cold wheel slot icons, uncached OKLCH identity colours, and
+        // uncached localized display names off-main so `refreshSlotsBody()` never
+        // blocks `@MainActor` with synchronous icon decoding, dominant-colour
+        // extraction, or LaunchServices/Bundle I/O.
         let missingColorBundleIDs = WheelSlotColorWarmupPolicy.missingColorBundleIDs(
             in: snapshot,
             identityOverrides: prefs.activeProfile.identityOverrides,
             isCached: { self.hasCachedIdentityColor(for: $0) }
+        )
+        let missingNameBundleIDs = WheelSlotNameWarmupPolicy.missingNameBundleIDs(
+            in: snapshot,
+            hasCachedName: { bid in
+                guard let cached = self.nameCache[bid] else { return false }
+                return !cached.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
         )
         var seenCold: Set<String> = []
         var coldSlotBundleIDs: [String] = []
@@ -1948,35 +1993,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coldSlotBundleIDs.append(bid)
         }
         cancelSlotIconWarmup()
-        if (!coldSlotBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty)
+        if (!coldSlotBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty || !missingNameBundleIDs.isEmpty)
             && LauncherSuspendPolicy.shouldStartIconWarmup(isSystemSuspended: isSystemSuspended) {
             let generation = slotWarmupGeneration
             let targetProfileID = prefs.activeProfileID
             let targetRunningDockBundleIDs = runningDockBundleIDs
             let coldIconsToWarm = coldSlotBundleIDs
+            let colorsToWarm = missingColorBundleIDs
+            let namesToWarm = missingNameBundleIDs
             slotIconWarmupTask = Task { @MainActor [weak self] in
-                let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+                let worker = Task.detached(priority: .userInitiated) { () -> (colors: [String: IdentityColor?], names: [String: String]) in
                     var extracted: [String: IdentityColor?] = [:]
-                    if !missingColorBundleIDs.isEmpty {
+                    if !colorsToWarm.isEmpty {
                         let extractor = DominantColorExtractor()
-                        extracted.reserveCapacity(missingColorBundleIDs.count)
-                        for bid in missingColorBundleIDs {
-                            if Task.isCancelled { return extracted }
+                        extracted.reserveCapacity(colorsToWarm.count)
+                        for bid in colorsToWarm {
+                            if Task.isCancelled { return (extracted, [:]) }
                             guard let cg = AppIconResolver.cachedCGIcon(for: bid)
                                 ?? AppIconResolver.cgIcon(for: bid)
                             else { continue }
                             extracted.updateValue(extractor.extract(from: cg), forKey: bid)
                         }
                     }
+                    var resolvedNames: [String: String] = [:]
+                    if !namesToWarm.isEmpty {
+                        resolvedNames.reserveCapacity(namesToWarm.count)
+                        for bid in namesToWarm {
+                            if Task.isCancelled { return (extracted, resolvedNames) }
+                            guard let url = AppIconResolver.applicationURL(for: bid) else { continue }
+                            let localizedName = AppIconResolver.localizedAppName(for: url)
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !localizedName.isEmpty {
+                                resolvedNames[bid] = localizedName
+                            }
+                        }
+                    }
                     for bid in coldIconsToWarm {
-                        if Task.isCancelled { return extracted }
+                        if Task.isCancelled { return (extracted, resolvedNames) }
                         if AppIconResolver.cachedIcon(for: bid) == nil {
                             AppIconResolver.prefetchIcon(bundleID: bid)
                         }
                     }
-                    return extracted
+                    return (extracted, resolvedNames)
                 }
-                let extracted = await withTaskCancellationHandler {
+                let result = await withTaskCancellationHandler {
                     await worker.value
                 } onCancel: {
                     worker.cancel()
@@ -1987,33 +2047,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       !self.isSystemSuspended
                 else { return }
                 self.slotIconWarmupTask = nil
-                guard !extracted.isEmpty else { return }
-                self.seedIdentityColorCache(extracted)
+                let extracted = result.colors
+                let resolvedNames = result.names
+                guard !extracted.isEmpty || !resolvedNames.isEmpty else { return }
+                if !extracted.isEmpty {
+                    self.seedIdentityColorCache(extracted)
+                }
+                var effectiveResolvedNames: [String: String] = [:]
+                if !resolvedNames.isEmpty {
+                    effectiveResolvedNames.reserveCapacity(resolvedNames.count)
+                    for (bid, name) in resolvedNames {
+                        if let existing = self.nameCache[bid]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !existing.isEmpty {
+                            effectiveResolvedNames[bid] = existing
+                        } else {
+                            self.nameCache[bid] = name
+                            effectiveResolvedNames[bid] = name
+                        }
+                    }
+                }
                 guard !self.state.isGridMode,
                       self.prefs.activeProfileID == targetProfileID
                 else { return }
-                let refreshed = self.wheelSnapshot(
-                    runningDockBundleIDs: targetRunningDockBundleIDs,
-                    cachedColorsOnly: true
-                )
-                let currentSlots = self.state.slots.map {
-                    WheelSlotColorWarmupPolicy.SlotColorState(
-                        slotID: $0.id,
-                        bundleID: $0.app?.bundleID,
-                        identityColor: $0.identityColor
+
+                let colorUpdates: [Int: IdentityColor]
+                if !extracted.isEmpty {
+                    let refreshed = self.wheelSnapshot(
+                        runningDockBundleIDs: targetRunningDockBundleIDs,
+                        cachedColorsOnly: true
                     )
+                    let currentColorSlots = self.state.slots.map {
+                        WheelSlotColorWarmupPolicy.SlotColorState(
+                            slotID: $0.id,
+                            bundleID: $0.app?.bundleID,
+                            identityColor: $0.identityColor
+                        )
+                    }
+                    colorUpdates = WheelSlotColorWarmupPolicy.resolvedColorUpdates(
+                        currentSlots: currentColorSlots,
+                        refreshedSnapshot: refreshed
+                    )
+                } else {
+                    colorUpdates = [:]
                 }
-                let updates = WheelSlotColorWarmupPolicy.resolvedColorUpdates(
-                    currentSlots: currentSlots,
-                    refreshedSnapshot: refreshed
-                )
-                guard !updates.isEmpty else { return }
+
+                let nameUpdates: [Int: String]
+                if !effectiveResolvedNames.isEmpty {
+                    let currentNameSlots = self.state.slots.map {
+                        WheelSlotNameWarmupPolicy.SlotNameState(
+                            slotID: $0.id,
+                            bundleID: $0.app?.bundleID,
+                            appName: $0.app?.name
+                        )
+                    }
+                    nameUpdates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+                        currentSlots: currentNameSlots,
+                        resolvedNames: effectiveResolvedNames
+                    )
+                } else {
+                    nameUpdates = [:]
+                }
+
+                guard !colorUpdates.isEmpty || !nameUpdates.isEmpty else { return }
                 var patchedSlots = self.state.slots
                 var changed = false
                 for idx in patchedSlots.indices {
-                    if let updatedColor = updates[patchedSlots[idx].id],
+                    let slotID = patchedSlots[idx].id
+                    if let updatedColor = colorUpdates[slotID],
                        patchedSlots[idx].identityColor != updatedColor {
                         patchedSlots[idx].identityColor = updatedColor
+                        changed = true
+                    }
+                    if let updatedName = nameUpdates[slotID],
+                       let app = patchedSlots[idx].app,
+                       app.name != updatedName {
+                        patchedSlots[idx].app = AppRef(bundleID: app.bundleID, name: updatedName)
                         changed = true
                     }
                 }
@@ -2773,20 +2881,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func shakeAndDismiss(forSlot slotIndex: Int, generation: UInt) async {
-        guard !Task.isCancelled,
-              launchCommitGeneration == generation,
-              state.phase == .committing(slotIndex),
-              !state.isGridMode
-        else { return }
+        guard LauncherFailedCommitPolicy.shouldDismissAfterDwell(
+            isTaskCancelled: Task.isCancelled,
+            generationMatches: launchCommitGeneration == generation,
+            phaseMatchesSlot: state.phase == .committing(slotIndex),
+            isGridMode: state.isGridMode
+        ) else { return }
+
+        if !isSystemSuspended,
+           let rawName = LauncherSlotLookupPolicy.slot(
+               withID: slotIndex,
+               in: state.slots,
+               slotCount: state.slotCount
+           )?.app?.name {
+            let appName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !appName.isEmpty, let app = NSApp {
+                let message = String(
+                    format: NSLocalizedString("%@, failed to open", comment: "Slot a11y label"),
+                    appName
+                )
+                NSAccessibility.post(
+                    element: app,
+                    notification: .announcementRequested,
+                    userInfo: [
+                        .announcement: message,
+                        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                    ]
+                )
+            }
+        }
 
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let shouldRestore = (NSApp?.isActive ?? false)
-                && pendingPostCommitActivationBundleID == nil
-                && !SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+            try? await Task.sleep(
+                for: .milliseconds(LauncherFailedCommitPolicy.reduceMotionDwellMilliseconds)
+            )
+            guard LauncherFailedCommitPolicy.shouldDismissAfterDwell(
+                isTaskCancelled: Task.isCancelled,
+                generationMatches: launchCommitGeneration == generation,
+                phaseMatchesSlot: state.phase == .committing(slotIndex),
+                isGridMode: state.isGridMode
+            ) else { return }
+            let shouldRestore = LauncherFailedCommitPolicy.shouldRestorePreviousFront(
+                isHaloActive: NSApp?.isActive ?? false,
+                hasDeferredActivation: pendingPostCommitActivationBundleID != nil,
+                hasVisibleSecondaryWindow: SecondaryWindowPlacement.hasVisibleSecondaryWindow(
                     excluding: nil,
                     in: NSApp?.windows ?? [],
                     includeMiniaturized: false
                 )
+            )
             window.dismiss(animated: true, restorePreviousFront: shouldRestore)
             return
         }
@@ -2801,30 +2944,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         for step in 1...4 {
-            guard !Task.isCancelled,
-                  launchCommitGeneration == generation,
-                  state.phase == .committing(slotIndex),
-                  !state.isGridMode
-            else { return }
+            guard LauncherFailedCommitPolicy.shouldDismissAfterDwell(
+                isTaskCancelled: Task.isCancelled,
+                generationMatches: launchCommitGeneration == generation,
+                phaseMatchesSlot: state.phase == .committing(slotIndex),
+                isGridMode: state.isGridMode
+            ) else { return }
             let offset: CGFloat = (step % 2 == 0) ? 3 : -3
             window.panel.setFrameOrigin(NSPoint(x: origin.x + offset, y: origin.y))
             try? await Task.sleep(for: .milliseconds(40))
         }
 
-        guard !Task.isCancelled,
-              launchCommitGeneration == generation,
-              state.phase == .committing(slotIndex),
-              !state.isGridMode
-        else { return }
+        guard LauncherFailedCommitPolicy.shouldDismissAfterDwell(
+            isTaskCancelled: Task.isCancelled,
+            generationMatches: launchCommitGeneration == generation,
+            phaseMatchesSlot: state.phase == .committing(slotIndex),
+            isGridMode: state.isGridMode
+        ) else { return }
         pendingShakeOrigin = nil
         window.panel.setFrameOrigin(origin)
-        let shouldRestore = (NSApp?.isActive ?? false)
-            && pendingPostCommitActivationBundleID == nil
-            && !SecondaryWindowPlacement.hasVisibleSecondaryWindow(
+        let shouldRestore = LauncherFailedCommitPolicy.shouldRestorePreviousFront(
+            isHaloActive: NSApp?.isActive ?? false,
+            hasDeferredActivation: pendingPostCommitActivationBundleID != nil,
+            hasVisibleSecondaryWindow: SecondaryWindowPlacement.hasVisibleSecondaryWindow(
                 excluding: nil,
                 in: NSApp?.windows ?? [],
                 includeMiniaturized: false
             )
+        )
         window.dismiss(animated: true, restorePreviousFront: shouldRestore)
     }
 

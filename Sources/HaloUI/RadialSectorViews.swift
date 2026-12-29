@@ -538,6 +538,71 @@ extension RadialView {
         }
     }
 
+    /// Pure label-chip center placement in math coordinates (wheel-center
+    /// origin, y-up).
+    ///
+    /// - Single-ring (`!layout.isMultiRing`) preserves exact legacy placement
+    ///   anchored to `layout.discDiameter / 2` and `singleRingLabelRadius`.
+    /// - Multi-ring (`layout.isMultiRing`) anchors outside
+    ///   `max(layout.visibleOuterRadius + 4, layout.visibleOuterRadius * 1.02)`
+    ///   instead of the padded `discDiameter / 2` soft-edge dead-band, so
+    ///   12/6 o'clock chips clear `ProfileTabBar` and 3/9 o'clock chips stay
+    ///   well inside the canvas horizontal boundary while every slot clears
+    ///   botanical 1.02 petal tips, High Contrast outer ring strokes, and
+    ///   outer key hints.
+    internal static func labelCenter(
+        forSlot slotID: Int,
+        chipHalfW: CGFloat,
+        chipHalfH: CGFloat,
+        rimGap: CGFloat,
+        layout: RadialRingLayout,
+        singleRingLabelRadius: CGFloat
+    ) -> CGPoint {
+        let safeChipHalfW: CGFloat = (chipHalfW.isFinite && chipHalfW > 0) ? chipHalfW : 0
+        let safeChipHalfH: CGFloat = (chipHalfH.isFinite && chipHalfH > 0) ? chipHalfH : 0
+        let safeRimGap: CGFloat = (rimGap.isFinite && rimGap > 0) ? rimGap : 0
+        let safeSingleRingLabelRadius: CGFloat = (singleRingLabelRadius.isFinite && singleRingLabelRadius > 0)
+            ? singleRingLabelRadius
+            : 0
+
+        let rawAngle = layout.bearingRadians(forSlot: slotID)
+        let angle = rawAngle.isFinite ? rawAngle : .pi / 2
+        let bearingRad = .pi / 2 - angle
+        let proj = safeChipHalfW * CGFloat(abs(sin(bearingRad)))
+            + safeChipHalfH * CGFloat(abs(cos(bearingRad)))
+
+        let centerRadius: CGFloat
+        if layout.isMultiRing {
+            let safeVisibleOuter: CGFloat = (layout.visibleOuterRadius.isFinite && layout.visibleOuterRadius > 0)
+                ? layout.visibleOuterRadius
+                : 0
+            let anchorRadius = max(safeVisibleOuter + 4, safeVisibleOuter * 1.02)
+            let innerEdgeRadius = anchorRadius + safeRimGap + proj
+            let minLabelRadius = anchorRadius + safeRimGap + safeChipHalfH
+            let rawCenterRadius = max(minLabelRadius, innerEdgeRadius)
+            let safeTotalHalf: CGFloat = (layout.totalDiameter.isFinite && layout.totalDiameter > 0)
+                ? layout.totalDiameter / 2
+                : 0
+            let maxCenterRadius = max(minLabelRadius, safeTotalHalf - safeChipHalfH - 4)
+            let clamped = min(rawCenterRadius, maxCenterRadius)
+            centerRadius = clamped.isFinite ? clamped : (minLabelRadius.isFinite ? minLabelRadius : 0)
+        } else {
+            let safeDiscHalf: CGFloat = (layout.discDiameter.isFinite && layout.discDiameter > 0)
+                ? layout.discDiameter / 2
+                : 0
+            let innerEdgeRadius = safeDiscHalf + safeRimGap + proj
+            let rawCenterRadius = max(safeSingleRingLabelRadius, innerEdgeRadius)
+            centerRadius = rawCenterRadius.isFinite ? rawCenterRadius : safeSingleRingLabelRadius
+        }
+
+        let x = CGFloat(cos(angle)) * centerRadius
+        let y = CGFloat(sin(angle)) * centerRadius
+        return CGPoint(
+            x: x.isFinite ? x : 0,
+            y: y.isFinite ? y : 0
+        )
+    }
+
     private func labelPosition(
         for slot: HaloSlot,
         chipHalfW: CGFloat,
@@ -545,18 +610,13 @@ extension RadialView {
         rimGap: CGFloat,
         layout: RadialRingLayout
     ) -> CGPoint {
-        let angle = layout.bearingRadians(forSlot: slot.id)
-        let bearingRad = .pi / 2 - angle
-        let proj = chipHalfW * CGFloat(abs(sin(bearingRad)))
-            + chipHalfH * CGFloat(abs(cos(bearingRad)))
-        let innerEdgeRadius = layout.discDiameter / 2 + rimGap + proj
-        let minLabelRadius = layout.isMultiRing
-            ? layout.discDiameter / 2 + 24
-            : HaloUI.Geometry.labelRadius
-        let centerRadius = max(minLabelRadius, innerEdgeRadius)
-        return CGPoint(
-            x: CGFloat(cos(angle)) * centerRadius,
-            y: CGFloat(sin(angle)) * centerRadius
+        Self.labelCenter(
+            forSlot: slot.id,
+            chipHalfW: chipHalfW,
+            chipHalfH: chipHalfH,
+            rimGap: rimGap,
+            layout: layout,
+            singleRingLabelRadius: HaloUI.Geometry.labelRadius
         )
     }
 

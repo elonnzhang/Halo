@@ -1361,3 +1361,32 @@ public enum LauncherContextMenuPolicy {
         isGridMode
     }
 }
+
+/// Pure failure-feedback dwell, race-guard, and focus-restoration policy for
+/// cold-launch commits that fail after the `.launching` dwell
+/// (`AppDelegate.shakeAndDismiss(forSlot:generation:)`).
+///
+/// Under Reduce Motion, the Wheel stays completely stationary (zero shake) for
+/// a brief dwell so the red `.failed` diamond and `"Failed to open"` floating
+/// chip remain legible before dismissing. Both Reduce Motion and standard
+/// shake paths share the same post-dwell guard and focus-restoration predicate.
+public enum LauncherFailedCommitPolicy {
+    public static let reduceMotionDwellMilliseconds: Int = 360
+
+    public static func shouldDismissAfterDwell(
+        isTaskCancelled: Bool,
+        generationMatches: Bool,
+        phaseMatchesSlot: Bool,
+        isGridMode: Bool
+    ) -> Bool {
+        !isTaskCancelled && generationMatches && phaseMatchesSlot && !isGridMode
+    }
+
+    public static func shouldRestorePreviousFront(
+        isHaloActive: Bool,
+        hasDeferredActivation: Bool,
+        hasVisibleSecondaryWindow: Bool
+    ) -> Bool {
+        isHaloActive && !hasDeferredActivation && !hasVisibleSecondaryWindow
+    }
+}

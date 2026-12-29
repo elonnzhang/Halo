@@ -5056,4 +5056,75 @@ final class LauncherInputRoutingTests: XCTestCase {
         )
         XCTAssertEqual(activeReleased, [])
     }
+
+    // MARK: - LauncherFailedCommitPolicy
+
+    func test_failedCommitPolicy_reduceMotionDwell_isPositiveAndBounded() {
+        let dwell = LauncherFailedCommitPolicy.reduceMotionDwellMilliseconds
+        XCTAssertEqual(dwell, 360)
+        XCTAssertGreaterThan(dwell, 0)
+        XCTAssertGreaterThanOrEqual(dwell, 250)
+        XCTAssertLessThanOrEqual(dwell, 1000)
+    }
+
+    func test_failedCommitPolicy_shouldDismissAfterDwell_coversAll16Combinations() {
+        var seen = Set<Int>()
+        for isTaskCancelled in [false, true] {
+            for generationMatches in [false, true] {
+                for phaseMatchesSlot in [false, true] {
+                    for isGridMode in [false, true] {
+                        let mask = (isTaskCancelled ? 8 : 0)
+                            | (generationMatches ? 4 : 0)
+                            | (phaseMatchesSlot ? 2 : 0)
+                            | (isGridMode ? 1 : 0)
+                        seen.insert(mask)
+
+                        let expected = !isTaskCancelled
+                            && generationMatches
+                            && phaseMatchesSlot
+                            && !isGridMode
+                        XCTAssertEqual(
+                            LauncherFailedCommitPolicy.shouldDismissAfterDwell(
+                                isTaskCancelled: isTaskCancelled,
+                                generationMatches: generationMatches,
+                                phaseMatchesSlot: phaseMatchesSlot,
+                                isGridMode: isGridMode
+                            ),
+                            expected,
+                            "Mismatch for isTaskCancelled=\(isTaskCancelled) generationMatches=\(generationMatches) phaseMatchesSlot=\(phaseMatchesSlot) isGridMode=\(isGridMode)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seen.count, 16, "Truth table must cover all 16 combinations")
+    }
+
+    func test_failedCommitPolicy_shouldRestorePreviousFront_coversAll8Combinations() {
+        var seen = Set<Int>()
+        for isHaloActive in [false, true] {
+            for hasDeferredActivation in [false, true] {
+                for hasVisibleSecondaryWindow in [false, true] {
+                    let mask = (isHaloActive ? 4 : 0)
+                        | (hasDeferredActivation ? 2 : 0)
+                        | (hasVisibleSecondaryWindow ? 1 : 0)
+                    seen.insert(mask)
+
+                    let expected = isHaloActive
+                        && !hasDeferredActivation
+                        && !hasVisibleSecondaryWindow
+                    XCTAssertEqual(
+                        LauncherFailedCommitPolicy.shouldRestorePreviousFront(
+                            isHaloActive: isHaloActive,
+                            hasDeferredActivation: hasDeferredActivation,
+                            hasVisibleSecondaryWindow: hasVisibleSecondaryWindow
+                        ),
+                        expected,
+                        "Mismatch for isHaloActive=\(isHaloActive) hasDeferredActivation=\(hasDeferredActivation) hasVisibleSecondaryWindow=\(hasVisibleSecondaryWindow)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
+    }
 }

@@ -128,6 +128,44 @@ struct HoneycombLensView: View {
         let textOpacity: Double
     }
 
+    /// Pure render-pass input describing one visible honeycomb item for
+    /// deterministic two-pass z-order verification.
+    internal struct RenderPassInput: Equatable, Sendable {
+        let id: String
+        let hasMicroLabel: Bool
+        let isElevated: Bool
+    }
+
+    /// Ordered draw event emitted by `renderPassSequence(items:)`.
+    internal enum RenderPassEvent: Equatable, Sendable {
+        case icon(String)
+        case microLabel(String)
+    }
+
+    /// Computes the exact two-pass draw order for `HoneycombLensCanvas`:
+    /// Pass 1 emits `.icon(id)` for all non-elevated items then all elevated
+    /// items; Pass 2 emits `.microLabel(id)` for all non-elevated items with
+    /// `hasMicroLabel == true` then all elevated items with
+    /// `hasMicroLabel == true`, guaranteeing that no icon ever occludes any
+    /// micro-label and elevated micro-labels stay strictly on top.
+    internal static func renderPassSequence(items: [RenderPassInput]) -> [RenderPassEvent] {
+        var events: [RenderPassEvent] = []
+        events.reserveCapacity(items.count * 2)
+        for item in items where !item.isElevated {
+            events.append(.icon(item.id))
+        }
+        for item in items where item.isElevated {
+            events.append(.icon(item.id))
+        }
+        for item in items where !item.isElevated && item.hasMicroLabel {
+            events.append(.microLabel(item.id))
+        }
+        for item in items where item.isElevated && item.hasMicroLabel {
+            events.append(.microLabel(item.id))
+        }
+        return events
+    }
+
     /// Resolves pill backing, border, and text ink contrast for the inline
     /// micro-label drawn inside `HoneycombLensCanvas`. Preserves exact
     /// standard defaults when `highContrast == false && reduceTransparency == false`,
@@ -832,6 +870,19 @@ private struct HoneycombLensCanvas: View {
         let zRank: Int
     }
 
+    /// Deferred inline micro-label captured during Pass 1 (`drawIconPass`) so
+    /// Pass 2 (`drawMicroLabelPass`) paints every label strictly above every
+    /// icon without repeating layout projection.
+    private struct PendingMicroLabel {
+        let appName: String
+        let drawCenter: CGPoint
+        let drawSide: CGFloat
+        let dotAlpha: Double
+        let dotSize: CGFloat
+        let finalAlpha: Double
+        let labelAlpha: Double
+    }
+
     var body: some View {
         TimelineView(.animation(minimumInterval: nil, paused: !tickActive || !lens.needsDisplayTick)) { timeline in
             Canvas(opaque: false, colorMode: .nonLinear, rendersAsynchronously: false) { context, canvasSize in
@@ -890,7 +941,7 @@ private struct HoneycombLensCanvas: View {
         )
     }
 
-    // MARK: - Single-pass Metal Canvas drawing
+    // MARK: - Two-pass Metal Canvas drawing (all icons, then all micro-labels)
 
     private func drawHoneycomb(
         in context: inout GraphicsContext,
@@ -972,11 +1023,18 @@ private struct HoneycombLensCanvas: View {
         let totalVisibleCount = baseVisible.count + elevatedVisible.count
         let showSearchLabels = gridState.hasActiveSearchQuery && totalVisibleCount <= 14
 
+        var pendingBaseLabels: [PendingMicroLabel] = []
+        if showSearchLabels {
+            pendingBaseLabels.reserveCapacity(baseVisible.count)
+        }
+        var pendingElevatedLabels: [PendingMicroLabel] = []
+        pendingElevatedLabels.reserveCapacity(elevatedVisible.count)
+
+        // Pass 1: Draw all icons (base first, elevated on top) and defer micro-labels.
         for item in baseVisible {
-            drawItem(
+            if let pending = drawIconPass(
                 item,
                 in: &context,
-                canvasSize: size,
                 centre: centre,
                 maxRadius: maxRadius,
                 pitch: pitch,
@@ -987,13 +1045,14 @@ private struct HoneycombLensCanvas: View {
                 entryP: entryP,
                 commitP: commitP,
                 showSearchLabels: showSearchLabels
-            )
+            ) {
+                pendingBaseLabels.append(pending)
+            }
         }
         for item in elevatedVisible {
-            drawItem(
+            if let pending = drawIconPass(
                 item,
                 in: &context,
-                canvasSize: size,
                 centre: centre,
                 maxRadius: maxRadius,
                 pitch: pitch,
@@ -1004,14 +1063,25 @@ private struct HoneycombLensCanvas: View {
                 entryP: entryP,
                 commitP: commitP,
                 showSearchLabels: showSearchLabels
+            ) {
+                pendingElevatedLabels.append(pending)
+            }
+        }
+
+        // Pass 2: Draw all deferred micro-labels above every icon (base first, elevated last).
+        if !pendingBaseLabels.isEmpty || !pendingElevatedLabels.isEmpty {
+            drawMicroLabelPass(
+                baseLabels: pendingBaseLabels,
+                elevatedLabels: pendingElevatedLabels,
+                in: &context,
+                canvasSize: size
             )
         }
     }
 
-    private func drawItem(
+    private func drawIconPass(
         _ item: DrawItem,
         in context: inout GraphicsContext,
-        canvasSize: CGSize,
         centre: CGPoint,
         maxRadius: CGFloat,
         pitch: CGFloat,
@@ -1022,7 +1092,7 @@ private struct HoneycombLensCanvas: View {
         entryP: CGFloat,
         commitP: CGFloat,
         showSearchLabels: Bool
-    ) {
+    ) -> PendingMicroLabel? {
         let entry = entryP >= 0.999
             ? (center: item.placement.center, scale: CGFloat(1), opacity: CGFloat(1))
             : HoneycombLensGeometry.entryTransform(
@@ -1068,7 +1138,7 @@ private struct HoneycombLensCanvas: View {
         )
 
         let finalAlpha = Double(item.placement.opacity * entry.opacity * commit.opacity)
-        guard finalAlpha > 0.01 else { return }
+        guard finalAlpha > 0.01 else { return nil }
 
         let drawSide = item.placement.size * entry.scale * commit.scale * liftScale
         let drawCenter = CGPoint(
@@ -1224,7 +1294,7 @@ private struct HoneycombLensCanvas: View {
             }
         }
 
-        // 5. Crisp inline micro-label on hover or narrowed search
+        // 5. Defer inline micro-label on hover or narrowed search to Pass 2
         let labelAlpha: Double
         if item.isHovered && committingID == nil && drawSide >= 38 {
             labelAlpha = Double(hoverStrength)
@@ -1234,51 +1304,98 @@ private struct HoneycombLensCanvas: View {
             labelAlpha = 0
         }
 
-        if labelAlpha > 0.03 {
-            let style = HoneycombLensView.microLabelChromeStyle(
-                highContrast: highContrast,
-                reduceTransparency: reduceTransparency
+        guard labelAlpha > 0.03 else { return nil }
+        return PendingMicroLabel(
+            appName: item.app.name,
+            drawCenter: drawCenter,
+            drawSide: drawSide,
+            dotAlpha: dotAlpha,
+            dotSize: dotSize,
+            finalAlpha: finalAlpha,
+            labelAlpha: labelAlpha
+        )
+    }
+
+    private func drawMicroLabelPass(
+        baseLabels: [PendingMicroLabel],
+        elevatedLabels: [PendingMicroLabel],
+        in context: inout GraphicsContext,
+        canvasSize: CGSize
+    ) {
+        let style = HoneycombLensView.microLabelChromeStyle(
+            highContrast: highContrast,
+            reduceTransparency: reduceTransparency
+        )
+        let bottomSafeInset = HoneycombGridView.viewportBottomSafeInset(
+            hasSelectionBadge: selection.selectedBundleID != nil,
+            hasZoomBadge: lens.showZoomBadge
+        )
+        let pillFillColor = reduceTransparency
+            ? Color(.sRGB, red: 0.08, green: 0.09, blue: 0.11, opacity: style.backingOpacity)
+            : Color.black.opacity(style.backingOpacity)
+
+        for label in baseLabels {
+            drawMicroLabel(
+                label,
+                in: &context,
+                canvasSize: canvasSize,
+                style: style,
+                bottomSafeInset: bottomSafeInset,
+                pillFillColor: pillFillColor
             )
-            let resolvedText = context.resolve(
-                Text(item.app.name)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(Color.white.opacity(style.textOpacity))
-            )
-            let maxLabelTextWidth: CGFloat = 136
-            let textSize = resolvedText.measure(in: CGSize(width: maxLabelTextWidth, height: 20))
-            let labelY = drawCenter.y + drawSide * 0.5 + (dotAlpha > 0.02 ? dotSize * 2.2 + 11 : 13)
-            let bottomSafeInset = HoneycombGridView.viewportBottomSafeInset(
-                hasSelectionBadge: selection.selectedBundleID != nil,
-                hasZoomBadge: lens.showZoomBadge
-            )
-            let (pillRect, textRect) = HoneycombLensView.microLabelRects(
-                textSize: textSize,
-                center: drawCenter,
-                labelY: labelY,
-                maxTextWidth: maxLabelTextWidth,
-                viewportSize: canvasSize,
-                topSafeInset: topSafeInset,
-                bottomSafeInset: bottomSafeInset
-            )
-            var labelCtx = context
-            labelCtx.opacity = finalAlpha * labelAlpha
-            let pillFillColor = reduceTransparency
-                ? Color(.sRGB, red: 0.08, green: 0.09, blue: 0.11, opacity: style.backingOpacity)
-                : Color.black.opacity(style.backingOpacity)
-            labelCtx.fill(
-                Path(roundedRect: pillRect, cornerRadius: pillRect.height / 2),
-                with: .color(pillFillColor)
-            )
-            if style.borderWidth > 0 && style.borderOpacity > 0 {
-                let strokeRect = pillRect.insetBy(dx: style.borderWidth / 2, dy: style.borderWidth / 2)
-                labelCtx.stroke(
-                    Path(roundedRect: strokeRect, cornerRadius: strokeRect.height / 2),
-                    with: .color(Color.white.opacity(style.borderOpacity)),
-                    lineWidth: style.borderWidth
-                )
-            }
-            labelCtx.draw(resolvedText, in: textRect)
         }
+        for label in elevatedLabels {
+            drawMicroLabel(
+                label,
+                in: &context,
+                canvasSize: canvasSize,
+                style: style,
+                bottomSafeInset: bottomSafeInset,
+                pillFillColor: pillFillColor
+            )
+        }
+    }
+
+    private func drawMicroLabel(
+        _ label: PendingMicroLabel,
+        in context: inout GraphicsContext,
+        canvasSize: CGSize,
+        style: HoneycombLensView.MicroLabelChromeStyle,
+        bottomSafeInset: CGFloat,
+        pillFillColor: Color
+    ) {
+        let resolvedText = context.resolve(
+            Text(label.appName)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(Color.white.opacity(style.textOpacity))
+        )
+        let maxLabelTextWidth: CGFloat = 136
+        let textSize = resolvedText.measure(in: CGSize(width: maxLabelTextWidth, height: 20))
+        let labelY = label.drawCenter.y + label.drawSide * 0.5 + (label.dotAlpha > 0.02 ? label.dotSize * 2.2 + 11 : 13)
+        let (pillRect, textRect) = HoneycombLensView.microLabelRects(
+            textSize: textSize,
+            center: label.drawCenter,
+            labelY: labelY,
+            maxTextWidth: maxLabelTextWidth,
+            viewportSize: canvasSize,
+            topSafeInset: topSafeInset,
+            bottomSafeInset: bottomSafeInset
+        )
+        var labelCtx = context
+        labelCtx.opacity = label.finalAlpha * label.labelAlpha
+        labelCtx.fill(
+            Path(roundedRect: pillRect, cornerRadius: pillRect.height / 2),
+            with: .color(pillFillColor)
+        )
+        if style.borderWidth > 0 && style.borderOpacity > 0 {
+            let strokeRect = pillRect.insetBy(dx: style.borderWidth / 2, dy: style.borderWidth / 2)
+            labelCtx.stroke(
+                Path(roundedRect: strokeRect, cornerRadius: strokeRect.height / 2),
+                with: .color(Color.white.opacity(style.borderOpacity)),
+                lineWidth: style.borderWidth
+            )
+        }
+        labelCtx.draw(resolvedText, in: textRect)
     }
 }
 
