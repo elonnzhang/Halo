@@ -559,6 +559,19 @@ public final class StudioActivity: ObservableObject {
 public struct StudioWidgets: View {
     public enum Kind: Hashable, Sendable { case clock, agents }
 
+    internal enum ClockRenderMode: Equatable, Sendable {
+        case liveTimeline
+        case frozenStatic
+    }
+
+    internal static func clockRenderMode(
+        isVisible: Bool,
+        clockActive: Bool
+    ) -> ClockRenderMode? {
+        guard isVisible else { return nil }
+        return clockActive ? .liveTimeline : .frozenStatic
+    }
+
     /// Lifecycle phase of a widget position update emitted by `StudioWidgets`.
     public enum MovePhase: Equatable, Sendable {
         case dragging
@@ -757,6 +770,7 @@ public struct StudioWidgets: View {
     @State private var dragSessionToken: UInt64?
     @State private var isDragInvalidated = false
     @State private var activeMoveCallback: ((MoveEvent) -> Void)?
+    @State private var frozenClockDate: Date = Date()
     @GestureState private var activeDrag: Kind? = nil
     @FocusState private var focus: Kind?
 
@@ -791,15 +805,19 @@ public struct StudioWidgets: View {
 
             ZStack(alignment: .topLeading) {
                 Color.clear.allowsHitTesting(false)
-                if let clockFrame {
-                    if clockActive {
+                if let clockFrame,
+                   let clockMode = Self.clockRenderMode(isVisible: theme.clock.visible, clockActive: clockActive) {
+                    switch clockMode {
+                    case .liveTimeline:
                         TimelineView(.everyMinute) { context in
                             widget(.clock, theme.clock, frame: clockFrame, area: area, avoiding: clockBlocked, clockDate: context.date) {
                                 StudioClockWidget(date: context.date)
                             }
                         }
-                    } else {
-                        EmptyView()
+                    case .frozenStatic:
+                        widget(.clock, theme.clock, frame: clockFrame, area: area, avoiding: clockBlocked, clockDate: frozenClockDate) {
+                            StudioClockWidget(date: frozenClockDate)
+                        }
                     }
                 }
                 if theme.agents.visible,
@@ -869,6 +887,11 @@ public struct StudioWidgets: View {
             clearDragSession(markInvalidated: false)
         }
         .compatOnChange(of: focusReset) { _ in focus = nil }
+        .compatOnChange(of: clockActive) { active in
+            if !active {
+                frozenClockDate = Date()
+            }
+        }
     }
 
     private func clearDragSession(markInvalidated: Bool) {

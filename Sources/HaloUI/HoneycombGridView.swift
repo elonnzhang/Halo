@@ -103,6 +103,147 @@ public struct HoneycombGridView: View {
         let activeAccentTintOpacity: Double
     }
 
+    /// Dark-calibrated sRGB foreground, fill, and border tokens for ALL's
+    /// `searchMatchSummaryBadge` across match/no-match, Increase Contrast,
+    /// and Reduce Transparency states.
+    internal struct SearchMatchBadgeStyle: Equatable, Sendable {
+        let foregroundRed: Double
+        let foregroundGreen: Double
+        let foregroundBlue: Double
+        let foregroundOpacity: Double
+        let fillRed: Double
+        let fillGreen: Double
+        let fillBlue: Double
+        let fillOpacity: Double
+        let borderRed: Double
+        let borderGreen: Double
+        let borderBlue: Double
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        let usesOpaqueFill: Bool
+    }
+
+    /// Resolves dark-calibrated sRGB tokens for `searchMatchSummaryBadge`.
+    /// Never uses dynamic `Color.orange` so no-match contrast stays stable
+    /// across macOS Light and Dark appearances on the dark ALL search pill.
+    internal static func searchMatchBadgeStyle(
+        noMatch: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> SearchMatchBadgeStyle {
+        if noMatch {
+            let fgR = 1.00
+            let fgG = highContrast ? 0.84 : 0.72
+            let fgB = highContrast ? 0.42 : 0.25
+            let fgOpacity = highContrast ? 1.0 : 0.96
+
+            let fillR: Double
+            let fillG: Double
+            let fillB: Double
+            let fillOpacity: Double
+            if reduceTransparency {
+                fillR = 0.24
+                fillG = 0.16
+                fillB = 0.06
+                fillOpacity = 1.0
+            } else {
+                fillR = 1.00
+                fillG = 0.72
+                fillB = 0.25
+                fillOpacity = highContrast ? 0.22 : 0.18
+            }
+
+            let borderR: Double
+            let borderG: Double
+            let borderB: Double
+            let borderOpacity: Double
+            let borderWidth: CGFloat
+            if highContrast {
+                borderR = 1.00
+                borderG = 0.84
+                borderB = 0.42
+                borderOpacity = reduceTransparency ? 0.90 : 0.85
+                borderWidth = reduceTransparency ? 1.25 : 1.0
+            } else if reduceTransparency {
+                borderR = 1.00
+                borderG = 0.72
+                borderB = 0.25
+                borderOpacity = 0.60
+                borderWidth = 1.0
+            } else {
+                borderR = 1.00
+                borderG = 0.72
+                borderB = 0.25
+                borderOpacity = 0.0
+                borderWidth = 0.0
+            }
+
+            return SearchMatchBadgeStyle(
+                foregroundRed: fgR,
+                foregroundGreen: fgG,
+                foregroundBlue: fgB,
+                foregroundOpacity: fgOpacity,
+                fillRed: fillR,
+                fillGreen: fillG,
+                fillBlue: fillB,
+                fillOpacity: fillOpacity,
+                borderRed: borderR,
+                borderGreen: borderG,
+                borderBlue: borderB,
+                borderOpacity: borderOpacity,
+                borderWidth: borderWidth,
+                usesOpaqueFill: reduceTransparency
+            )
+        }
+
+        let fgOpacity: Double = highContrast ? 1.0 : (reduceTransparency ? 0.92 : 0.82)
+        let fillR: Double
+        let fillG: Double
+        let fillB: Double
+        let fillOpacity: Double
+        if reduceTransparency {
+            fillR = 0.20
+            fillG = 0.22
+            fillB = 0.26
+            fillOpacity = 1.0
+        } else {
+            fillR = 1.0
+            fillG = 1.0
+            fillB = 1.0
+            fillOpacity = highContrast ? 0.20 : 0.14
+        }
+
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        if highContrast {
+            borderOpacity = 0.55
+            borderWidth = 1.0
+        } else if reduceTransparency {
+            borderOpacity = 0.30
+            borderWidth = 0.8
+        } else {
+            borderOpacity = 0.0
+            borderWidth = 0.0
+        }
+
+        return SearchMatchBadgeStyle(
+            foregroundRed: 1.0,
+            foregroundGreen: 1.0,
+            foregroundBlue: 1.0,
+            foregroundOpacity: fgOpacity,
+            fillRed: fillR,
+            fillGreen: fillG,
+            fillBlue: fillB,
+            fillOpacity: fillOpacity,
+            borderRed: 1.0,
+            borderGreen: 1.0,
+            borderBlue: 1.0,
+            borderOpacity: borderOpacity,
+            borderWidth: borderWidth,
+            usesOpaqueFill: reduceTransparency
+        )
+    }
+
     /// Computes the horizontal width cap for `ProfileTabBar` inside the ALL
     /// viewport so scaled multi-profile strips stay within `viewportWidth`
     /// with 16pt breathing room on each edge.
@@ -467,7 +608,11 @@ public struct HoneycombGridView: View {
                 }
 
                 if let summary = gridState.searchMatchSummary {
-                    searchMatchSummaryBadge(summary, style: style, highContrast: highContrast)
+                    searchMatchSummaryBadge(
+                        summary,
+                        highContrast: highContrast,
+                        reduceTransparency: reduceTransparency
+                    )
                 }
 
                 Button {
@@ -489,7 +634,11 @@ public struct HoneycombGridView: View {
                     .foregroundStyle(Color.white.opacity(style.secondaryInkOpacity))
 
                 if let summary = gridState.searchMatchSummary {
-                    searchMatchSummaryBadge(summary, style: style, highContrast: highContrast)
+                    searchMatchSummaryBadge(
+                        summary,
+                        highContrast: highContrast,
+                        reduceTransparency: reduceTransparency
+                    )
                 }
             }
         }
@@ -519,16 +668,25 @@ public struct HoneycombGridView: View {
     @ViewBuilder
     private func searchMatchSummaryBadge(
         _ summary: (matched: Int, total: Int),
-        style: CapsuleChromeStyle,
-        highContrast: Bool
+        highContrast: Bool,
+        reduceTransparency: Bool
     ) -> some View {
         let noMatch = summary.matched == 0
+        let badgeStyle = Self.searchMatchBadgeStyle(
+            noMatch: noMatch,
+            highContrast: highContrast,
+            reduceTransparency: reduceTransparency
+        )
         Text(verbatim: "\(summary.matched) / \(summary.total)")
             .font(.system(size: 11, weight: .medium).monospacedDigit())
             .foregroundStyle(
-                noMatch
-                    ? Color.orange.opacity(highContrast ? 1.0 : 0.92)
-                    : Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.82)
+                Color(
+                    .sRGB,
+                    red: badgeStyle.foregroundRed,
+                    green: badgeStyle.foregroundGreen,
+                    blue: badgeStyle.foregroundBlue,
+                    opacity: badgeStyle.foregroundOpacity
+                )
             )
             .fixedSize()
             .padding(.horizontal, 7)
@@ -536,11 +694,31 @@ public struct HoneycombGridView: View {
             .background(
                 Capsule(style: .continuous)
                     .fill(
-                        noMatch
-                            ? Color.orange.opacity(highContrast ? 0.28 : 0.16)
-                            : Color.white.opacity(highContrast ? 0.20 : 0.14)
+                        Color(
+                            .sRGB,
+                            red: badgeStyle.fillRed,
+                            green: badgeStyle.fillGreen,
+                            blue: badgeStyle.fillBlue,
+                            opacity: badgeStyle.fillOpacity
+                        )
                     )
             )
+            .overlay {
+                if badgeStyle.borderWidth > 0 && badgeStyle.borderOpacity > 0 {
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            Color(
+                                .sRGB,
+                                red: badgeStyle.borderRed,
+                                green: badgeStyle.borderGreen,
+                                blue: badgeStyle.borderBlue,
+                                opacity: badgeStyle.borderOpacity
+                            ),
+                            lineWidth: badgeStyle.borderWidth
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
             .accessibilityLabel(Text(String(format: NSLocalizedString("%1$d of %2$d apps match", bundle: .main, comment: "ALL search pill: matched over total app count"), summary.matched, summary.total)))
     }
 

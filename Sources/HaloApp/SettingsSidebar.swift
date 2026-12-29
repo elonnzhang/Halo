@@ -64,6 +64,10 @@ struct SettingsSidebar: View {
     /// selection highlight. Otherwise a hand-laid full-height material column.
     var systemColumn = false
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     var body: some View {
         Group {
             if systemColumn {
@@ -74,6 +78,11 @@ struct SettingsSidebar: View {
                         brand.frame(maxWidth: .infinity, alignment: .leading)
                     }
             } else {
+                let surfaceStyle = SettingsSidebarSurfaceStyle.resolve(
+                    isDark: colorScheme == .dark,
+                    highContrast: colorSchemeContrast == .increased,
+                    reduceTransparency: reduceTransparency
+                )
                 VStack(alignment: .leading, spacing: 10) {
                     brand
                     sectionList
@@ -82,7 +91,28 @@ struct SettingsSidebar: View {
                 }
                 // Leave the traffic lights and their drag region clear.
                 .padding(.top, 40)
-                .background(.regularMaterial)
+                .background(
+                    surfaceStyle.usesTranslucentMaterial
+                        ? AnyShapeStyle(.regularMaterial)
+                        : AnyShapeStyle(
+                            Color(
+                                .sRGB,
+                                white: surfaceStyle.opaqueBackgroundWhite,
+                                opacity: surfaceStyle.opaqueBackgroundOpacity
+                            )
+                        )
+                )
+                .overlay(alignment: .trailing) {
+                    if !surfaceStyle.usesTranslucentMaterial && surfaceStyle.trailingDividerOpacity > 0 {
+                        Rectangle()
+                            .fill(
+                                (colorScheme == .dark ? Color.white : Color.black)
+                                    .opacity(surfaceStyle.trailingDividerOpacity)
+                            )
+                            .frame(width: surfaceStyle.trailingDividerWidth)
+                            .allowsHitTesting(false)
+                    }
+                }
             }
         }
     }

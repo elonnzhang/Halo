@@ -532,7 +532,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Public so Settings → General can replay the welcome card on demand.
     func replayWelcome() {
-        guard NSApp?.modalWindow == nil, !isCapturingHotkey else { return }
+        guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isCapturingHotkey: isCapturingHotkey
+        ) else { return }
         handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(dismissWelcome: false)
         welcome.showAgain()
@@ -2317,7 +2320,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openStudio() {
-        guard NSApp?.modalWindow == nil, !isCapturingHotkey else { return }
+        guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isCapturingHotkey: isCapturingHotkey
+        ) else { return }
         handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         if studioWindow == nil {
@@ -2352,14 +2358,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openPractice() {
-        guard NSApp?.modalWindow == nil, !isCapturingHotkey else { return }
+        guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isCapturingHotkey: isCapturingHotkey
+        ) else { return }
         handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         PracticeWindowController.shared.show(prefs: prefs)
     }
 
     func openSettings() {
-        guard NSApp?.modalWindow == nil, !isCapturingHotkey else { return }
+        guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isCapturingHotkey: isCapturingHotkey
+        ) else { return }
         handleSystemForegroundRecoveryIfNeeded()
         if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
             lastFrontmostBundleID = front
@@ -2591,7 +2603,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openActionEditor(forBundleID bundleID: String) {
-        guard NSApp?.modalWindow == nil else { return }
+        guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isCapturingHotkey: isCapturingHotkey
+        ) else { return }
         openSettings()
         settingsWindowController?.focusActionsTab(bundleID: bundleID)
     }
@@ -2625,6 +2640,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openPinPickerForEmptySlot(_ slot: Int) {
+        guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isCapturingHotkey: isCapturingHotkey
+        ) else { return }
         let targetProfile = prefs.activeProfile
         guard targetProfile.canPinEmptySlot(at: slot) else { return }
         if LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(isPinPickerOpen: true) {

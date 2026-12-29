@@ -16,6 +16,63 @@ public enum CompatGlassPolicy {
     }
 }
 
+/// Surface and trailing-divider tokens for the macOS 13–25 / preview
+/// `SettingsSidebar` column across standard vibrancy, Reduce Transparency,
+/// and Increase Contrast modes.
+public struct SettingsSidebarSurfaceStyle: Equatable, Sendable {
+    public let usesTranslucentMaterial: Bool
+    public let opaqueBackgroundWhite: Double
+    public let opaqueBackgroundOpacity: Double
+    public let trailingDividerOpacity: Double
+    public let trailingDividerWidth: CGFloat
+
+    public init(
+        usesTranslucentMaterial: Bool,
+        opaqueBackgroundWhite: Double,
+        opaqueBackgroundOpacity: Double,
+        trailingDividerOpacity: Double,
+        trailingDividerWidth: CGFloat
+    ) {
+        self.usesTranslucentMaterial = usesTranslucentMaterial
+        self.opaqueBackgroundWhite = opaqueBackgroundWhite
+        self.opaqueBackgroundOpacity = opaqueBackgroundOpacity
+        self.trailingDividerOpacity = trailingDividerOpacity
+        self.trailingDividerWidth = trailingDividerWidth
+    }
+
+    public static func resolve(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> SettingsSidebarSurfaceStyle {
+        if !reduceTransparency {
+            return SettingsSidebarSurfaceStyle(
+                usesTranslucentMaterial: true,
+                opaqueBackgroundWhite: isDark ? 0.14 : 0.94,
+                opaqueBackgroundOpacity: 0.0,
+                trailingDividerOpacity: 0.0,
+                trailingDividerWidth: 0
+            )
+        }
+        if isDark {
+            return SettingsSidebarSurfaceStyle(
+                usesTranslucentMaterial: false,
+                opaqueBackgroundWhite: highContrast ? 0.11 : 0.14,
+                opaqueBackgroundOpacity: 1.0,
+                trailingDividerOpacity: highContrast ? 0.42 : 0.18,
+                trailingDividerWidth: highContrast ? 1.5 : 1.0
+            )
+        }
+        return SettingsSidebarSurfaceStyle(
+            usesTranslucentMaterial: false,
+            opaqueBackgroundWhite: highContrast ? 0.97 : 0.94,
+            opaqueBackgroundOpacity: 1.0,
+            trailingDividerOpacity: highContrast ? 0.36 : 0.14,
+            trailingDividerWidth: highContrast ? 1.5 : 1.0
+        )
+    }
+}
+
 private struct CompatGlassEffectContainerModifier: ViewModifier {
     let spacing: CGFloat?
     let reduceTransparencyOverride: Bool?

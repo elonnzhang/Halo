@@ -78,6 +78,19 @@ public enum LauncherSummonGate {
     }
 }
 
+/// Pure gate evaluated before opening or redirecting Halo's secondary
+/// windows (Settings, Action Editor, Studio, Practice Arena, Pin Picker, Welcome).
+/// Blocks navigation while an app-modal panel or hotkey capture session
+/// is active so Settings focus or modal state is never disrupted.
+public enum LauncherSecondaryWindowGate {
+    public static func canOpenSecondaryWindow(
+        hasModalWindow: Bool,
+        isCapturingHotkey: Bool
+    ) -> Bool {
+        !hasModalWindow && !isCapturingHotkey
+    }
+}
+
 /// Pure routing decision for local mouse-down events inside Halo's own process.
 ///
 /// AppKit's global event monitors never receive clicks aimed at Halo's own
