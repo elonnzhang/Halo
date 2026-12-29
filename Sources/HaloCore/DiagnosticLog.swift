@@ -776,4 +776,47 @@ public enum DiagnosticSheetInteractionPolicy: Sendable {
     ) -> Bool {
         !isPresentingSavePanel && !isConfirmingClearUsage
     }
+
+    /// Whether interactive sheet controls (tab picker, refresh buttons, log
+    /// filters, error pill, reset filters) may be used. Blocked while a save
+    /// panel or the Clear Usage confirmation alert is active.
+    public static func canInteractWithSheetControls(
+        isPresentingSavePanel: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        !isPresentingSavePanel && !isConfirmingClearUsage
+    }
+
+    /// Whether App Constellation nodes may toggle pin state in the active
+    /// profile. Allowed only for `.usageAndPins` profiles while foreground
+    /// side effects are permitted and neither a save panel nor the Clear Usage
+    /// confirmation alert is active.
+    public static func canToggleConstellationPin(
+        slotSource: ProfileSlotSource,
+        canPerformForegroundSideEffect: Bool,
+        isPresentingSavePanel: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        slotSource == .usageAndPins
+            && canPerformForegroundSideEffect
+            && !isPresentingSavePanel
+            && !isConfirmingClearUsage
+    }
+
+    /// Whether a deferred `⌘F` focus transfer onto the Activity Log search
+    /// field may proceed. Requires the Activity Log tab, visible sheet, open
+    /// host window, and no active save panel or Clear Usage confirmation alert.
+    public static func shouldApplyDeferredLogSearchFocus(
+        isLogTabSelected: Bool,
+        isSheetVisible: Bool,
+        isWindowOpen: Bool,
+        isPresentingSavePanel: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        isLogTabSelected
+            && isSheetVisible
+            && isWindowOpen
+            && !isPresentingSavePanel
+            && !isConfirmingClearUsage
+    }
 }

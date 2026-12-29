@@ -1466,4 +1466,85 @@ final class LogFileTests: XCTestCase {
         }
         XCTAssertEqual(combinationsChecked, 4)
     }
+
+    // MARK: - Batch 298 / Wave-134: Modal control, Constellation pin & deferred focus policies
+
+    func test_diagnosticSheetInteractionPolicy_canInteractWithSheetControls_coversAllCombinations() {
+        var combinationsChecked = 0
+        for isPresentingSavePanel in [false, true] {
+            for isConfirmingClearUsage in [false, true] {
+                combinationsChecked += 1
+                let expected = !isPresentingSavePanel && !isConfirmingClearUsage
+                XCTAssertEqual(
+                    DiagnosticSheetInteractionPolicy.canInteractWithSheetControls(
+                        isPresentingSavePanel: isPresentingSavePanel,
+                        isConfirmingClearUsage: isConfirmingClearUsage
+                    ),
+                    expected,
+                    "savePanel=\(isPresentingSavePanel) confirmingClear=\(isConfirmingClearUsage)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 4)
+    }
+
+    func test_diagnosticSheetInteractionPolicy_canToggleConstellationPin_coversAllCombinations() {
+        var combinationsChecked = 0
+        for slotSource in ProfileSlotSource.allCases {
+            for canPerformForegroundSideEffect in [false, true] {
+                for isPresentingSavePanel in [false, true] {
+                    for isConfirmingClearUsage in [false, true] {
+                        combinationsChecked += 1
+                        let expected = slotSource == .usageAndPins
+                            && canPerformForegroundSideEffect
+                            && !isPresentingSavePanel
+                            && !isConfirmingClearUsage
+                        XCTAssertEqual(
+                            DiagnosticSheetInteractionPolicy.canToggleConstellationPin(
+                                slotSource: slotSource,
+                                canPerformForegroundSideEffect: canPerformForegroundSideEffect,
+                                isPresentingSavePanel: isPresentingSavePanel,
+                                isConfirmingClearUsage: isConfirmingClearUsage
+                            ),
+                            expected,
+                            "slotSource=\(slotSource) foreground=\(canPerformForegroundSideEffect) savePanel=\(isPresentingSavePanel) confirmingClear=\(isConfirmingClearUsage)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, ProfileSlotSource.allCases.count * 8)
+    }
+
+    func test_diagnosticSheetInteractionPolicy_shouldApplyDeferredLogSearchFocus_coversAllCombinations() {
+        var combinationsChecked = 0
+        for isLogTabSelected in [false, true] {
+            for isSheetVisible in [false, true] {
+                for isWindowOpen in [false, true] {
+                    for isPresentingSavePanel in [false, true] {
+                        for isConfirmingClearUsage in [false, true] {
+                            combinationsChecked += 1
+                            let expected = isLogTabSelected
+                                && isSheetVisible
+                                && isWindowOpen
+                                && !isPresentingSavePanel
+                                && !isConfirmingClearUsage
+                            XCTAssertEqual(
+                                DiagnosticSheetInteractionPolicy.shouldApplyDeferredLogSearchFocus(
+                                    isLogTabSelected: isLogTabSelected,
+                                    isSheetVisible: isSheetVisible,
+                                    isWindowOpen: isWindowOpen,
+                                    isPresentingSavePanel: isPresentingSavePanel,
+                                    isConfirmingClearUsage: isConfirmingClearUsage
+                                ),
+                                expected,
+                                "logTab=\(isLogTabSelected) visible=\(isSheetVisible) open=\(isWindowOpen) savePanel=\(isPresentingSavePanel) confirmingClear=\(isConfirmingClearUsage)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 32)
+    }
 }

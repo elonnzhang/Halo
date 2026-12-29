@@ -502,6 +502,20 @@ public enum StudioWindowLifecyclePolicy {
         !isGenerating && !isPresentingModalPanel
     }
 
+    public static func canEditToolSheetControls(
+        isGenerating: Bool,
+        isPresentingModalPanel: Bool
+    ) -> Bool {
+        !isGenerating && !isPresentingModalPanel
+    }
+
+    public static func canHandleToolSheetEscape(
+        isGenerating _: Bool,
+        isPresentingModalPanel: Bool
+    ) -> Bool {
+        !isPresentingModalPanel
+    }
+
     public static func canRunToolFilePicker(
         isGenerating: Bool,
         isPresentingModalPanel: Bool,

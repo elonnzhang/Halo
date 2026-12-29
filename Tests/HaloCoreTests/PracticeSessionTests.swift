@@ -2031,4 +2031,50 @@ final class PracticeSessionTests: XCTestCase {
         }
         XCTAssertEqual(combinationsChecked, 8)
     }
+
+    // MARK: - Batch 298 / Wave-134: Record reset menu & summary shortcut isolation
+
+    func test_allowsRecordResetMenu_coversAllCombinations() {
+        var combinationsChecked = 0
+        for isPaused in [false, true] {
+            for isConfirmingReset in [false, true] {
+                for hasFeedback in [false, true] {
+                    combinationsChecked += 1
+                    let expected = !isPaused && !isConfirmingReset && !hasFeedback
+                    XCTAssertEqual(
+                        PracticeSession.allowsRecordResetMenu(
+                            isPaused: isPaused,
+                            isConfirmingReset: isConfirmingReset,
+                            hasFeedback: hasFeedback
+                        ),
+                        expected,
+                        "isPaused=\(isPaused) isConfirmingReset=\(isConfirmingReset) hasFeedback=\(hasFeedback)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 8)
+    }
+
+    func test_summaryShortcutsEnabled_coversAllCombinations() {
+        var combinationsChecked = 0
+        for showsSummary in [false, true] {
+            for isPaused in [false, true] {
+                for isConfirmingReset in [false, true] {
+                    combinationsChecked += 1
+                    let expected = showsSummary && !isPaused && !isConfirmingReset
+                    XCTAssertEqual(
+                        PracticeSession.summaryShortcutsEnabled(
+                            showsSummary: showsSummary,
+                            isPaused: isPaused,
+                            isConfirmingReset: isConfirmingReset
+                        ),
+                        expected,
+                        "showsSummary=\(showsSummary) isPaused=\(isPaused) isConfirmingReset=\(isConfirmingReset)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 8)
+    }
 }

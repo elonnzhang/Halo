@@ -794,6 +794,34 @@ public struct PracticeSession: Equatable, Sendable {
         showsSummary && !isPaused && !isConfirmingReset
     }
 
+    /// Whether Practice Arena's summary-screen keyboard shortcuts (`⌘R` Play
+    /// Again, `⌘C` Copy result) should stay attached to their buttons. Mirrors
+    /// `allowsSummaryAction` so shortcuts detach while paused or confirming a
+    /// record reset.
+    public static func summaryShortcutsEnabled(
+        showsSummary: Bool,
+        isPaused: Bool,
+        isConfirmingReset: Bool
+    ) -> Bool {
+        allowsSummaryAction(
+            showsSummary: showsSummary,
+            isPaused: isPaused,
+            isConfirmingReset: isConfirmingReset
+        )
+    }
+
+    /// Whether the personal-best strip's record-options reset menu may open or
+    /// trigger destructive reset actions. Blocked while the window is paused,
+    /// while a reset-confirmation dialog is already open, or while answer
+    /// feedback is animating.
+    public static func allowsRecordResetMenu(
+        isPaused: Bool,
+        isConfirmingReset: Bool,
+        hasFeedback: Bool
+    ) -> Bool {
+        !isPaused && !isConfirmingReset && !hasFeedback
+    }
+
     /// Whether Practice Arena's unavailable-banner actions (`Try Guided Mode`,
     /// `Try Speed Drill`, `Open Apps & Profiles…`, and `Refresh`) may run.
     /// Blocked whenever the mode is not currently unavailable, the window is

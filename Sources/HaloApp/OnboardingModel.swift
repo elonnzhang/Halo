@@ -119,6 +119,10 @@ final class OnboardingModel: ObservableObject {
     private var runningStateRefreshGeneration: UInt64 = 0
     @Published private var isRunning = false
 
+    var canHandleUserAction: Bool {
+        OnboardingFlow.canHandleUserAction(isRunning: isRunning)
+    }
+
     private var shouldProcessBackgroundRefresh: Bool {
         OnboardingFlow.shouldProcessBackgroundRefresh(
             isRunning: isRunning,
@@ -132,7 +136,10 @@ final class OnboardingModel: ObservableObject {
         self.accessibilityGranted = trusted
         self.flow = OnboardingFlow(accessibilityTrusted: trusted)
         wheelState.onCommit = { [weak self] in
-            guard let self, let slot = self.wheelState.currentHoverSlot else { return }
+            guard let self,
+                  OnboardingFlow.canHandleUserAction(isRunning: self.isRunning),
+                  let slot = self.wheelState.currentHoverSlot
+            else { return }
             self.choose(slot: slot)
         }
         loadWheel()
@@ -407,6 +414,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Navigation
 
     func next() {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return }
         leave(flow.step)
         travel = 1
         if flow.next() {
@@ -417,6 +425,7 @@ final class OnboardingModel: ObservableObject {
     }
 
     func back() {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return }
         guard !flow.isFirst else { return }
         leave(flow.step)
         travel = -1
@@ -424,9 +433,16 @@ final class OnboardingModel: ObservableObject {
         enter(flow.step)
     }
 
-    func skipAll() { onFinish?() }
+    func skipAll() {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return }
+        onFinish?()
+    }
 
     func openPractice() {
+        guard OnboardingFlow.canHandleUserAction(
+            isRunning: isRunning,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else { return }
         PracticeWindowController.shared.show(prefs: prefs)
         onFinish?()
     }
@@ -690,6 +706,7 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func canHandleDoubleTapGesture() -> Bool {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return false }
         guard let hostWindow else {
             return OnboardingFlow.allowsDoubleTapGesture(
                 step: flow.step,
@@ -728,6 +745,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Trigger choice
 
     func setTrigger(_ trigger: DoubleTapTrigger) {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return }
         recoverFromSystemSuspendIfNeeded()
         guard prefs.doubleTapTrigger != trigger else { return }
         prefs.doubleTapTrigger = trigger
@@ -739,6 +757,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Summon detection
 
     private func gestureHeld() {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return }
         guard canHandleDoubleTapGesture() else { return }
         switch flow.step {
         case .summon:
@@ -752,6 +771,7 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func gestureReleased() {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return }
         switch flow.step {
         case .summon where summonPhase == .holding:
             // Lower `.holding` even if the host window lost focus mid-hold so
@@ -769,6 +789,7 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func chordPressed() {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return }
         guard flow.step == .summon else { return }
         celebrateSummon()
         withAnimation(motion(.spring(response: 0.42, dampingFraction: 0.72))) {
@@ -801,6 +822,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Aim step
 
     func choose(slot: Int) {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return }
         recoverFromSystemSuspendIfNeeded()
         guard flow.step == .aim, let target = aimTarget, aimResetTask == nil, !isAimSettling else { return }
         pendingAimTargetAnnouncement = false
@@ -939,12 +961,17 @@ final class OnboardingModel: ObservableObject {
 
     /// Practice overlay for the embedded real `RadialView`.
     func wheelOverlay(fitDiameter: CGFloat, interactive: Bool) -> RadialPracticeOverlay {
-        let canInteract = interactive && !isAimSettling
+        let canInteract = OnboardingFlow.allowsAimWheelInteraction(
+            isRunning: isRunning,
+            interactive: interactive,
+            isAimSettling: isAimSettling,
+            isSystemSuspended: isSystemSuspended
+        )
         return RadialPracticeOverlay(
             fitDiameter: fitDiameter,
-            // Disabling interaction while a hit settles keeps clicks and
-            // VoiceOver actions from overwriting `.committing` and stops the
-            // hit slot from pulsing during settlement.
+            // Disabling interaction while a hit settles, after `stop()`, or
+            // during system suspend keeps clicks and VoiceOver actions from
+            // firing on a settling, fading, or suspended wheel.
             interactive: canInteract,
             pulsingTargetSlot: (canInteract && !flow.isCompleted(.aim)) ? aimTarget?.slotIndex : nil,
             suppressCompactLabels: prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled,
@@ -963,6 +990,10 @@ final class OnboardingModel: ObservableObject {
     // MARK: Accessibility step
 
     func requestAccessibility() {
+        guard OnboardingFlow.canHandleUserAction(
+            isRunning: isRunning,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else { return }
         recoverFromSystemSuspendIfNeeded()
         onLowerForExternalFlow?()
         (NSApp.delegate as? AppDelegate)?.requestAccessibility()
@@ -1023,6 +1054,7 @@ final class OnboardingModel: ObservableObject {
     // MARK: Keys
 
     private func shouldHandleKeyEvent(_ event: NSEvent) -> Bool {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return false }
         guard let hostWindow else { return true }
         guard event.window === hostWindow, hostWindow.isKeyWindow else { return false }
         guard hostWindow.attachedSheet == nil, hostWindow.sheets.isEmpty else { return false }
@@ -1057,6 +1089,7 @@ final class OnboardingModel: ObservableObject {
 
     /// Returns true when the key was consumed.
     private func handleKey(_ event: NSEvent) -> Bool {
+        guard OnboardingFlow.canHandleUserAction(isRunning: isRunning) else { return false }
         recoverFromSystemSuspendIfNeeded()
         let code = Int(event.keyCode)
         let hasCommand = event.modifierFlags.contains(.command)

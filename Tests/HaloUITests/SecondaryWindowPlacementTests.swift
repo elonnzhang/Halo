@@ -1370,6 +1370,42 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         }
         XCTAssertEqual(dismissCases, 4)
 
+        // canEditToolSheetControls (2x2 = 4 combinations)
+        var editControlsCases = 0
+        for isGenerating in [false, true] {
+            for isPresentingModalPanel in [false, true] {
+                editControlsCases += 1
+                let expected = !isGenerating && !isPresentingModalPanel
+                XCTAssertEqual(
+                    StudioWindowLifecyclePolicy.canEditToolSheetControls(
+                        isGenerating: isGenerating,
+                        isPresentingModalPanel: isPresentingModalPanel
+                    ),
+                    expected,
+                    "canEditToolSheetControls mismatch for isGenerating=\(isGenerating) isPresentingModalPanel=\(isPresentingModalPanel)"
+                )
+            }
+        }
+        XCTAssertEqual(editControlsCases, 4)
+
+        // canHandleToolSheetEscape (2x2 = 4 combinations)
+        var escapeCases = 0
+        for isGenerating in [false, true] {
+            for isPresentingModalPanel in [false, true] {
+                escapeCases += 1
+                let expected = !isPresentingModalPanel
+                XCTAssertEqual(
+                    StudioWindowLifecyclePolicy.canHandleToolSheetEscape(
+                        isGenerating: isGenerating,
+                        isPresentingModalPanel: isPresentingModalPanel
+                    ),
+                    expected,
+                    "canHandleToolSheetEscape mismatch for isGenerating=\(isGenerating) isPresentingModalPanel=\(isPresentingModalPanel)"
+                )
+            }
+        }
+        XCTAssertEqual(escapeCases, 4)
+
         // canRunToolFilePicker (2x2x2 = 8 combinations)
         var pickerStartCases = 0
         for isGenerating in [false, true] {

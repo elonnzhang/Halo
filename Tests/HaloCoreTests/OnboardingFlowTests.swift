@@ -869,6 +869,58 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(checked, 16)
     }
 
+    func testCanHandleUserActionExhaustive4CaseMatrixAndDefaultParameter() {
+        // Default parameter (`hasActiveModalWindow: false`)
+        XCTAssertTrue(OnboardingFlow.canHandleUserAction(isRunning: true))
+        XCTAssertFalse(OnboardingFlow.canHandleUserAction(isRunning: false))
+
+        let bools = [false, true]
+        var checked = 0
+        for isRunning in bools {
+            for hasActiveModalWindow in bools {
+                let expected = isRunning && !hasActiveModalWindow
+                let actual = OnboardingFlow.canHandleUserAction(
+                    isRunning: isRunning,
+                    hasActiveModalWindow: hasActiveModalWindow
+                )
+                XCTAssertEqual(
+                    actual,
+                    expected,
+                    "isRunning=\(isRunning) hasActiveModalWindow=\(hasActiveModalWindow)"
+                )
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 4)
+    }
+
+    func testAllowsAimWheelInteractionExhaustive16CaseMatrix() {
+        let bools = [false, true]
+        var checked = 0
+        for isRunning in bools {
+            for interactive in bools {
+                for isAimSettling in bools {
+                    for isSystemSuspended in bools {
+                        let expected = isRunning && interactive && !isAimSettling && !isSystemSuspended
+                        let actual = OnboardingFlow.allowsAimWheelInteraction(
+                            isRunning: isRunning,
+                            interactive: interactive,
+                            isAimSettling: isAimSettling,
+                            isSystemSuspended: isSystemSuspended
+                        )
+                        XCTAssertEqual(
+                            actual,
+                            expected,
+                            "isRunning=\(isRunning) interactive=\(interactive) isAimSettling=\(isAimSettling) isSystemSuspended=\(isSystemSuspended)"
+                        )
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 16)
+    }
+
     func testShouldRestoreOverlayLevelBlocksRestorationWhileDismissing() {
         XCTAssertTrue(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: false))
         XCTAssertFalse(OnboardingFlow.shouldRestoreOverlayLevel(isDismissing: true))

@@ -229,6 +229,20 @@ struct StudioToolSettings: View {
         )
     }
 
+    private var canEditToolSheetControls: Bool {
+        StudioWindowLifecyclePolicy.canEditToolSheetControls(
+            isGenerating: model.generating,
+            isPresentingModalPanel: model.isPresentingModalPanel
+        )
+    }
+
+    private var canHandleToolSheetEscape: Bool {
+        StudioWindowLifecyclePolicy.canHandleToolSheetEscape(
+            isGenerating: model.generating,
+            isPresentingModalPanel: model.isPresentingModalPanel
+        )
+    }
+
     private var allowLiveToolProbe: Bool {
         StudioToolProbePolicy.shouldRunToolProbe(
             isWindowOpen: model.isWindowOpen,
@@ -249,10 +263,11 @@ struct StudioToolSettings: View {
                 EmptyView()
             } trailing: {
                 Button("Done") {
-                    if canDismissToolSheet { dismiss() }
+                    guard canDismissToolSheet else { return }
+                    dismiss()
                 }
                 .compatGlassProminentButtonStyle()
-                .keyboardShortcut(modelFieldFocused ? nil : .defaultAction)
+                .keyboardShortcut((canDismissToolSheet && !modelFieldFocused) ? .defaultAction : nil)
                 .disabled(!canDismissToolSheet)
             }
             Divider()
@@ -273,7 +288,7 @@ struct StudioToolSettings: View {
                     } else { ProgressView().controlSize(.small) }
                     HStack(spacing: 8) {
                         Button("Detect again") {
-                            guard canDismissToolSheet else { return }
+                            guard canEditToolSheetControls else { return }
                             tools.detect(
                                 tools.provider,
                                 allowLiveProbe: allowLiveToolProbe,
@@ -281,11 +296,13 @@ struct StudioToolSettings: View {
                             )
                         }
                         .compatGlassButtonStyle()
-                        .disabled(!canDismissToolSheet)
+                        .disabled(!canEditToolSheetControls)
                         Button("Choose executable…") {
+                            guard canEditToolSheetControls else { return }
+                            let targetProvider = tools.provider
                             choose {
                                 tools.detect(
-                                    tools.provider,
+                                    targetProvider,
                                     custom: $0,
                                     allowLiveProbe: allowLiveToolProbe,
                                     retainIfDeferred: retainDeferredToolProbe
@@ -293,10 +310,10 @@ struct StudioToolSettings: View {
                             }
                         }
                         .compatGlassButtonStyle()
-                        .disabled(!canDismissToolSheet)
+                        .disabled(!canEditToolSheetControls)
                         if StudioCLI.trimmedNonEmpty(tools.customPath(for: tools.provider)) != nil {
                             Button("Clear") {
-                                guard canDismissToolSheet else { return }
+                                guard canEditToolSheetControls else { return }
                                 tools.detect(
                                     tools.provider,
                                     custom: "",
@@ -305,7 +322,7 @@ struct StudioToolSettings: View {
                                 )
                             }
                             .compatGlassButtonStyle()
-                            .disabled(!canDismissToolSheet)
+                            .disabled(!canEditToolSheetControls)
                             .accessibilityLabel(Text("Clear custom executable"))
                         }
                     }
@@ -329,20 +346,23 @@ struct StudioToolSettings: View {
                             if let trimmedImageTool = StudioCLI.trimmedNonEmpty(tools.imageTool) {
                                 fileLabel(trimmedImageTool)
                                 Button("Clear") {
-                                    guard canDismissToolSheet else { return }
+                                    guard canEditToolSheetControls else { return }
                                     tools.imageTool = ""
                                 }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.secondary)
                                 .controlSize(.small)
                                 .fixedSize()
-                                .disabled(!canDismissToolSheet)
+                                .disabled(!canEditToolSheetControls)
                                 .accessibilityLabel(Text("Clear sd-cli"))
                             }
-                            Button("Choose…") { choose { tools.imageTool = $0 } }
+                            Button("Choose…") {
+                                guard canEditToolSheetControls else { return }
+                                choose { tools.imageTool = $0 }
+                            }
                                 .compatGlassButtonStyle()
                                 .fixedSize()
-                                .disabled(!canDismissToolSheet)
+                                .disabled(!canEditToolSheetControls)
                         }
                     }
                     LabeledContent("Model file") {
@@ -350,20 +370,23 @@ struct StudioToolSettings: View {
                             if let trimmedModelFile = StudioCLI.trimmedNonEmpty(tools.modelFile) {
                                 fileLabel(trimmedModelFile)
                                 Button("Clear") {
-                                    guard canDismissToolSheet else { return }
+                                    guard canEditToolSheetControls else { return }
                                     tools.modelFile = ""
                                 }
                                 .buttonStyle(.borderless)
                                 .foregroundStyle(.secondary)
                                 .controlSize(.small)
                                 .fixedSize()
-                                .disabled(!canDismissToolSheet)
+                                .disabled(!canEditToolSheetControls)
                                 .accessibilityLabel(Text("Clear model file"))
                             }
-                            Button("Choose…") { choose { tools.modelFile = $0 } }
+                            Button("Choose…") {
+                                guard canEditToolSheetControls else { return }
+                                choose { tools.modelFile = $0 }
+                            }
                                 .compatGlassButtonStyle()
                                 .fixedSize()
-                                .disabled(!canDismissToolSheet)
+                                .disabled(!canEditToolSheetControls)
                         }
                     }
                 } header: {
@@ -373,31 +396,30 @@ struct StudioToolSettings: View {
                 }
             }
             .formStyle(.grouped)
-            .disabled(model.generating)
+            .disabled(!canEditToolSheetControls)
             if !model.message.isEmpty {
                 HStack {
                     Text(model.message).font(.callout).textSelection(.enabled)
                     Spacer()
                     if model.generating {
-                        Button("Cancel") { model.cancel() }
+                        Button("Cancel") {
+                            guard canHandleToolSheetEscape else { return }
+                            model.cancel()
+                        }
                             .compatGlassButtonStyle()
+                            .disabled(!canHandleToolSheetEscape)
                     }
                 }.padding(18)
             }
         }
         .frame(width: 540, height: 590)
-        .interactiveDismissDisabled(
-            !StudioWindowLifecyclePolicy.canDismissToolSheet(
-                isGenerating: model.generating,
-                isPresentingModalPanel: model.isPresentingModalPanel
-            )
-        )
+        .interactiveDismissDisabled(!canDismissToolSheet)
         .background {
             Button(action: handleEscape) {
                 Color.clear.frame(width: 1, height: 1)
             }
             .buttonStyle(.plain)
-            .keyboardShortcut(modelFieldFocused ? nil : .cancelAction)
+            .keyboardShortcut((canHandleToolSheetEscape && !modelFieldFocused) ? .cancelAction : nil)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -417,6 +439,11 @@ struct StudioToolSettings: View {
                 modelFieldFocused = false
             }
         }
+        .compatOnChange(of: model.isPresentingModalPanel) { presenting in
+            if presenting {
+                modelFieldFocused = false
+            }
+        }
         .compatOnChange(of: tools.provider) { provider in
             if provider != .codex {
                 modelFieldFocused = false
@@ -426,14 +453,12 @@ struct StudioToolSettings: View {
     }
 
     private func handleEscape() {
+        guard canHandleToolSheetEscape else { return }
         if model.generating {
             model.cancel()
         } else if modelFieldFocused {
             modelFieldFocused = false
-        } else if StudioWindowLifecyclePolicy.canDismissToolSheet(
-            isGenerating: model.generating,
-            isPresentingModalPanel: model.isPresentingModalPanel
-        ) {
+        } else if canDismissToolSheet {
             dismiss()
         }
     }

@@ -373,6 +373,30 @@ public struct OnboardingFlow: Equatable, Sendable {
         isRunning && !isSystemSuspended && isHostWindowKey && isAppActive
     }
 
+    /// Whether onboarding may process user-triggered actions (navigation,
+    /// trigger selection, wheel hits, or launching Practice / Accessibility
+    /// flows). Returns `false` before `start()`, after `stop()` (including
+    /// during the fade-out window), or when an app-modal window is open.
+    public static func canHandleUserAction(
+        isRunning: Bool,
+        hasActiveModalWindow: Bool = false
+    ) -> Bool {
+        isRunning && !hasActiveModalWindow
+    }
+
+    /// Whether the embedded Aim-step wheel should accept interactive pointer or
+    /// accessibility input. Disables interaction once `stop()` runs, when the
+    /// step isn't interactive, while an aim hit is settling, or while the
+    /// system is sleeping / locked.
+    public static func allowsAimWheelInteraction(
+        isRunning: Bool,
+        interactive: Bool,
+        isAimSettling: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isRunning && interactive && !isAimSettling && !isSystemSuspended
+    }
+
     /// Whether leaving the permission step should raise the fullscreen welcome
     /// overlay back to `.modalPanel`. Returns `false` once dismissal has begun
     /// so the fading overlay never flashes back over System Settings.

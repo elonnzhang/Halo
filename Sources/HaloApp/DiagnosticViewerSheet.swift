@@ -230,6 +230,31 @@ struct DiagnosticViewerSheet: View {
         )
     }
 
+    private var canInteractWithSheetControls: Bool {
+        DiagnosticSheetInteractionPolicy.canInteractWithSheetControls(
+            isPresentingSavePanel: isPresentingSavePanel,
+            isConfirmingClearUsage: confirmingClearUsage
+        )
+    }
+
+    private var canToggleConstellationPinForUI: Bool {
+        DiagnosticSheetInteractionPolicy.canToggleConstellationPin(
+            slotSource: prefs.slotSource,
+            canPerformForegroundSideEffect: canPerformDiagnosticForegroundSideEffectForUI,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isConfirmingClearUsage: confirmingClearUsage
+        )
+    }
+
+    private var canToggleConstellationPinLive: Bool {
+        DiagnosticSheetInteractionPolicy.canToggleConstellationPin(
+            slotSource: prefs.slotSource,
+            canPerformForegroundSideEffect: canPerformDiagnosticForegroundSideEffectLive,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isConfirmingClearUsage: confirmingClearUsage
+        )
+    }
+
     private func cancelInFlightExports() {
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportLogTaskID)
         let logHandle = exportLogHandle
@@ -412,6 +437,18 @@ struct DiagnosticViewerSheet: View {
                 cancelInFlightLogLoad()
             }
         }
+        .compatOnChange(of: confirmingClearUsage) { confirming in
+            if confirming {
+                pendingLogSearchFocus = false
+                logSearchFocused = false
+            }
+        }
+        .compatOnChange(of: isPresentingSavePanel) { presenting in
+            if presenting {
+                pendingLogSearchFocus = false
+                logSearchFocused = false
+            }
+        }
         .compatOnChange(of: constellationExpanded) { expanded in
             if !expanded {
                 selectedConstellationBundleID = nil
@@ -453,13 +490,20 @@ struct DiagnosticViewerSheet: View {
             EmptyView()
         } trailing: {
             HStack(spacing: 12) {
-                Picker("", selection: $selectedTab) {
+                Picker("", selection: Binding(
+                    get: { selectedTab },
+                    set: { next in
+                        guard canInteractWithSheetControls else { return }
+                        selectedTab = next
+                    }
+                )) {
                     Text("Ranking Insights").tag(Tab.insights)
                     Text("Activity Log").tag(Tab.log)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 240)
+                .disabled(!canInteractWithSheetControls)
 
                 HStack(spacing: 8) {
                     Button {
@@ -569,12 +613,14 @@ struct DiagnosticViewerSheet: View {
 
             HStack(spacing: 8) {
                 Button {
+                    guard canInteractWithSheetControls else { return }
                     refreshInsights(resetNameCache: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
+                .disabled(!canInteractWithSheetControls)
                 .help("Refresh")
                 .accessibilityLabel(Text("Refresh"))
 
@@ -658,9 +704,10 @@ struct DiagnosticViewerSheet: View {
         DisclosureGroup(isExpanded: $constellationExpanded) {
             AppConstellationView(
                 nodes: constellationNodes,
-                canTogglePin: prefs.slotSource == .usageAndPins,
+                canTogglePin: canToggleConstellationPinForUI,
                 pinnedBundleIDs: activePinnedBundleIDs,
                 onTogglePin: { bundleID in
+                    guard canToggleConstellationPinLive else { return }
                     prefs.togglePinInActiveProfile(bundleID: bundleID)
                 },
                 onSelectionChange: { bundleID in
@@ -999,7 +1046,13 @@ struct DiagnosticViewerSheet: View {
 
     private var logFilterBar: some View {
         HStack(spacing: 10) {
-            Picker("Category", selection: $selectedCategory) {
+            Picker("Category", selection: Binding(
+                get: { selectedCategory },
+                set: { next in
+                    guard canInteractWithSheetControls else { return }
+                    selectedCategory = next
+                }
+            )) {
                 Text("All").tag("")
                 Divider()
                 ForEach(availableCategories, id: \.self) { cat in
@@ -1008,8 +1061,15 @@ struct DiagnosticViewerSheet: View {
             }
             .labelsHidden()
             .frame(width: 132)
+            .disabled(!canInteractWithSheetControls)
 
-            Picker("Level", selection: $levelFilter) {
+            Picker("Level", selection: Binding(
+                get: { levelFilter },
+                set: { next in
+                    guard canInteractWithSheetControls else { return }
+                    levelFilter = next
+                }
+            )) {
                 Text("All").tag(LevelFilter.all)
                 Text("INFO+").tag(LevelFilter.infoPlus)
                 Text("ERROR").tag(LevelFilter.errorOnly)
@@ -1017,6 +1077,7 @@ struct DiagnosticViewerSheet: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 168)
+            .disabled(!canInteractWithSheetControls)
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -1025,18 +1086,26 @@ struct DiagnosticViewerSheet: View {
                 TextField("Filter log messages…", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
+                    .disabled(!canInteractWithSheetControls)
                     .focused($logSearchFocused)
                     .onAppear {
                         if pendingLogSearchFocus {
                             pendingLogSearchFocus = false
                             DispatchQueue.main.async {
-                                guard selectedTab == .log, !confirmingClearUsage else { return }
+                                guard DiagnosticSheetInteractionPolicy.shouldApplyDeferredLogSearchFocus(
+                                    isLogTabSelected: selectedTab == .log,
+                                    isSheetVisible: isSheetVisible,
+                                    isWindowOpen: isWindowCurrentlyOpen,
+                                    isPresentingSavePanel: isPresentingSavePanel,
+                                    isConfirmingClearUsage: confirmingClearUsage
+                                ), canPerformDiagnosticForegroundSideEffectLive else { return }
                                 logSearchFocused = true
                             }
                         }
                     }
                 if !searchText.isEmpty {
                     Button {
+                        guard canInteractWithSheetControls else { return }
                         searchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -1044,6 +1113,7 @@ struct DiagnosticViewerSheet: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .disabled(!canInteractWithSheetControls)
                     .help("Clear search")
                     .accessibilityLabel(Text("Clear search"))
                 }
@@ -1084,12 +1154,14 @@ struct DiagnosticViewerSheet: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                     Button("Reset filters") {
+                        guard canInteractWithSheetControls else { return }
                         selectedCategory = ""
                         levelFilter = .all
                         searchText = ""
                     }
                     .compatGlassButtonStyle()
                     .controlSize(.small)
+                    .disabled(!canInteractWithSheetControls)
                     .padding(.top, 2)
                 }
             }
@@ -1172,6 +1244,7 @@ struct DiagnosticViewerSheet: View {
                     ? NSLocalizedString("Show all log levels", comment: "Error count badge tooltip when active")
                     : NSLocalizedString("Filter errors only", comment: "Error count badge tooltip when inactive")
                 Button {
+                    guard canInteractWithSheetControls else { return }
                     levelFilter = isErrorFilterActive ? .all : .errorOnly
                 } label: {
                     Text(errorCountLabel(logSummary.errorCount))
@@ -1192,6 +1265,7 @@ struct DiagnosticViewerSheet: View {
                         )
                 }
                 .buttonStyle(.plain)
+                .disabled(!canInteractWithSheetControls)
                 .help(actionHint)
                 .accessibilityHint(Text(actionHint))
                 .accessibilityAddTraits(isErrorFilterActive ? .isSelected : [])
@@ -1229,12 +1303,14 @@ struct DiagnosticViewerSheet: View {
 
             HStack(spacing: 8) {
                 Button {
+                    guard canInteractWithSheetControls else { return }
                     refreshLogs()
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
+                .disabled(!canInteractWithSheetControls)
 
                 Button {
                     copyFilteredLogs(filtered)
@@ -1268,7 +1344,7 @@ struct DiagnosticViewerSheet: View {
         guard selectedTab == .insights,
               constellationExpanded,
               canHandleDiagnosticsKeyboardShortcut,
-              prefs.slotSource == .usageAndPins,
+              canToggleConstellationPinForUI,
               let selected = selectedConstellationBundleID
         else { return false }
         return constellationNodes.contains { $0.id == selected }
@@ -1281,13 +1357,16 @@ struct DiagnosticViewerSheet: View {
         guard !isKeyRepeat,
               canHandleDiagnosticsKeyboardShortcut,
               canToggleSelectedConstellationPin,
+              canToggleConstellationPinLive,
               let bundleID = selectedConstellationBundleID
         else { return }
         prefs.togglePinInActiveProfile(bundleID: bundleID)
     }
 
     private func focusLogSearch() {
-        guard canHandleDiagnosticsKeyboardShortcut else { return }
+        guard canHandleDiagnosticsKeyboardShortcut,
+              canPerformDiagnosticForegroundSideEffectLive
+        else { return }
         if selectedTab != .log {
             pendingLogSearchFocus = true
             selectedTab = .log

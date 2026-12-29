@@ -114,6 +114,7 @@ struct OnboardingRootView: View {
                     .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .disabled(!model.canHandleUserAction)
             }
         }
         .padding(.horizontal, 26)
@@ -132,6 +133,7 @@ struct OnboardingRootView: View {
                 .foregroundStyle(.primary.opacity(0.8))
                 .accessibilityLabel(Text("Back"))
                 .help(Text("Back"))
+                .disabled(!model.canHandleUserAction)
             }
             Spacer()
             if model.flow.isLast {
@@ -141,6 +143,7 @@ struct OnboardingRootView: View {
                         .font(.system(size: 13, weight: .medium))
                 }
                 .foregroundStyle(.primary.opacity(0.85))
+                .disabled(!model.canHandleUserAction)
             }
             PrimaryPill(
                 title: primaryTitle,
@@ -150,6 +153,7 @@ struct OnboardingRootView: View {
                 reduceMotion: reduceMotion,
                 action: model.next
             )
+            .disabled(!model.canHandleUserAction)
         }
         .compatGlassEffectContainer(spacing: 12)
         .padding(.horizontal, 26)
@@ -628,6 +632,7 @@ private struct TriggerStep: View {
                     }
                 }
             }
+            .disabled(!model.canHandleUserAction)
             .padding(.horizontal, 36)
 
             Label {
@@ -1278,6 +1283,7 @@ private struct PermissionStep: View {
                     Label("Grant Accessibility…", systemImage: "lock.open.fill")
                         .font(HaloFont.sectionTitle)
                 }
+                .disabled(!model.canHandleUserAction)
             }
             Spacer(minLength: 0)
         }

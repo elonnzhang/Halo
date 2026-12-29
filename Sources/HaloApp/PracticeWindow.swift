@@ -708,6 +708,14 @@ final class PracticeArenaModel: ObservableObject {
         )
     }
 
+    var canOpenRecordResetMenu: Bool {
+        PracticeSession.allowsRecordResetMenu(
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset,
+            hasFeedback: feedback != nil
+        )
+    }
+
     private var isRoundClockPaused: Bool {
         PracticeSession.shouldPauseRoundClock(
             isMiniaturized: isMiniaturized,
@@ -2987,15 +2995,15 @@ private struct PracticeBestStrip: View {
     private var recordOptionsMenu: some View {
         Menu {
             Button("Reset Current Mode Record", role: .destructive) {
-                guard pendingReset == nil else { return }
+                guard model.canOpenRecordResetMenu, pendingReset == nil else { return }
                 pendingReset = .currentMode(model.mode)
             }
-            .disabled(pendingReset != nil)
+            .disabled(!model.canOpenRecordResetMenu || pendingReset != nil)
             Button("Reset All Practice Records", role: .destructive) {
-                guard pendingReset == nil else { return }
+                guard model.canOpenRecordResetMenu, pendingReset == nil else { return }
                 pendingReset = .all
             }
-            .disabled(pendingReset != nil)
+            .disabled(!model.canOpenRecordResetMenu || pendingReset != nil)
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.system(size: 13, weight: .medium))
@@ -3003,6 +3011,7 @@ private struct PracticeBestStrip: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+        .disabled(!model.canOpenRecordResetMenu)
         .accessibilityLabel(Text("Record options"))
     }
 
@@ -3547,6 +3556,11 @@ private struct PracticeSummaryView: View {
             }
 
             let canPerformSummaryAction = model.canPerformSummaryAction
+            let canPerformSummaryShortcuts = PracticeSession.summaryShortcutsEnabled(
+                showsSummary: model.showsSummary,
+                isPaused: !model.isLiveRefreshAllowed,
+                isConfirmingReset: model.isConfirmingReset
+            )
 
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
@@ -3560,7 +3574,7 @@ private struct PracticeSummaryView: View {
                     .compatGlassProminentButtonStyle()
                     .controlSize(.large)
                     .disabled(!canPerformSummaryAction)
-                    .keyboardShortcut("r", modifiers: .command)
+                    .keyboardShortcut(canPerformSummaryShortcuts ? KeyboardShortcut("r", modifiers: .command) : nil)
                     .help(Text(verbatim: "\(NSLocalizedString("Play Again", comment: "Practice summary replay button")) (⌘R)"))
 
                     if isCompetitiveDrill {
@@ -3576,7 +3590,7 @@ private struct PracticeSummaryView: View {
                         .compatGlassButtonStyle()
                         .controlSize(.large)
                         .disabled(!canPerformSummaryAction)
-                        .keyboardShortcut("c", modifiers: .command)
+                        .keyboardShortcut(canPerformSummaryShortcuts ? KeyboardShortcut("c", modifiers: .command) : nil)
                         .help(Text(verbatim: "\(NSLocalizedString("Copy result", comment: "Practice summary copy result button")) (⌘C)"))
                     }
                 }
