@@ -1624,10 +1624,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 isRunning = NSRunningApplication.haloLiveInstance(forBundleID: activeArc.bundleID) != nil
             }
-            if activeArc.isAppRunning && !isRunning {
-                arc.cancelPendingFetches()
-            }
-            state.updateActiveArcRunningState(isRunning, forBundleID: activeArc.bundleID)
+            arc?.syncActiveArcRunningState(isRunning, forBundleID: activeArc.bundleID)
         }
     }
 
@@ -1995,6 +1992,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.slots = nextSlots
         }
         state.reconcileSelectionAndArcAfterSlotUpdate()
+        if let activeArc = state.activeArc {
+            let isRunning: Bool
+            if let matchingSlot = state.slots.first(where: { $0.app?.bundleID == activeArc.bundleID }) {
+                isRunning = matchingSlot.runState == .running
+            } else {
+                isRunning = NSRunningApplication.haloLiveInstance(forBundleID: activeArc.bundleID) != nil
+            }
+            arc?.syncActiveArcRunningState(isRunning, forBundleID: activeArc.bundleID)
+        }
 
         // Pre-warm cold wheel slot icons, uncached OKLCH identity colours, and
         // uncached localized display names off-main so `refreshSlotsBody()` never

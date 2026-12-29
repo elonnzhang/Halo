@@ -845,6 +845,29 @@ public final class HaloWindow {
         updateHover(forScreenCursor: NSEvent.mouseLocation)
     }
 
+    internal struct ArcPointerHitResolution: Equatable, Sendable {
+        let chip: Int?
+        let window: Int?
+        let clearSlotHover: Bool
+    }
+
+    internal static func resolveArcPointerHit(
+        rawChipIndex: Int?,
+        rawWindowIndex: Int?,
+        arc: ActiveArc
+    ) -> ArcPointerHitResolution {
+        if let rawChip = rawChipIndex {
+            if arc.isChipAvailable(at: rawChip) {
+                return ArcPointerHitResolution(chip: rawChip, window: nil, clearSlotHover: false)
+            }
+            return ArcPointerHitResolution(chip: nil, window: nil, clearSlotHover: true)
+        }
+        if let rawWindow = rawWindowIndex {
+            return ArcPointerHitResolution(chip: nil, window: rawWindow, clearSlotHover: false)
+        }
+        return ArcPointerHitResolution(chip: nil, window: nil, clearSlotHover: false)
+    }
+
     internal func updateHover(forScreenCursor mouse: CGPoint) {
         guard isWheelActivelyPresented, !state.isProfileMenuOpen else { return }
         // Panel frame is screen coords, y-up. The SwiftUI root inside the
@@ -875,14 +898,14 @@ public final class HaloWindow {
         // focus intact; real pointer movement hands focus back to the pointer
         // even off-chip/off-capsule.
         if let arc = state.activeArc {
-            let chipIdx = ActionArcGeometry.chipIndex(
+            let rawChipIdx = ActionArcGeometry.chipIndex(
                 forCenteredPoint: centered,
                 slotIndex: arc.slotIndex,
                 layout: layout,
                 chipCount: arc.chips.count
             )
-            let windowIdx: Int?
-            if chipIdx == nil && arc.windows.count >= 2 {
+            let rawWindowIdx: Int?
+            if rawChipIdx == nil && arc.windows.count >= 2 {
                 let angle = layout.bearingRadians(forSlot: arc.slotIndex)
                 let discRadius = layout.visibleOuterRadius
                 let chipCenters = (0..<arc.chips.count).map {
@@ -893,7 +916,7 @@ public final class HaloWindow {
                         chipCount: arc.chips.count
                     )
                 }
-                windowIdx = ArcWindowShelfLayout.windowIndex(
+                rawWindowIdx = ArcWindowShelfLayout.windowIndex(
                     forCenteredPoint: centered,
                     slotAngle: angle,
                     windowCount: arc.windows.count,
@@ -903,14 +926,23 @@ public final class HaloWindow {
                     chipCenters: chipCenters
                 )
             } else {
-                windowIdx = nil
+                rawWindowIdx = nil
             }
+            let resolution = Self.resolveArcPointerHit(
+                rawChipIndex: rawChipIdx,
+                rawWindowIndex: rawWindowIdx,
+                arc: arc
+            )
             state.updateArcPointer(
-                chip: chipIdx,
-                windowIndex: windowIdx,
+                chip: resolution.chip,
+                windowIndex: resolution.window,
                 pointerMoved: pointerMoved
             )
-            if chipIdx != nil || windowIdx != nil {
+            if resolution.clearSlotHover {
+                state.updateHover(slot: nil, pointerMoved: pointerMoved)
+                return
+            }
+            if resolution.chip != nil || resolution.window != nil {
                 return
             }
         }

@@ -2708,7 +2708,7 @@ final class LauncherInputRoutingTests: XCTestCase {
                             if inFlight || gridMode {
                                 expected = .deferRefresh
                             } else if activeDynamic {
-                                expected = wheelVisible ? .deferRefresh : .refreshSlots
+                                expected = wheelVisible ? .refreshRunStatesAndDeferEnvelope : .refreshSlots
                             } else if hasDynamic {
                                 expected = wheelVisible
                                     ? .refreshRunStatesAndDeferEnvelope

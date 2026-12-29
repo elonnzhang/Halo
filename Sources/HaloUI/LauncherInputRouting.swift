@@ -410,12 +410,36 @@ public enum LauncherSlotRefreshPolicy {
             return .deferRefresh
         }
         if activeProfileIsDynamic {
-            return isWheelVisible ? .deferRefresh : .refreshSlots
+            return isWheelVisible ? .refreshRunStatesAndDeferEnvelope : .refreshSlots
         }
         if hasDynamicProfile {
             return isWheelVisible ? .refreshRunStatesAndDeferEnvelope : .refreshEnvelopeAndRunStates
         }
         return .refreshRunStatesOnly
+    }
+}
+
+/// Pure metadata-fetch transition policy when an open Action Arc's target
+/// application changes running state in the background.
+public enum LauncherActionArcSyncPolicy {
+    public enum MetadataFetchAction: Equatable, Sendable {
+        case none
+        case cancelInFlight
+        case startFetches
+    }
+
+    public static func metadataFetchAction(
+        wasAppRunning: Bool,
+        isAppRunning: Bool,
+        axGranted: Bool
+    ) -> MetadataFetchAction {
+        if wasAppRunning && !isAppRunning {
+            return .cancelInFlight
+        }
+        if !wasAppRunning && isAppRunning && axGranted {
+            return .startFetches
+        }
+        return .none
     }
 }
 

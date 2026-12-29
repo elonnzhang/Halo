@@ -541,8 +541,12 @@ public struct RadialView: View {
         if !isPracticeMode, let arc = state.activeArc {
             if let chip = arcChipIndex(arc) {
                 guard arc.chips.indices.contains(chip) else { return }
-                let availableChip = arc.isChipAvailable(at: chip) ? chip : nil
-                state.updateArcPointer(chip: availableChip, windowIndex: nil, pointerMoved: true)
+                guard arc.isChipAvailable(at: chip) else {
+                    state.updateArcPointer(chip: nil, windowIndex: nil, pointerMoved: true)
+                    state.updateHover(slot: nil, pointerMoved: true)
+                    return
+                }
+                state.updateArcPointer(chip: chip, windowIndex: nil, pointerMoved: true)
                 return
             }
             if let winIdx = arcWindowIndex(arc) {

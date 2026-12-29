@@ -81,6 +81,14 @@ public struct ActionArcView: View {
         override ?? (prefsHighContrast || systemContrast == .increased)
     }
 
+    internal static func chipAccessibilityTraits(
+        isAvailable: Bool,
+        isHovered: Bool
+    ) -> AccessibilityTraits {
+        guard isAvailable else { return [] }
+        return isHovered ? [.isButton, .isSelected] : .isButton
+    }
+
     internal static func resolvedCanvasDiameter(
         override: CGFloat?,
         layoutTotalDiameter: CGFloat
@@ -352,7 +360,7 @@ public struct ActionArcView: View {
                 ? Text(verbatim: NSLocalizedString("Not running", comment: "Slot status subtitle"))
                 : Text(verbatim: "")
         )
-        .accessibilityAddTraits(isHovered ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(Self.chipAccessibilityTraits(isAvailable: !unavailable, isHovered: isHovered))
         .modifier(OptionalAccessibilityActivate(action: unavailable ? nil : onSelectChip.map { cb in { cb(idx) } }))
         .accessibilityHint(
             axGated

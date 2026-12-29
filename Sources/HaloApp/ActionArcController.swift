@@ -154,6 +154,10 @@ final class ActionArcController {
         cancelInFlightWindowRaise()
         state.showArc(arc)
         guard arc.axGranted, arc.isAppRunning, state.activeArc != nil else { return }
+        startMetadataFetches(for: arc)
+    }
+
+    private func startMetadataFetches(for arc: ActiveArc) {
         let switcher = windowSwitcher
         let bundleID = arc.bundleID
         let slotIndex = arc.slotIndex
@@ -168,6 +172,26 @@ final class ActionArcController {
             let windows = await switcher.switchableWindows(forBundleID: bundleID)
             guard !Task.isCancelled, let self else { return }
             self.state.updateActiveArcWindows(windows, forBundleID: bundleID, slotIndex: slotIndex)
+        }
+    }
+
+    func syncActiveArcRunningState(_ isRunning: Bool, forBundleID bundleID: String) {
+        guard let activeArc = state.activeArc, activeArc.bundleID == bundleID else { return }
+        let action = LauncherActionArcSyncPolicy.metadataFetchAction(
+            wasAppRunning: activeArc.isAppRunning,
+            isAppRunning: isRunning,
+            axGranted: activeArc.axGranted
+        )
+        if action == .cancelInFlight {
+            cancelInFlightFetches()
+        }
+        state.updateActiveArcRunningState(isRunning, forBundleID: bundleID)
+        if action == .startFetches,
+           let updatedArc = state.activeArc,
+           updatedArc.bundleID == bundleID,
+           updatedArc.isAppRunning {
+            cancelInFlightFetches()
+            startMetadataFetches(for: updatedArc)
         }
     }
 

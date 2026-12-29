@@ -668,7 +668,8 @@ struct ProfileImportPreviewSheet: View {
             statusPill(
                 systemImage: "bolt.circle.fill",
                 text: text,
-                color: breakdown.willAddCount > 0 ? .accentColor : .secondary
+                color: breakdown.willAddCount > 0 ? .accentColor : .secondary,
+                singleLine: breakdown.skippedExistingCount == 0
             )
             Spacer(minLength: 0)
         }
@@ -697,12 +698,15 @@ struct ProfileImportPreviewSheet: View {
                     .accessibilityHidden(true)
                 Text(entry.resolvedName)
                     .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: 8)
                 if entry.slotSource == .runningDockApps {
                     quietMetaPill(
                         systemImage: "dock.rectangle",
                         text: NSLocalizedString("Open apps", comment: "")
                     )
+                    .fixedSize()
                 } else {
                     metaBadge(
                         String(format: NSLocalizedString("%d slots", comment: ""), entry.slotCount),
@@ -713,7 +717,7 @@ struct ProfileImportPreviewSheet: View {
             }
 
             if entry.spatialMemoryMode || entry.displayTrigger != .any || !triggerBreakdown.isEmpty {
-                HStack(spacing: 6) {
+                FlowLayout(spacing: 6, lineSpacing: 6) {
                     if entry.spatialMemoryMode {
                         quietMetaPill(
                             systemImage: "scope",
@@ -781,7 +785,7 @@ struct ProfileImportPreviewSheet: View {
                 .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 8, lineSpacing: 6) {
                 statusPill(
                     systemImage: "checkmark.circle.fill",
                     text: String(
@@ -814,7 +818,8 @@ struct ProfileImportPreviewSheet: View {
                 statusPill(
                     systemImage: "bolt.circle.fill",
                     text: customActionBreakdownText(actionBreakdown),
-                    color: actionBreakdown.willAddCount > 0 ? .accentColor : .secondary
+                    color: actionBreakdown.willAddCount > 0 ? .accentColor : .secondary,
+                    singleLine: false
                 )
                 .help(Text("Custom actions are added only for apps that have none on this Mac. AppleScript actions are never imported."))
             }
@@ -903,10 +908,12 @@ struct ProfileImportPreviewSheet: View {
         Text(text)
             .font(HaloFont.micro)
             .foregroundStyle(tint)
+            .lineLimit(1)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(Capsule().fill(SettingsLayout.controlFill))
             .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+            .fixedSize()
     }
 
     private func quietMetaPill(systemImage: String, text: String, dimmed: Bool = false) -> some View {
@@ -917,6 +924,7 @@ struct ProfileImportPreviewSheet: View {
             Text(text)
                 .font(HaloFont.micro)
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 7)
@@ -924,17 +932,26 @@ struct ProfileImportPreviewSheet: View {
         .background(Capsule().fill(SettingsLayout.controlFill))
         .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
         .opacity(dimmed ? 0.6 : 1)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func statusPill(systemImage: String, text: String, color: Color) -> some View {
+    private func statusPill(
+        systemImage: String,
+        text: String,
+        color: Color,
+        singleLine: Bool = true
+    ) -> some View {
         HStack(spacing: 4) {
             Image(systemName: systemImage)
                 .font(.system(size: 10.5))
                 .accessibilityHidden(true)
             Text(text)
                 .font(HaloFont.micro)
+                .lineLimit(singleLine ? 1 : nil)
+                .truncationMode(.tail)
         }
         .foregroundStyle(color)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func customActionCountText(_ count: Int) -> String {

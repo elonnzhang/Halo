@@ -562,89 +562,157 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func insightsSummaryCard(_ report: UsageInsightsReport) -> some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Active scene")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 6) {
-                    if let tint = prefs.activeProfile.tint {
-                        Circle()
-                            .fill(tint.swiftUIColor)
-                            .frame(width: 8, height: 8)
-                    }
-                    Text(prefs.activeProfile.name)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                activeSceneSummaryColumn(enforceMinNameWidth: true)
+
+                Divider().frame(height: 28)
+
+                rankingSummaryColumn(report)
+
+                Spacer(minLength: 8)
+
+                metricBadge(
+                    title: "7-Day Activations",
+                    value: "\(report.totalActivations7d)",
+                    alignment: .trailing
+                )
+
+                metricBadge(
+                    title: "Tracked Apps",
+                    value: "\(report.trackedAppCount)",
+                    alignment: .trailing
+                )
+
+                summaryActionButtons(report)
             }
 
-            Divider().frame(height: 28)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    activeSceneSummaryColumn(enforceMinNameWidth: false)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Ranking")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                HStack(spacing: 6) {
-                    if prefs.activeProfile.isSpatialMemoryActive {
-                        modeBadge("Spatial memory mode")
-                    } else if prefs.slotSource == .runningDockApps {
-                        modeBadge("Open apps")
-                    } else {
-                        Text(frequencyLabel(report.frequencyProfile))
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(quotaSummary(for: report))
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    Divider().frame(height: 28)
+
+                    rankingSummaryColumn(report)
+
+                    Spacer(minLength: 8)
+
+                    summaryActionButtons(report)
+                }
+
+                Divider()
+
+                HStack(spacing: 20) {
+                    metricBadge(
+                        title: "7-Day Activations",
+                        value: "\(report.totalActivations7d)",
+                        alignment: .leading
+                    )
+
+                    metricBadge(
+                        title: "Tracked Apps",
+                        value: "\(report.trackedAppCount)",
+                        alignment: .leading
+                    )
+
+                    Spacer(minLength: 0)
                 }
             }
-
-            Spacer(minLength: 8)
-
-            metricBadge(
-                title: "7-Day Activations",
-                value: "\(report.totalActivations7d)"
-            )
-
-            metricBadge(
-                title: "Tracked Apps",
-                value: "\(report.trackedAppCount)"
-            )
-
-            HStack(spacing: 8) {
-                Button {
-                    guard canInteractWithSheetControls else { return }
-                    refreshInsights(resetNameCache: true)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
-                .disabled(!canInteractWithSheetControls)
-                .help("Refresh")
-                .accessibilityLabel(Text("Refresh"))
-
-                if report.trackedAppCount > 0 {
-                    Button {
-                        guard canInitiateClearUsageLive else { return }
-                        confirmingClearUsage = true
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .compatGlassButtonStyle()
-                    .controlSize(.small)
-                    .disabled(!canInitiateClearUsageForUI)
-                    .help("Clear 7-day usage…")
-                    .accessibilityLabel(Text("Clear 7-day usage…"))
-                }
-            }
-            .compatGlassEffectContainer(spacing: 8)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .settingsCardSurface(cornerRadius: SettingsRadius.secondaryCard)
+    }
+
+    private func activeSceneSummaryColumn(enforceMinNameWidth: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Active scene")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            HStack(spacing: 6) {
+                if let tint = prefs.activeProfile.tint {
+                    Circle()
+                        .fill(tint.swiftUIColor)
+                        .frame(width: 8, height: 8)
+                }
+                if enforceMinNameWidth {
+                    Text(prefs.activeProfile.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(
+                            minWidth: DiagnosticSummaryLayoutPolicy.singleRowSummaryMinSceneNameWidth,
+                            alignment: .leading
+                        )
+                } else {
+                    Text(prefs.activeProfile.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+        }
+    }
+
+    private func rankingSummaryColumn(_ report: UsageInsightsReport) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Ranking")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            HStack(spacing: 6) {
+                if prefs.activeProfile.isSpatialMemoryActive {
+                    modeBadge("Spatial memory mode")
+                } else if prefs.slotSource == .runningDockApps {
+                    modeBadge("Open apps")
+                } else {
+                    Text(frequencyLabel(report.frequencyProfile))
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                    Text(quotaSummary(for: report))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+        }
+    }
+
+    private func summaryActionButtons(_ report: UsageInsightsReport) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                guard canInteractWithSheetControls else { return }
+                refreshInsights(resetNameCache: true)
+            } label: {
+                Image(systemName: "arrow.clockwise")
+            }
+            .compatGlassButtonStyle()
+            .controlSize(.small)
+            .disabled(!canInteractWithSheetControls)
+            .help("Refresh")
+            .accessibilityLabel(Text("Refresh"))
+
+            if report.trackedAppCount > 0 {
+                Button {
+                    guard canInitiateClearUsageLive else { return }
+                    confirmingClearUsage = true
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .compatGlassButtonStyle()
+                .controlSize(.small)
+                .disabled(!canInitiateClearUsageForUI)
+                .help("Clear 7-day usage…")
+                .accessibilityLabel(Text("Clear 7-day usage…"))
+            }
+        }
+        .compatGlassEffectContainer(spacing: 8)
+        .fixedSize()
     }
 
     private func modeBadge(_ title: LocalizedStringKey) -> some View {
@@ -658,13 +726,21 @@ struct DiagnosticViewerSheet: View {
             .fixedSize()
     }
 
-    private func metricBadge(title: LocalizedStringKey, value: String) -> some View {
-        VStack(alignment: .trailing, spacing: 2) {
+    private func metricBadge(
+        title: LocalizedStringKey,
+        value: String,
+        alignment: HorizontalAlignment = .trailing
+    ) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
             Text(title)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
             Text(value)
                 .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
         }
         .accessibilityElement(children: .combine)
     }
@@ -1252,105 +1328,135 @@ struct DiagnosticViewerSheet: View {
     private func logFooterBar(filtered: [DiagnosticLogEntry]) -> some View {
         let logFileURL = HaloLog.logFileURL
 
-        return HStack(spacing: 10) {
-            Text(logCountSummary(shown: filtered.count, total: logEntries.count))
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            if logSummary.errorCount > 0 {
-                let isErrorFilterActive = levelFilter == .errorOnly
-                let actionHint = isErrorFilterActive
-                    ? NSLocalizedString("Show all log levels", comment: "Error count badge tooltip when active")
-                    : NSLocalizedString("Filter errors only", comment: "Error count badge tooltip when inactive")
-                Button {
-                    guard canInteractWithSheetControls else { return }
-                    levelFilter = isErrorFilterActive ? .all : .errorOnly
-                } label: {
-                    Text(errorCountLabel(logSummary.errorCount))
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(errorBadgeInk(isActive: isErrorFilterActive))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule()
-                                .fill(errorBadgeFill(isActive: isErrorFilterActive))
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    errorBadgeStroke(isActive: isErrorFilterActive),
-                                    lineWidth: colorSchemeContrast == .increased ? 1.0 : 0.75
-                                )
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(!canInteractWithSheetControls)
-                .help(actionHint)
-                .accessibilityHint(Text(actionHint))
-                .accessibilityAddTraits(isErrorFilterActive ? .isSelected : [])
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                logFooterMetadata(filtered: filtered, logFileURL: logFileURL)
+                Spacer(minLength: 8)
+                logFooterActionButtons(filtered: filtered)
             }
 
-            Text("·").foregroundStyle(.tertiary)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    logFooterMetadata(filtered: filtered, logFileURL: logFileURL)
+                    Spacer(minLength: 0)
+                }
 
-            Button {
-                guard canPerformDiagnosticForegroundSideEffectLive else { return }
-                let exists = DiagnosticLogParser.regularLogFileExists(at: logFileURL)
-                logFileExists = exists
-                if exists {
-                    NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    logFooterActionButtons(filtered: filtered)
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 10))
-                    Text(logFileURL.lastPathComponent)
-                        .font(.system(size: 11, design: .monospaced))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(.secondary)
-                .opacity(logFileExists ? 1 : 0.45)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(!logFileExists || !canPerformDiagnosticForegroundSideEffectForUI)
-            .help("Reveal in Finder")
-            .accessibilityLabel(
-                Text(verbatim: "\(NSLocalizedString("Reveal in Finder", comment: "")), \(logFileURL.lastPathComponent)")
-            )
-
-            Spacer()
-
-            HStack(spacing: 8) {
-                Button {
-                    guard canInteractWithSheetControls else { return }
-                    refreshLogs()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
-                .disabled(!canInteractWithSheetControls)
-
-                Button {
-                    copyFilteredLogs(filtered)
-                } label: {
-                    Label(justCopied ? "Copied" : "Copy", systemImage: justCopied ? "checkmark" : "doc.on.doc")
-                }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
-                .disabled(filtered.isEmpty || !canPerformDiagnosticForegroundSideEffectForUI)
-
-                Button("Export…") {
-                    exportFullLog()
-                }
-                .compatGlassButtonStyle()
-                .controlSize(.small)
-                .disabled(!canInitiateDiagnosticLogExportForUI)
-            }
-            .compatGlassEffectContainer(spacing: 8)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func logFooterMetadata(filtered: [DiagnosticLogEntry], logFileURL: URL) -> some View {
+        Text(logCountSummary(shown: filtered.count, total: logEntries.count))
+            .font(.system(size: 11).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+
+        if logSummary.errorCount > 0 {
+            let isErrorFilterActive = levelFilter == .errorOnly
+            let actionHint = isErrorFilterActive
+                ? NSLocalizedString("Show all log levels", comment: "Error count badge tooltip when active")
+                : NSLocalizedString("Filter errors only", comment: "Error count badge tooltip when inactive")
+            Button {
+                guard canInteractWithSheetControls else { return }
+                levelFilter = isErrorFilterActive ? .all : .errorOnly
+            } label: {
+                Text(errorCountLabel(logSummary.errorCount))
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(errorBadgeInk(isActive: isErrorFilterActive))
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule()
+                            .fill(errorBadgeFill(isActive: isErrorFilterActive))
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                errorBadgeStroke(isActive: isErrorFilterActive),
+                                lineWidth: colorSchemeContrast == .increased ? 1.0 : 0.75
+                            )
+                    )
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .disabled(!canInteractWithSheetControls)
+            .help(actionHint)
+            .accessibilityHint(Text(actionHint))
+            .accessibilityAddTraits(isErrorFilterActive ? .isSelected : [])
+            .fixedSize()
+        }
+
+        Text("·")
+            .foregroundStyle(.tertiary)
+            .fixedSize()
+
+        Button {
+            guard canPerformDiagnosticForegroundSideEffectLive else { return }
+            let exists = DiagnosticLogParser.regularLogFileExists(at: logFileURL)
+            logFileExists = exists
+            if exists {
+                NSWorkspace.shared.activateFileViewerSelecting([logFileURL])
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "folder")
+                    .font(.system(size: 10))
+                Text(logFileURL.lastPathComponent)
+                    .font(.system(size: 11, design: .monospaced))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+            .opacity(logFileExists ? 1 : 0.45)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!logFileExists || !canPerformDiagnosticForegroundSideEffectForUI)
+        .help("Reveal in Finder")
+        .accessibilityLabel(
+            Text(verbatim: "\(NSLocalizedString("Reveal in Finder", comment: "")), \(logFileURL.lastPathComponent)")
+        )
+        .fixedSize()
+    }
+
+    private func logFooterActionButtons(filtered: [DiagnosticLogEntry]) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                guard canInteractWithSheetControls else { return }
+                refreshLogs()
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .compatGlassButtonStyle()
+            .controlSize(.small)
+            .disabled(!canInteractWithSheetControls)
+
+            Button {
+                copyFilteredLogs(filtered)
+            } label: {
+                Label(justCopied ? "Copied" : "Copy", systemImage: justCopied ? "checkmark" : "doc.on.doc")
+            }
+            .compatGlassButtonStyle()
+            .controlSize(.small)
+            .disabled(filtered.isEmpty || !canPerformDiagnosticForegroundSideEffectForUI)
+
+            Button("Export…") {
+                exportFullLog()
+            }
+            .compatGlassButtonStyle()
+            .controlSize(.small)
+            .disabled(!canInitiateDiagnosticLogExportForUI)
+        }
+        .compatGlassEffectContainer(spacing: 8)
+        .fixedSize()
     }
 
     // MARK: - Actions & helpers
