@@ -1781,13 +1781,30 @@ final class StudioModel: ObservableObject {
         return types
     }
 
-    var canImport: Bool { !loading && !saving && !generating && !importing && !isPresentingModalPanel }
+    var canImport: Bool {
+        !loading
+            && !saving
+            && !generating
+            && !importing
+            && StudioWindowLifecyclePolicy.canPresentModalPanel(
+                isPresentingModalPanel: isPresentingModalPanel,
+                hasActiveModalWindow: false,
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isToolSheetPresented: toolSheet
+            )
+    }
 
     func importFile(_ kind: ImportKind) {
         guard canImport,
               StudioWindowLifecyclePolicy.canPresentModalPanel(
                   isPresentingModalPanel: isPresentingModalPanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil
+                  hasActiveModalWindow: NSApp?.modalWindow != nil,
+                  isWindowOpen: isWindowOpen,
+                  isMiniaturized: isMiniaturized,
+                  isSystemSuspended: isSystemSuspended,
+                  isToolSheetPresented: toolSheet
               ) else { return }
         settleAndInvalidateActiveWidgetDrag()
         let targetProfile = profileID
@@ -1901,7 +1918,11 @@ final class StudioModel: ObservableObject {
             isImporting: importing,
             isExporting: exporting,
             isPresentingModalPanel: isPresentingModalPanel,
-            hasActiveModalWindow: NSApp?.modalWindow != nil
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
         ) else { return }
         let targetProfile = profileID
         guard let profile = prefs.profiles.first(where: { $0.id == targetProfile }) else { return }

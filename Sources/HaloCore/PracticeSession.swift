@@ -805,56 +805,67 @@ public struct PracticeSession: Equatable, Sendable {
     }
 
     /// Whether Practice Arena may emit VoiceOver announcements right now.
-    /// Returns `false` while paused (Dock-miniaturized or system-suspended) so
-    /// announcements never leak into the lock screen or Dock.
-    public static func shouldAnnounce(isPaused: Bool) -> Bool {
-        !isPaused
+    /// Returns `false` while paused (Dock-miniaturized or system-suspended) or
+    /// while a reset-confirmation dialog is open so announcements never leak
+    /// into the lock screen, Dock, or on top of the modal dialog.
+    public static func shouldAnnounce(
+        isPaused: Bool,
+        isConfirmingReset: Bool = false
+    ) -> Bool {
+        !isPaused && !isConfirmingReset
     }
 
     /// Whether Practice Arena is in a clean idle/unavailable state that can
     /// safely refresh its wheel snapshot without disrupting an active run,
-    /// feedback animation, or completed summary screen.
+    /// feedback animation, completed summary screen, or open reset-confirmation
+    /// dialog.
     public static func canRefreshIdleSession(
         isMidRound: Bool,
         showsSummary: Bool,
-        hasFeedback: Bool
+        hasFeedback: Bool,
+        isConfirmingReset: Bool = false
     ) -> Bool {
-        !isMidRound && !showsSummary && !hasFeedback
+        !isMidRound && !showsSummary && !hasFeedback && !isConfirmingReset
     }
 
     /// Whether Practice Arena should auto-refresh its wheel snapshot when open
     /// Dock apps change. Applies only to `.runningDockApps` profiles and never
-    /// disrupts an in-progress run, feedback animation, completed summary, or
-    /// paused (miniaturized/suspended) window.
+    /// disrupts an in-progress run, feedback animation, completed summary,
+    /// paused (miniaturized/suspended) window, or open reset-confirmation dialog.
     public static func shouldAutoRefreshRunningDock(
         slotSource: ProfileSlotSource,
         isMidRound: Bool,
         showsSummary: Bool,
         hasFeedback: Bool,
-        isPaused: Bool = false
+        isPaused: Bool = false,
+        isConfirmingReset: Bool = false
     ) -> Bool {
         !isPaused && slotSource == .runningDockApps && canRefreshIdleSession(
             isMidRound: isMidRound,
             showsSummary: showsSummary,
-            hasFeedback: hasFeedback
+            hasFeedback: hasFeedback,
+            isConfirmingReset: isConfirmingReset
         )
     }
 
     /// Whether Practice Arena should auto-refresh its wheel snapshot when
     /// 7-day usage history is cleared. Applies only to `.usageAndPins`
     /// profiles and never disrupts an in-progress run, feedback animation,
-    /// completed summary, or paused (miniaturized/suspended) window.
+    /// completed summary, paused (miniaturized/suspended) window, or open
+    /// reset-confirmation dialog.
     public static func shouldAutoRefreshUsageReset(
         slotSource: ProfileSlotSource,
         isMidRound: Bool,
         showsSummary: Bool,
         hasFeedback: Bool,
-        isPaused: Bool = false
+        isPaused: Bool = false,
+        isConfirmingReset: Bool = false
     ) -> Bool {
         !isPaused && slotSource == .usageAndPins && canRefreshIdleSession(
             isMidRound: isMidRound,
             showsSummary: showsSummary,
-            hasFeedback: hasFeedback
+            hasFeedback: hasFeedback,
+            isConfirmingReset: isConfirmingReset
         )
     }
 
@@ -868,14 +879,16 @@ public struct PracticeSession: Equatable, Sendable {
         isMidRound: Bool,
         showsSummary: Bool,
         hasFeedback: Bool,
-        isPaused: Bool = false
+        isPaused: Bool = false,
+        isConfirmingReset: Bool = false
     ) -> Bool {
         shouldAutoRefreshRunningDock(
             slotSource: slotSource,
             isMidRound: isMidRound,
             showsSummary: showsSummary,
             hasFeedback: hasFeedback,
-            isPaused: isPaused
+            isPaused: isPaused,
+            isConfirmingReset: isConfirmingReset
         ) && previousBundleIDs != updatedBundleIDs
     }
 
@@ -955,18 +968,21 @@ public struct PracticeSession: Equatable, Sendable {
     /// Whether newly resolved identity colors (from off-main extraction or the
     /// shared identity-color cache) may hydrate an active Color Memory session.
     /// Allowed only before any round is answered (`!isMidRound && attemptCount == 0`),
-    /// while neither the summary screen nor answer feedback is visible.
+    /// while neither the summary screen, answer feedback, nor reset-confirmation
+    /// dialog is visible.
     public static func shouldHydrateColorMemorySession(
         resolvedColorCount: Int,
         isMidRound: Bool,
         attemptCount: Int,
         showsSummary: Bool,
-        hasFeedback: Bool
+        hasFeedback: Bool,
+        isConfirmingReset: Bool = false
     ) -> Bool {
         resolvedColorCount > 0
             && !isMidRound
             && attemptCount == 0
             && !showsSummary
             && !hasFeedback
+            && !isConfirmingReset
     }
 }

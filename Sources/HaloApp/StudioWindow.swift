@@ -538,7 +538,11 @@ private struct StudioEditor: View {
             isImporting: model.importing,
             isExporting: model.exporting,
             isPresentingModalPanel: model.isPresentingModalPanel,
-            hasActiveModalWindow: false
+            hasActiveModalWindow: false,
+            isWindowOpen: model.isWindowOpen,
+            isMiniaturized: model.isMiniaturized,
+            isSystemSuspended: model.isSystemSuspended,
+            isToolSheetPresented: model.toolSheet
         )
         return HStack(spacing: 12) {
             Picker("Profile", selection: Binding(get: { model.profileID }, set: model.selectProfile)) {

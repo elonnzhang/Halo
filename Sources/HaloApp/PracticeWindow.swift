@@ -713,6 +713,12 @@ final class PracticeArenaModel: ObservableObject {
             }
         }
         syncRoundClockPauseTransition(wasPaused: wasClockPaused)
+        if !confirming && isLiveRefreshAllowed {
+            let didRestartSession = flushDeferredRefreshesOnResume()
+            if !didRestartSession {
+                flushPendingAnnouncementOnResume()
+            }
+        }
     }
 
     private func syncRoundClockPauseTransition(wasPaused: Bool) {
@@ -743,7 +749,10 @@ final class PracticeArenaModel: ObservableObject {
 
     @discardableResult
     func flushPendingAnnouncementOnResume() -> Bool {
-        guard PracticeSession.shouldAnnounce(isPaused: !isLiveRefreshAllowed),
+        guard PracticeSession.shouldAnnounce(
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset
+        ),
               canAnnounce(),
               let pending = pendingAnnouncementOnResume
         else { return false }
@@ -809,12 +818,16 @@ final class PracticeArenaModel: ObservableObject {
         guard isLiveRefreshAllowed else { return false }
 
         if !prefs.profiles.contains(where: { $0.id == practicedProfileID }) {
-            practicedProfileID = prefs.activeProfileID
-            start(mode: mode, announce: false)
-            return true
+            if isConfirmingReset {
+                pendingProfileSync = true
+            } else {
+                practicedProfileID = prefs.activeProfileID
+                start(mode: mode, announce: false)
+                return true
+            }
         }
 
-        if pendingProfileSync {
+        if pendingProfileSync, !isConfirmingReset {
             pendingProfileSync = false
             let current = practicedProfile
             if profileName != current.name {
@@ -831,14 +844,17 @@ final class PracticeArenaModel: ObservableObject {
         }
 
         if pendingProfileOrSessionRefresh {
-            pendingProfileOrSessionRefresh = false
             if PracticeSession.canRefreshIdleSession(
                 isMidRound: isMidRound,
                 showsSummary: showsSummary,
-                hasFeedback: feedback != nil
+                hasFeedback: feedback != nil,
+                isConfirmingReset: isConfirmingReset
             ) {
+                pendingProfileOrSessionRefresh = false
                 start(mode: mode, announce: false)
                 return true
+            } else if !isConfirmingReset {
+                pendingProfileOrSessionRefresh = false
             }
         }
 
@@ -856,7 +872,7 @@ final class PracticeArenaModel: ObservableObject {
             pendingRunningStateRefresh = false
             refreshRunningStatesForCurrentSlots()
         }
-        if pendingIconOrColorWarmup {
+        if pendingIconOrColorWarmup, !isConfirmingReset {
             pendingIconOrColorWarmup = false
             scheduleIconAndColorWarmupIfNeeded(for: practicedProfile)
         }
@@ -1135,6 +1151,11 @@ final class PracticeArenaModel: ObservableObject {
                 profileID: targetProfileID
             )
         }
+        if mode == .colorMemory, visuals.map(\.target) != session.slots {
+            hydrateColorMemorySessionIfPossible(
+                resolvedColorCount: visuals.filter { $0.target.hasChromaticColor }.count
+            )
+        }
         guard !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty else { return }
 
         let warmupGeneration = iconWarmupGeneration
@@ -1273,14 +1294,19 @@ final class PracticeArenaModel: ObservableObject {
             visuals = refreshedVisuals
         }
 
-        if mode == .colorMemory,
-           PracticeSession.shouldHydrateColorMemorySession(
-               resolvedColorCount: resolvedBySlot.count,
-               isMidRound: isMidRound,
-               attemptCount: session.attempts.count,
-               showsSummary: showsSummary,
-               hasFeedback: feedback != nil
-           ) {
+        hydrateColorMemorySessionIfPossible(resolvedColorCount: resolvedBySlot.count)
+    }
+
+    private func hydrateColorMemorySessionIfPossible(resolvedColorCount: Int) {
+        guard mode == .colorMemory else { return }
+        if PracticeSession.shouldHydrateColorMemorySession(
+            resolvedColorCount: resolvedColorCount,
+            isMidRound: isMidRound,
+            attemptCount: session.attempts.count,
+            showsSummary: showsSummary,
+            hasFeedback: feedback != nil,
+            isConfirmingReset: isConfirmingReset
+        ) {
             let hydratedTargets = visuals.map(\.target)
             if hydratedTargets != session.slots {
                 let wasUnavailable = session.unavailableReason != nil
@@ -1293,6 +1319,17 @@ final class PracticeArenaModel: ObservableObject {
                     announceCurrentTarget()
                 }
             }
+        } else if isConfirmingReset,
+                  PracticeSession.shouldHydrateColorMemorySession(
+                      resolvedColorCount: resolvedColorCount,
+                      isMidRound: isMidRound,
+                      attemptCount: session.attempts.count,
+                      showsSummary: showsSummary,
+                      hasFeedback: feedback != nil,
+                      isConfirmingReset: false
+                  ),
+                  visuals.map(\.target) != session.slots {
+            pendingIconOrColorWarmup = true
         }
     }
 
@@ -1334,7 +1371,11 @@ final class PracticeArenaModel: ObservableObject {
             return
         }
         guard let updated else {
-            selectProfile(prefs.activeProfileID)
+            if isConfirmingReset {
+                pendingProfileSync = true
+            } else {
+                selectProfile(prefs.activeProfileID)
+            }
             return
         }
         if profileName != updated.name {
@@ -1350,14 +1391,24 @@ final class PracticeArenaModel: ObservableObject {
         if PracticeSession.canRefreshIdleSession(
             isMidRound: isMidRound,
             showsSummary: showsSummary,
-            hasFeedback: feedback != nil
+            hasFeedback: feedback != nil,
+            isConfirmingReset: isConfirmingReset
         ) {
             start(mode: mode)
+        } else if isConfirmingReset,
+                  PracticeSession.canRefreshIdleSession(
+                      isMidRound: isMidRound,
+                      showsSummary: showsSummary,
+                      hasFeedback: feedback != nil,
+                      isConfirmingReset: false
+                  ) {
+            pendingProfileOrSessionRefresh = true
         }
     }
 
     /// Refresh snapshot when reopening the Practice window unless a run is
-    /// already mid-progress, showing feedback, or displaying the completed summary.
+    /// already mid-progress, showing feedback, displaying the completed summary,
+    /// or presenting the reset-confirmation dialog.
     func refreshIfNotMidRound(announce shouldAnnounce: Bool = true) {
         guard isLiveRefreshAllowed else {
             pendingProfileOrSessionRefresh = true
@@ -1366,8 +1417,20 @@ final class PracticeArenaModel: ObservableObject {
         guard PracticeSession.canRefreshIdleSession(
             isMidRound: isMidRound,
             showsSummary: showsSummary,
-            hasFeedback: feedback != nil
-        ) else { return }
+            hasFeedback: feedback != nil,
+            isConfirmingReset: isConfirmingReset
+        ) else {
+            if isConfirmingReset,
+               PracticeSession.canRefreshIdleSession(
+                   isMidRound: isMidRound,
+                   showsSummary: showsSummary,
+                   hasFeedback: feedback != nil,
+                   isConfirmingReset: false
+               ) {
+                pendingProfileOrSessionRefresh = true
+            }
+            return
+        }
         start(mode: mode, announce: shouldAnnounce)
     }
 
@@ -1394,8 +1457,22 @@ final class PracticeArenaModel: ObservableObject {
                 isMidRound: isMidRound,
                 showsSummary: showsSummary,
                 hasFeedback: feedback != nil,
-                isPaused: !isLiveRefreshAllowed
-            ) else { return }
+                isPaused: !isLiveRefreshAllowed,
+                isConfirmingReset: isConfirmingReset
+            ) else {
+                if isConfirmingReset,
+                   PracticeSession.shouldAutoRefreshRunningDock(
+                       slotSource: practicedProfile.slotSource,
+                       isMidRound: isMidRound,
+                       showsSummary: showsSummary,
+                       hasFeedback: feedback != nil,
+                       isPaused: !isLiveRefreshAllowed,
+                       isConfirmingReset: false
+                   ) {
+                    pendingProfileOrSessionRefresh = true
+                }
+                return
+            }
 
             if snapshotProvider != nil {
                 let resolved = resolveCurrentWheelSnapshot()
@@ -1406,7 +1483,8 @@ final class PracticeArenaModel: ObservableObject {
                     isMidRound: isMidRound,
                     showsSummary: showsSummary,
                     hasFeedback: feedback != nil,
-                    isPaused: !isLiveRefreshAllowed
+                    isPaused: !isLiveRefreshAllowed,
+                    isConfirmingReset: isConfirmingReset
                 ) else { return }
                 start(mode: mode, announce: session.isUnavailable, precomputedSnapshot: resolved)
                 return
@@ -1603,8 +1681,22 @@ final class PracticeArenaModel: ObservableObject {
             isMidRound: isMidRound,
             showsSummary: showsSummary,
             hasFeedback: feedback != nil,
-            isPaused: !isLiveRefreshAllowed
-        ) else { return }
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset
+        ) else {
+            if isConfirmingReset,
+               PracticeSession.shouldAutoRefreshUsageReset(
+                   slotSource: practicedProfile.slotSource,
+                   isMidRound: isMidRound,
+                   showsSummary: showsSummary,
+                   hasFeedback: feedback != nil,
+                   isPaused: !isLiveRefreshAllowed,
+                   isConfirmingReset: false
+               ) {
+                pendingProfileOrSessionRefresh = true
+            }
+            return
+        }
         start(mode: mode, announce: false)
     }
 
@@ -1656,7 +1748,8 @@ final class PracticeArenaModel: ObservableObject {
                 isMidRound: self.isMidRound,
                 showsSummary: self.showsSummary,
                 hasFeedback: self.feedback != nil,
-                isPaused: !self.isLiveRefreshAllowed
+                isPaused: !self.isLiveRefreshAllowed,
+                isConfirmingReset: self.isConfirmingReset
             ) {
                 self.start(
                     mode: self.mode,
@@ -1669,7 +1762,8 @@ final class PracticeArenaModel: ObservableObject {
                           isMidRound: self.isMidRound,
                           showsSummary: self.showsSummary,
                           hasFeedback: self.feedback != nil,
-                          isPaused: !self.isLiveRefreshAllowed
+                          isPaused: !self.isLiveRefreshAllowed,
+                          isConfirmingReset: self.isConfirmingReset
                       ) {
                 if !wasUnavailable {
                     self.roundClock.start(
@@ -1679,6 +1773,37 @@ final class PracticeArenaModel: ObservableObject {
                 }
                 if announceIfChanged || !wasUnavailable {
                     self.announceCurrentTarget(priority: .medium)
+                }
+            } else if self.isConfirmingReset {
+                if PracticeSession.shouldApplyRunningDockRefresh(
+                    slotSource: self.practicedProfile.slotSource,
+                    previousBundleIDs: previousBundleIDs,
+                    updatedBundleIDs: updatedBundleIDs,
+                    isMidRound: self.isMidRound,
+                    showsSummary: self.showsSummary,
+                    hasFeedback: self.feedback != nil,
+                    isPaused: !self.isLiveRefreshAllowed,
+                    isConfirmingReset: false
+                ) {
+                    self.pendingProfileOrSessionRefresh = true
+                } else if wasInitialNil,
+                          PracticeSession.shouldAutoRefreshRunningDock(
+                              slotSource: self.practicedProfile.slotSource,
+                              isMidRound: self.isMidRound,
+                              showsSummary: self.showsSummary,
+                              hasFeedback: self.feedback != nil,
+                              isPaused: !self.isLiveRefreshAllowed,
+                              isConfirmingReset: false
+                          ) {
+                    if !wasUnavailable {
+                        self.roundClock.start(
+                            at: ProcessInfo.processInfo.systemUptime,
+                            isPaused: self.isRoundClockPaused
+                        )
+                    }
+                    if announceIfChanged || !wasUnavailable {
+                        self.announceCurrentTarget(priority: .medium)
+                    }
                 }
             }
         }
@@ -1893,7 +2018,10 @@ final class PracticeArenaModel: ObservableObject {
         guard !session.isCompleted, !session.isUnavailable, let target = session.currentTarget else {
             return
         }
-        guard PracticeSession.shouldAnnounce(isPaused: !isLiveRefreshAllowed) else {
+        guard PracticeSession.shouldAnnounce(
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset
+        ) else {
             pendingAnnouncementOnResume = .target(priority: priority)
             return
         }
@@ -1917,7 +2045,10 @@ final class PracticeArenaModel: ObservableObject {
 
     private func announcePracticeComplete(priority: NSAccessibilityPriorityLevel = .medium) {
         guard showsSummary else { return }
-        guard PracticeSession.shouldAnnounce(isPaused: !isLiveRefreshAllowed) else {
+        guard PracticeSession.shouldAnnounce(
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset
+        ) else {
             pendingAnnouncementOnResume = .complete
             return
         }
@@ -1932,7 +2063,10 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     private func announce(_ message: String, priority: NSAccessibilityPriorityLevel = .high) {
-        guard PracticeSession.shouldAnnounce(isPaused: !isLiveRefreshAllowed),
+        guard PracticeSession.shouldAnnounce(
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset
+        ),
               canAnnounce(),
               !message.isEmpty,
               let app = NSApp

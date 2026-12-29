@@ -1703,5 +1703,237 @@ final class AppIconResolverCacheTests: XCTestCase {
         )
         XCTAssertEqual(state.withLock { $0.calls }, 3)
     }
+
+    // MARK: - Batch 275 / Wave-123: Healthy-path negative-cache epoch hygiene
+
+    func test_boundedCache_clearPositiveEvictsAndAdvancesEpochOnlyWhenPresentOrConcurrentLoad() {
+        let cache = AppIconResolver.BoundedCache<TimeInterval>(
+            countLimit: 8,
+            totalCostLimit: 0,
+            maxKeyEpochs: 4
+        )
+
+        // Start a concurrent load for an unrelated missing key "missing".
+        let missingEpoch = cache.beginLoad(forKey: "missing")
+        XCTAssertEqual(cache.activeLoadCount, 1)
+
+        // Healthy resolutions for > maxKeyEpochs distinct absent keys must NOT touch
+        // keyEpochs or trigger a globalEpoch collapse.
+        for i in 0..<(cache.maxKeyEpochs * 4) {
+            let key = "healthy-\(i)"
+            _ = cache.beginLoad(forKey: key)
+            cache.clearPositive(forKey: key, activeLoadThreshold: 1)
+            cache.endLoad(forKey: key)
+            cache.clearPositive(forKey: key, activeLoadThreshold: 0)
+        }
+        XCTAssertEqual(cache.trackedKeyEpochCount, 0)
+        XCTAssertEqual(cache.activeLoadCount, 1)
+        XCTAssertEqual(cache.epoch(forKey: "missing"), missingEpoch)
+
+        // Unrelated missing key still commits cleanly with its original epoch.
+        XCTAssertTrue(cache.setValue(999.0, forKey: "missing", ifEpoch: missingEpoch))
+        cache.endLoad(forKey: "missing")
+        XCTAssertEqual(cache.activeLoadCount, 0)
+        XCTAssertEqual(cache.value(forKey: "missing"), 999.0)
+
+        // 2. When a key WAS present in missingCache (previously missing, now installed),
+        // clearPositive MUST evict it and advance its epoch.
+        let installedOldEpoch = cache.epoch(forKey: "missing")
+        cache.clearPositive(forKey: "missing", activeLoadThreshold: 0)
+        XCTAssertNil(cache.value(forKey: "missing"))
+        XCTAssertGreaterThan(cache.epoch(forKey: "missing"), installedOldEpoch)
+        XCTAssertFalse(cache.setValue(1000.0, forKey: "missing", ifEpoch: installedOldEpoch))
+
+        // 3. Absent key with a concurrent active load:
+        //    - Two active loads + threshold 1 -> advances epoch so stale load cannot write.
+        let raceEpoch1 = cache.beginLoad(forKey: "race")
+        _ = cache.beginLoad(forKey: "race")
+        cache.clearPositive(forKey: "race", activeLoadThreshold: 1)
+        cache.endLoad(forKey: "race")
+        XCTAssertGreaterThan(cache.epoch(forKey: "race"), raceEpoch1)
+        XCTAssertFalse(cache.setValue(1001.0, forKey: "race", ifEpoch: raceEpoch1))
+        cache.endLoad(forKey: "race")
+        XCTAssertEqual(cache.activeLoadCount, 0)
+
+        //    - One active load + threshold 0 (e.g. explicit URL path) -> advances epoch too.
+        let raceEpoch2 = cache.beginLoad(forKey: "raceExplicit")
+        cache.clearPositive(forKey: "raceExplicit", activeLoadThreshold: 0)
+        XCTAssertGreaterThan(cache.epoch(forKey: "raceExplicit"), raceEpoch2)
+        XCTAssertFalse(cache.setValue(1002.0, forKey: "raceExplicit", ifEpoch: raceEpoch2))
+        cache.endLoad(forKey: "raceExplicit")
+        XCTAssertEqual(cache.activeLoadCount, 0)
+    }
+
+    func test_negativeCache_healthyResolutionsBeyondMaxKeyEpochsDoNotCollapseGlobalEpoch() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let maxEpochs = AppIconResolver._missingCacheMaxKeyEpochsForTests()
+        let healthyCount = maxEpochs + 64
+        let missingProbe = "com.halo.tests.healthyStorm.missing.\(UUID().uuidString)"
+
+        let state = OSAllocatedUnfairLock(initialState: (
+            now: TimeInterval(2000.0),
+            missingCalls: 0,
+            healthyCalls: 0
+        ))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { key in
+                if key == missingProbe {
+                    let callNumber = state.withLock { s -> Int in
+                        s.missingCalls += 1
+                        return s.missingCalls
+                    }
+                    if callNumber == 1 {
+                        // While `missingProbe` is concurrently in flight, resolve > maxKeyEpochs
+                        // distinct healthy apps across applicationURL, prefetchIcon, and cgIcon.
+                        for i in 0..<healthyCount {
+                            let healthyKey = "com.halo.tests.healthyStorm.app.\(i)"
+                            let resolved = AppIconResolver.applicationURL(for: healthyKey)
+                            XCTAssertEqual(resolved, finderURL)
+                        }
+                        AppIconResolver.prefetchIcon(
+                            bundleID: "com.halo.tests.healthyStorm.explicitPrefetch",
+                            url: finderURL
+                        )
+                        _ = AppIconResolver.cgIcon(
+                            for: "com.halo.tests.healthyStorm.explicitCG",
+                            url: finderURL
+                        )
+                    }
+                    return nil
+                }
+                state.withLock { $0.healthyCalls += 1 }
+                return finderURL
+            }
+        )
+
+        XCTAssertNil(AppIconResolver.applicationURL(for: missingProbe))
+        XCTAssertEqual(state.withLock { $0.missingCalls }, 1)
+        XCTAssertEqual(state.withLock { $0.healthyCalls }, healthyCount)
+        XCTAssertEqual(
+            AppIconResolver._missingCacheTrackedKeyEpochCountForTests(),
+            0,
+            "Healthy resolutions must not pollute missingCache.keyEpochs"
+        )
+        XCTAssertEqual(
+            AppIconResolver._missingCacheActiveLoadCountForTests(),
+            0,
+            "All in-flight load tokens must be cleaned up"
+        )
+        XCTAssertTrue(
+            AppIconResolver._isMissingCachedForTests(missingProbe),
+            "Unrelated concurrent missing app must still commit to missingCache after >maxKeyEpochs healthy resolutions"
+        )
+
+        // Repeat lookup for missingProbe short-circuits via negative cache (no XPC storm).
+        XCTAssertNil(AppIconResolver.applicationURL(for: missingProbe))
+        XCTAssertEqual(state.withLock { $0.missingCalls }, 1)
+    }
+
+    func test_negativeCache_concurrentSameKeyPositiveResolutionPreventsStaleMissPoisoning() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        // Case 1: Two concurrent resolveApplicationURL calls for the SAME key where the
+        // faster call resolves a valid URL before the slower call returns nil.
+        let sameKeyProbe = "com.halo.tests.race.sameKey.\(UUID().uuidString)"
+        let state1 = OSAllocatedUnfairLock(initialState: (now: TimeInterval(2100.0), calls: 0))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state1.withLock { $0.now } },
+            urlResolver: { key in
+                let callNumber = state1.withLock { s -> Int in
+                    s.calls += 1
+                    return s.calls
+                }
+                if callNumber == 1 {
+                    // Concurrent resolution for the same key succeeds while call #1 is in flight.
+                    let resolved = AppIconResolver.applicationURL(for: key)
+                    XCTAssertEqual(resolved, finderURL)
+                    // Call #1 finishes late with stale nil.
+                    return nil
+                }
+                return finderURL
+            }
+        )
+
+        XCTAssertNil(AppIconResolver.applicationURL(for: sameKeyProbe))
+        XCTAssertEqual(state1.withLock { $0.calls }, 2)
+        XCTAssertEqual(AppIconResolver._missingCacheActiveLoadCountForTests(), 0)
+        XCTAssertFalse(
+            AppIconResolver._isMissingCachedForTests(sameKeyProbe),
+            "Stale nil from a slower concurrent lookup must not poison missingCache after a sibling positive resolution"
+        )
+
+        // Case 2: Explicit-URL prefetchIcon/cgIcon succeeds for the same key while an
+        // applicationURL lookup is in flight and later returns nil.
+        let explicitRaceProbe = "com.halo.tests.race.sameKeyExplicit.\(UUID().uuidString)"
+        let state2 = OSAllocatedUnfairLock(initialState: (now: TimeInterval(2200.0), calls: 0))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state2.withLock { $0.now } },
+            urlResolver: { key in
+                state2.withLock { $0.calls += 1 }
+                AppIconResolver.prefetchIcon(bundleID: key, url: finderURL)
+                return nil
+            }
+        )
+
+        XCTAssertNil(AppIconResolver.applicationURL(for: explicitRaceProbe))
+        XCTAssertEqual(state2.withLock { $0.calls }, 1)
+        XCTAssertEqual(AppIconResolver._missingCacheActiveLoadCountForTests(), 0)
+        XCTAssertFalse(
+            AppIconResolver._isMissingCachedForTests(explicitRaceProbe),
+            "Stale nil must not poison missingCache after concurrent explicit-URL prefetchIcon"
+        )
+    }
+
+    func test_negativeCache_clearPositiveEvictsPreviouslyMissingEntryAndAdvancesEpoch() throws {
+        guard let finderURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder")
+        else {
+            throw XCTSkip("Finder bundle not resolvable in this environment")
+        }
+
+        let probe = "com.halo.tests.clearPositive.installed.\(UUID().uuidString)"
+        let state = OSAllocatedUnfairLock(initialState: (
+            now: TimeInterval(2300.0),
+            calls: 0,
+            resolvedURL: URL?.none
+        ))
+        AppIconResolver._setNegativeCacheForTests(
+            ttl: 30.0,
+            clock: { state.withLock { $0.now } },
+            urlResolver: { _ in
+                state.withLock { s in
+                    s.calls += 1
+                    return s.resolvedURL
+                }
+            }
+        )
+
+        // Populate missingCache first.
+        XCTAssertNil(AppIconResolver.applicationURL(for: probe))
+        XCTAssertTrue(AppIconResolver._isMissingCachedForTests(probe))
+        XCTAssertEqual(AppIconResolver._missingCacheTrackedKeyEpochCountForTests(), 0)
+
+        // App installs and is warmed via explicit-URL cgIcon -> clearPositive MUST evict
+        // the cached missing entry and advance its key epoch.
+        XCTAssertNotNil(AppIconResolver.cgIcon(for: probe, url: finderURL))
+        XCTAssertFalse(AppIconResolver._isMissingCachedForTests(probe))
+        XCTAssertEqual(AppIconResolver._missingCacheTrackedKeyEpochCountForTests(), 1)
+        XCTAssertEqual(AppIconResolver._missingCacheActiveLoadCountForTests(), 0)
+
+        // Subsequent applicationURL lookup retries resolver immediately instead of hitting negative cache.
+        state.withLock { $0.resolvedURL = finderURL }
+        XCTAssertEqual(AppIconResolver.applicationURL(for: probe), finderURL)
+        XCTAssertEqual(state.withLock { $0.calls }, 2)
+    }
 }
 

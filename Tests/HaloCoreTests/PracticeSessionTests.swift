@@ -1736,4 +1736,232 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertFalse(clock.isPaused)
         XCTAssertEqual(clock.elapsedMs(at: 30.42), 420)
     }
+
+    // MARK: Batch 275 / Wave-123: Reset-confirmation gating for announcements & background refreshes
+
+    func test_shouldAnnounce_gatesOnPausedAndConfirmingReset() {
+        // Default parameter preserves backward compatibility.
+        XCTAssertTrue(PracticeSession.shouldAnnounce(isPaused: false))
+        XCTAssertFalse(PracticeSession.shouldAnnounce(isPaused: true))
+
+        var combinationsChecked = 0
+        for isPaused in [false, true] {
+            for isConfirmingReset in [false, true] {
+                combinationsChecked += 1
+                let expected = !isPaused && !isConfirmingReset
+                XCTAssertEqual(
+                    PracticeSession.shouldAnnounce(
+                        isPaused: isPaused,
+                        isConfirmingReset: isConfirmingReset
+                    ),
+                    expected,
+                    "isPaused=\(isPaused) isConfirmingReset=\(isConfirmingReset)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 4)
+    }
+
+    func test_canRefreshIdleSession_gatesOnConfirmingReset() {
+        // Default parameter preserves backward compatibility.
+        XCTAssertTrue(
+            PracticeSession.canRefreshIdleSession(
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        var combinationsChecked = 0
+        for isMidRound in [false, true] {
+            for showsSummary in [false, true] {
+                for hasFeedback in [false, true] {
+                    for isConfirmingReset in [false, true] {
+                        combinationsChecked += 1
+                        let expected = !isMidRound && !showsSummary && !hasFeedback && !isConfirmingReset
+                        XCTAssertEqual(
+                            PracticeSession.canRefreshIdleSession(
+                                isMidRound: isMidRound,
+                                showsSummary: showsSummary,
+                                hasFeedback: hasFeedback,
+                                isConfirmingReset: isConfirmingReset
+                            ),
+                            expected,
+                            "midRound=\(isMidRound) summary=\(showsSummary) feedback=\(hasFeedback) confirmingReset=\(isConfirmingReset)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 16)
+    }
+
+    func test_shouldAutoRefreshRunningDockAndUsageReset_gateOnConfirmingReset() {
+        // Default parameter preserves backward compatibility.
+        XCTAssertTrue(
+            PracticeSession.shouldAutoRefreshRunningDock(
+                slotSource: .runningDockApps,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+        XCTAssertTrue(
+            PracticeSession.shouldAutoRefreshUsageReset(
+                slotSource: .usageAndPins,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        var combinationsChecked = 0
+        for slotSource in ProfileSlotSource.allCases {
+            for isMidRound in [false, true] {
+                for showsSummary in [false, true] {
+                    for hasFeedback in [false, true] {
+                        for isPaused in [false, true] {
+                            for isConfirmingReset in [false, true] {
+                                combinationsChecked += 1
+                                let idleAndLive = !isPaused
+                                    && !isMidRound
+                                    && !showsSummary
+                                    && !hasFeedback
+                                    && !isConfirmingReset
+                                XCTAssertEqual(
+                                    PracticeSession.shouldAutoRefreshRunningDock(
+                                        slotSource: slotSource,
+                                        isMidRound: isMidRound,
+                                        showsSummary: showsSummary,
+                                        hasFeedback: hasFeedback,
+                                        isPaused: isPaused,
+                                        isConfirmingReset: isConfirmingReset
+                                    ),
+                                    idleAndLive && slotSource == .runningDockApps,
+                                    "dock source=\(slotSource) midRound=\(isMidRound) summary=\(showsSummary) feedback=\(hasFeedback) paused=\(isPaused) confirmingReset=\(isConfirmingReset)"
+                                )
+                                XCTAssertEqual(
+                                    PracticeSession.shouldAutoRefreshUsageReset(
+                                        slotSource: slotSource,
+                                        isMidRound: isMidRound,
+                                        showsSummary: showsSummary,
+                                        hasFeedback: hasFeedback,
+                                        isPaused: isPaused,
+                                        isConfirmingReset: isConfirmingReset
+                                    ),
+                                    idleAndLive && slotSource == .usageAndPins,
+                                    "usage source=\(slotSource) midRound=\(isMidRound) summary=\(showsSummary) feedback=\(hasFeedback) paused=\(isPaused) confirmingReset=\(isConfirmingReset)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, ProfileSlotSource.allCases.count * 32)
+    }
+
+    func test_shouldApplyRunningDockRefresh_gatesOnConfirmingReset() {
+        let before: [String?] = ["com.apple.Safari", "com.apple.Notes"]
+        let after: [String?] = ["com.apple.Safari", "com.apple.Mail"]
+
+        // Default parameter allows refresh when idle, unpaused, and slots changed.
+        XCTAssertTrue(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: before,
+                updatedBundleIDs: after,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        // Confirming reset blocks refresh even when slots actually changed.
+        XCTAssertFalse(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: before,
+                updatedBundleIDs: after,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false,
+                isPaused: false,
+                isConfirmingReset: true
+            )
+        )
+
+        // Clearing isConfirmingReset allows refresh again when slots changed, but not if unchanged.
+        XCTAssertTrue(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: before,
+                updatedBundleIDs: after,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false,
+                isPaused: false,
+                isConfirmingReset: false
+            )
+        )
+        XCTAssertFalse(
+            PracticeSession.shouldApplyRunningDockRefresh(
+                slotSource: .runningDockApps,
+                previousBundleIDs: before,
+                updatedBundleIDs: before,
+                isMidRound: false,
+                showsSummary: false,
+                hasFeedback: false,
+                isPaused: false,
+                isConfirmingReset: false
+            )
+        )
+    }
+
+    func test_shouldHydrateColorMemorySession_gatesOnConfirmingReset() {
+        // Default parameter preserves backward compatibility.
+        XCTAssertTrue(
+            PracticeSession.shouldHydrateColorMemorySession(
+                resolvedColorCount: 2,
+                isMidRound: false,
+                attemptCount: 0,
+                showsSummary: false,
+                hasFeedback: false
+            )
+        )
+
+        var combinationsChecked = 0
+        for resolvedColorCount in [0, 2] {
+            for isMidRound in [false, true] {
+                for attemptCount in [0, 1] {
+                    for showsSummary in [false, true] {
+                        for hasFeedback in [false, true] {
+                            for isConfirmingReset in [false, true] {
+                                combinationsChecked += 1
+                                let expected = resolvedColorCount > 0
+                                    && !isMidRound
+                                    && attemptCount == 0
+                                    && !showsSummary
+                                    && !hasFeedback
+                                    && !isConfirmingReset
+                                XCTAssertEqual(
+                                    PracticeSession.shouldHydrateColorMemorySession(
+                                        resolvedColorCount: resolvedColorCount,
+                                        isMidRound: isMidRound,
+                                        attemptCount: attemptCount,
+                                        showsSummary: showsSummary,
+                                        hasFeedback: hasFeedback,
+                                        isConfirmingReset: isConfirmingReset
+                                    ),
+                                    expected,
+                                    "resolved=\(resolvedColorCount) midRound=\(isMidRound) attempts=\(attemptCount) summary=\(showsSummary) feedback=\(hasFeedback) confirmingReset=\(isConfirmingReset)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 64)
+    }
 }

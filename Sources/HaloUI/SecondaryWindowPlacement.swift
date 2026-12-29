@@ -453,9 +453,18 @@ public enum StudioWindowLifecyclePolicy {
 
     public static func canPresentModalPanel(
         isPresentingModalPanel: Bool,
-        hasActiveModalWindow: Bool
+        hasActiveModalWindow: Bool,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
+        isToolSheetPresented: Bool = false
     ) -> Bool {
-        !isPresentingModalPanel && !hasActiveModalWindow
+        !isPresentingModalPanel
+            && !hasActiveModalWindow
+            && isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !isToolSheetPresented
     }
 
     public static func canDismissToolSheet(
@@ -488,15 +497,25 @@ public enum StudioWindowLifecyclePolicy {
         isImporting: Bool,
         isExporting: Bool,
         isPresentingModalPanel: Bool,
-        hasActiveModalWindow: Bool
+        hasActiveModalWindow: Bool,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
+        isToolSheetPresented: Bool = false
     ) -> Bool {
         !isLoading
             && !isSaving
             && !isGenerating
             && !isImporting
             && !isExporting
-            && !isPresentingModalPanel
-            && !hasActiveModalWindow
+            && canPresentModalPanel(
+                isPresentingModalPanel: isPresentingModalPanel,
+                hasActiveModalWindow: hasActiveModalWindow,
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isToolSheetPresented: isToolSheetPresented
+            )
     }
 
     public static func shouldApplyToolFilePickerResult(

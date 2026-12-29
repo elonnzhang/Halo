@@ -1023,6 +1023,74 @@ final class BackdropTransitionTests: XCTestCase {
         XCTAssertEqual(activity.tool, "Claude")
     }
 
+    @MainActor
+    func test_studioActivity_prune_activeDeletedClearsActiveProfilePreservesSiblingsAndNoOpEmitsZeroChanges() {
+        let activity = StudioActivity()
+        let profileA = UUID()
+        let profileB = UUID()
+        let profileC = UUID()
+
+        var changeCount = 0
+        let cancellable = activity.objectWillChange.sink { _ in
+            changeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        activity.selectProfile(profileA)
+        activity.report(.running, tool: "Codex", for: profileA)
+        activity.report(.needsInput, tool: "Claude", for: profileB)
+
+        // Steady-state preference edit (all tracked profiles remain live) must emit zero objectWillChange.
+        changeCount = 0
+        activity.prune(keeping: [profileA, profileB, profileC])
+        XCTAssertEqual(changeCount, 0, "steady-state prune with active profile must emit zero objectWillChange")
+        XCTAssertEqual(activity.status, .running)
+        XCTAssertEqual(activity.tool, "Codex")
+        XCTAssertEqual(activity.entry(for: profileA), StudioActivity.Entry(status: .running, tool: "Codex"))
+        XCTAssertEqual(activity.entry(for: profileB), StudioActivity.Entry(status: .needsInput, tool: "Claude"))
+
+        // Deleting active profile A while Studio is closed clears A's entry, published status/tool, and activeProfileID,
+        // while preserving surviving sibling profile B.
+        changeCount = 0
+        activity.prune(keeping: [profileB, profileC])
+        XCTAssertGreaterThan(changeCount, 0)
+        XCTAssertNil(activity.entry(for: profileA))
+        XCTAssertEqual(activity.entry(for: profileB), StudioActivity.Entry(status: .needsInput, tool: "Claude"))
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+        XCTAssertNil(activity.entry(for: nil))
+
+        // Repeated steady-state prune after active profile deletion emits zero objectWillChange.
+        changeCount = 0
+        activity.prune(keeping: [profileB, profileC])
+        XCTAssertEqual(changeCount, 0, "no-op prune after deleting active profile must emit zero objectWillChange")
+
+        // Verify activeProfileID was cleared: an unscoped report must not write back into deleted profile A.
+        activity.report(.done, tool: "Unscoped")
+        XCTAssertNil(activity.entry(for: profileA), "deleted activeProfileID must not be resurrected by unscoped report")
+        XCTAssertEqual(activity.status, .done)
+        XCTAssertEqual(activity.tool, "Unscoped")
+        activity.report(nil, tool: "")
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+
+        // Deleting an active profile that has no stored entry clears activeProfileID with zero objectWillChange,
+        // preserving sibling B.
+        activity.selectProfile(profileC)
+        XCTAssertNil(activity.status)
+        XCTAssertEqual(activity.tool, "")
+        changeCount = 0
+        activity.prune(keeping: [profileB])
+        XCTAssertEqual(changeCount, 0, "pruning an idle active profile with no stored entry must emit zero objectWillChange")
+        XCTAssertEqual(activity.entry(for: profileB), StudioActivity.Entry(status: .needsInput, tool: "Claude"))
+
+        activity.report(.failed, tool: "Unscoped")
+        XCTAssertNil(activity.entry(for: profileC), "deleted idle activeProfileID must not be resurrected")
+        activity.selectProfile(profileB)
+        XCTAssertEqual(activity.status, .needsInput)
+        XCTAssertEqual(activity.tool, "Claude")
+    }
+
     // MARK: - Batch 139: Re-entrant StudioBackdropPanel.present Reduce Motion enterScale settle
 
     @MainActor

@@ -110,6 +110,124 @@ final class StudioProfileSwitchPolicyTests: XCTestCase {
         XCTAssertEqual(casesChecked, 128)
     }
 
+    func test_canExportTheme_exhaustive2048CombinationTruthTableAndModalLifecycleDefaults() {
+        // Default arguments (`isWindowOpen: true`, `isMiniaturized: false`,
+        // `isSystemSuspended: false`, `isToolSheetPresented: false`)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canExportTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isExporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canExportTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isExporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canExportTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isExporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canExportTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isExporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isSystemSuspended: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canExportTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isExporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isToolSheetPresented: true
+            )
+        )
+
+        var casesChecked = 0
+        for isLoading in [false, true] {
+            for isSaving in [false, true] {
+                for isGenerating in [false, true] {
+                    for isImporting in [false, true] {
+                        for isExporting in [false, true] {
+                            for isPresentingModalPanel in [false, true] {
+                                for hasActiveModalWindow in [false, true] {
+                                    for isWindowOpen in [false, true] {
+                                        for isMiniaturized in [false, true] {
+                                            for isSystemSuspended in [false, true] {
+                                                for isToolSheetPresented in [false, true] {
+                                                    casesChecked += 1
+                                                    let expected = !isLoading
+                                                        && !isSaving
+                                                        && !isGenerating
+                                                        && !isImporting
+                                                        && !isExporting
+                                                        && !isPresentingModalPanel
+                                                        && !hasActiveModalWindow
+                                                        && isWindowOpen
+                                                        && !isMiniaturized
+                                                        && !isSystemSuspended
+                                                        && !isToolSheetPresented
+                                                    XCTAssertEqual(
+                                                        StudioWindowLifecyclePolicy.canExportTheme(
+                                                            isLoading: isLoading,
+                                                            isSaving: isSaving,
+                                                            isGenerating: isGenerating,
+                                                            isImporting: isImporting,
+                                                            isExporting: isExporting,
+                                                            isPresentingModalPanel: isPresentingModalPanel,
+                                                            hasActiveModalWindow: hasActiveModalWindow,
+                                                            isWindowOpen: isWindowOpen,
+                                                            isMiniaturized: isMiniaturized,
+                                                            isSystemSuspended: isSystemSuspended,
+                                                            isToolSheetPresented: isToolSheetPresented
+                                                        ),
+                                                        expected,
+                                                        "canExportTheme mismatch for loading=\(isLoading) saving=\(isSaving) generating=\(isGenerating) importing=\(isImporting) exporting=\(isExporting) modalPanel=\(isPresentingModalPanel) modalWindow=\(hasActiveModalWindow) open=\(isWindowOpen) min=\(isMiniaturized) susp=\(isSystemSuspended) sheet=\(isToolSheetPresented)"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 2048)
+    }
+
     // MARK: - postApplyDeletedProfileAction(isWindowOpen:isMiniaturized:isSystemSuspended:)
 
     func test_postApplyDeletedProfileAction_exhaustive8CaseTruthTable() {

@@ -2806,6 +2806,85 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 64, "Truth table must cover all 64 combinations")
     }
 
+    func test_studioWindowLifecyclePolicy_canPresentModalPanel_exhaustive64TruthTableAndDefaults() {
+        // Default arguments (`isWindowOpen: true`, `isMiniaturized: false`,
+        // `isSystemSuspended: false`, `isToolSheetPresented: false`)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canPresentModalPanel(
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canPresentModalPanel(
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canPresentModalPanel(
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canPresentModalPanel(
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isSystemSuspended: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canPresentModalPanel(
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isToolSheetPresented: true
+            )
+        )
+
+        var seenMasks = Set<Int>()
+        for isPresentingModalPanel in [false, true] {
+            for hasActiveModalWindow in [false, true] {
+                for isWindowOpen in [false, true] {
+                    for isMiniaturized in [false, true] {
+                        for isSystemSuspended in [false, true] {
+                            for isToolSheetPresented in [false, true] {
+                                let mask = (isPresentingModalPanel ? 32 : 0)
+                                    | (hasActiveModalWindow ? 16 : 0)
+                                    | (isWindowOpen ? 8 : 0)
+                                    | (isMiniaturized ? 4 : 0)
+                                    | (isSystemSuspended ? 2 : 0)
+                                    | (isToolSheetPresented ? 1 : 0)
+                                seenMasks.insert(mask)
+                                let expected = !isPresentingModalPanel
+                                    && !hasActiveModalWindow
+                                    && isWindowOpen
+                                    && !isMiniaturized
+                                    && !isSystemSuspended
+                                    && !isToolSheetPresented
+                                XCTAssertEqual(
+                                    StudioWindowLifecyclePolicy.canPresentModalPanel(
+                                        isPresentingModalPanel: isPresentingModalPanel,
+                                        hasActiveModalWindow: hasActiveModalWindow,
+                                        isWindowOpen: isWindowOpen,
+                                        isMiniaturized: isMiniaturized,
+                                        isSystemSuspended: isSystemSuspended,
+                                        isToolSheetPresented: isToolSheetPresented
+                                    ),
+                                    expected,
+                                    "Mismatch for panel=\(isPresentingModalPanel) modal=\(hasActiveModalWindow) open=\(isWindowOpen) min=\(isMiniaturized) susp=\(isSystemSuspended) sheet=\(isToolSheetPresented)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 64, "Truth table must cover all 64 combinations")
+    }
+
     func test_modalAlertPresentationPolicy_canPresentSettingsModal_exhaustive32TruthTable() {
         var seenMasks = Set<Int>()
         for hasActiveModalWindow in [false, true] {

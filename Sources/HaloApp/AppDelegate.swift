@@ -587,6 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let removedProfileIDs = knownProfileIDs.subtracting(currentProfileIDs)
         knownProfileIDs = currentProfileIDs
         artworkCache.prune(keeping: currentProfileIDs)
+        state.studioActivity.prune(keeping: currentProfileIDs)
         if !removedProfileIDs.isEmpty {
             StudioModel.requestAssetPrune(storage: studioStorage, prefs: prefs)
         }

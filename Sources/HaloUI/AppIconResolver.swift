@@ -39,6 +39,7 @@ public enum AppIconResolver {
             var epochCounter: UInt64 = 0
             var globalEpoch: UInt64 = 0
             var keyEpochs: [String: UInt64] = [:]
+            var activeLoads: [String: Int] = [:]
         }
 
         let countLimit: Int
@@ -65,6 +66,38 @@ public enum AppIconResolver {
         func epoch(forKey key: String) -> UInt64 {
             lock.withLockUnchecked { state in
                 Self.currentEpochLocked(forKey: key, in: state)
+            }
+        }
+
+        /// Register an in-flight load for `key` and return its current
+        /// invalidation epoch. Pair every call with `endLoad(forKey:)`.
+        func beginLoad(forKey key: String) -> UInt64 {
+            lock.withLockUnchecked { state in
+                state.activeLoads[key, default: 0] += 1
+                return Self.currentEpochLocked(forKey: key, in: state)
+            }
+        }
+
+        /// Release an in-flight load previously registered with
+        /// `beginLoad(forKey:)`, removing the counter entry once it reaches 0.
+        func endLoad(forKey key: String) {
+            lock.withLockUnchecked { state in
+                guard let count = state.activeLoads[key] else { return }
+                if count <= 1 {
+                    state.activeLoads.removeValue(forKey: key)
+                } else {
+                    state.activeLoads[key] = count - 1
+                }
+            }
+        }
+
+        private func advanceEpochLocked(forKey key: String, in state: inout State) {
+            state.epochCounter &+= 1
+            if state.keyEpochs[key] == nil && state.keyEpochs.count >= maxKeyEpochs {
+                state.globalEpoch = state.epochCounter
+                state.keyEpochs.removeAll(keepingCapacity: true)
+            } else {
+                state.keyEpochs[key] = state.epochCounter
             }
         }
 
@@ -289,6 +322,32 @@ public enum AppIconResolver {
             return result
         }
 
+        /// Clear any cached negative/stale entry for `key` after a positive
+        /// resolution without polluting `keyEpochs` on the healthy fast path.
+        ///
+        /// Advances `key`'s invalidation epoch only when an existing entry was
+        /// evicted or more than `activeLoadThreshold` concurrent loads for `key`
+        /// are still in flight (threshold `1` when the caller holds a `beginLoad`
+        /// token, or `0` for callers without one).
+        func clearPositive(forKey key: String, activeLoadThreshold: Int) {
+            var removed: Value?
+            lock.withLockUnchecked { state in
+                let evicted: Bool
+                if let existing = state.entries.removeValue(forKey: key) {
+                    Self.subtractCost(existing.cost, from: &state)
+                    removed = existing.value
+                    evicted = true
+                } else {
+                    evicted = false
+                }
+                let hasOtherActiveLoad = (state.activeLoads[key] ?? 0) > activeLoadThreshold
+                if evicted || hasOtherActiveLoad {
+                    advanceEpochLocked(forKey: key, in: &state)
+                }
+            }
+            withExtendedLifetime(removed) {}
+        }
+
         func removeValue(forKey key: String) {
             var removed: Value?
             lock.withLockUnchecked { state in
@@ -296,13 +355,7 @@ public enum AppIconResolver {
                     Self.subtractCost(existing.cost, from: &state)
                     removed = existing.value
                 }
-                state.epochCounter &+= 1
-                if state.keyEpochs[key] == nil && state.keyEpochs.count >= maxKeyEpochs {
-                    state.globalEpoch = state.epochCounter
-                    state.keyEpochs.removeAll(keepingCapacity: true)
-                } else {
-                    state.keyEpochs[key] = state.epochCounter
-                }
+                advanceEpochLocked(forKey: key, in: &state)
             }
             withExtendedLifetime(removed) {}
         }
@@ -330,6 +383,10 @@ public enum AppIconResolver {
 
         var trackedKeyEpochCount: Int {
             lock.withLockUnchecked { $0.keyEpochs.count }
+        }
+
+        var activeLoadCount: Int {
+            lock.withLockUnchecked { $0.activeLoads.count }
         }
 
         /// Make room for `incomingCost` before adding it to `state.totalCost`
@@ -445,7 +502,8 @@ public enum AppIconResolver {
         if isMissingCached(key, now: now) {
             return nil
         }
-        let missingEpoch = missingCache.epoch(forKey: key)
+        let missingEpoch = missingCache.beginLoad(forKey: key)
+        defer { missingCache.endLoad(forKey: key) }
         guard let url = resolver(key) else {
             let expiresAt = now + ttl
             if ttl.isFinite, ttl > 0, now.isFinite, expiresAt.isFinite {
@@ -453,7 +511,7 @@ public enum AppIconResolver {
             }
             return nil
         }
-        missingCache.removeValue(forKey: key)
+        missingCache.clearPositive(forKey: key, activeLoadThreshold: 1)
         return url
     }
 
@@ -644,7 +702,7 @@ public enum AppIconResolver {
             ifEpoch: cgEpoch
         )
         if insertedIcon || cgCache.epoch(forKey: key) == cgEpoch {
-            missingCache.removeValue(forKey: key)
+            missingCache.clearPositive(forKey: key, activeLoadThreshold: 0)
         }
         return result
     }
@@ -676,7 +734,7 @@ public enum AppIconResolver {
         }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
         if cache.setValueIfAbsent(loaded, forKey: key, ifEpoch: iconEpoch) {
-            missingCache.removeValue(forKey: key)
+            missingCache.clearPositive(forKey: key, activeLoadThreshold: 0)
         }
     }
 
@@ -784,6 +842,16 @@ public enum AppIconResolver {
     }
 
     internal static func _missingCacheCountLimit() -> Int { missingCache.countLimit }
+
+    internal static func _missingCacheMaxKeyEpochsForTests() -> Int { missingCache.maxKeyEpochs }
+
+    internal static func _missingCacheTrackedKeyEpochCountForTests() -> Int {
+        missingCache.trackedKeyEpochCount
+    }
+
+    internal static func _missingCacheActiveLoadCountForTests() -> Int {
+        missingCache.activeLoadCount
+    }
 
     internal static func _nameCacheCountLimit() -> Int { nameCache.countLimit }
 
