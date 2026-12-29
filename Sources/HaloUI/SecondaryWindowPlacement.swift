@@ -798,6 +798,25 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
+    public static func shouldRunImportPreviewMetadataWarmup(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasHydratedCurrentImport: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended && !hasHydratedCurrentImport
+    }
+
+    public static func shouldDeliverReassignmentToast(
+        isTaskCancelled: Bool,
+        isMatchingTaskID: Bool,
+        isHostInteractive: Bool,
+        isHostVisible: Bool,
+        isMatchingActiveProfile: Bool
+    ) -> Bool {
+        !isTaskCancelled && isMatchingTaskID && isHostInteractive && isHostVisible && isMatchingActiveProfile
+    }
+
     public static func shouldLoadDiagnosticLogs(
         isSheetVisible: Bool,
         isWindowOpen: Bool,

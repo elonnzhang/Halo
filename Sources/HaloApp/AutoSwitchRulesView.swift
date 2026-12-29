@@ -14,6 +14,15 @@ struct AutoSwitchRulesSection: View {
     @State private var pickerTarget: AutoSwitchPickerTarget?
     @State private var reassignmentToastTask: Task<Void, Never>?
     @State private var reassignmentToastID = UUID()
+    @State private var isHostInteractive = true
+
+    private var canDeliverInteractiveTasks: Bool {
+        SettingsWindowVisibilityPolicy.shouldDeliverInteractiveTabTaskResult(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
 
     private var triggerBundleIDs: [String] {
         prefs.triggerBundleIDs(for: prefs.activeProfileID)
@@ -160,6 +169,17 @@ struct AutoSwitchRulesSection: View {
                 )
                 prefs.addTriggerApp(bundleID, to: targetProfileID)
                 if !previousOwners.isEmpty {
+                    let isHostLiveBeforeSpawn = SettingsToastCenter.shared.isHostVisible
+                        && !SettingsToastCenter.shared.isHostMiniaturized
+                        && !SettingsToastCenter.shared.isHostSystemSuspended
+                    guard canDeliverInteractiveTasks,
+                          isHostInteractive,
+                          isHostLiveBeforeSpawn,
+                          prefs.activeProfileID == targetProfileID
+                    else {
+                        cancelReassignmentToast()
+                        return
+                    }
                     let ownersText = ListFormatter.localizedString(byJoining: previousOwners)
                     let taskID = UUID()
                     reassignmentToastID = taskID
@@ -179,11 +199,16 @@ struct AutoSwitchRulesSection: View {
                         } onCancel: {
                             worker.cancel()
                         }
-                        guard !Task.isCancelled,
-                              isWindowOpen,
-                              reassignmentToastID == taskID,
-                              prefs.activeProfileID == targetProfileID
-                        else { return }
+                        let isHostLive = SettingsToastCenter.shared.isHostVisible
+                            && !SettingsToastCenter.shared.isHostMiniaturized
+                            && !SettingsToastCenter.shared.isHostSystemSuspended
+                        guard SettingsWindowVisibilityPolicy.shouldDeliverReassignmentToast(
+                            isTaskCancelled: Task.isCancelled,
+                            isMatchingTaskID: reassignmentToastID == taskID,
+                            isHostInteractive: isHostInteractive,
+                            isHostVisible: isHostLive,
+                            isMatchingActiveProfile: prefs.activeProfileID == targetProfileID
+                        ) else { return }
                         let notice = String(
                             format: NSLocalizedString(
                                 "Reassigned %@ from \"%@\" to this profile.",
@@ -202,6 +227,9 @@ struct AutoSwitchRulesSection: View {
                 }
             }
         }
+        .onAppear {
+            isHostInteractive = canDeliverInteractiveTasks
+        }
         .compatOnChange(of: prefs.activeProfileID) { _ in
             pickerTarget = nil
             cancelReassignmentToast()
@@ -217,10 +245,18 @@ struct AutoSwitchRulesSection: View {
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
+                isHostInteractive = false
                 teardownTransientState()
             }
         }
+        .compatOnChange(of: canDeliverInteractiveTasks) { canDeliver in
+            isHostInteractive = canDeliver
+            if !canDeliver {
+                cancelReassignmentToast()
+            }
+        }
         .onDisappear {
+            isHostInteractive = false
             teardownTransientState()
         }
     }

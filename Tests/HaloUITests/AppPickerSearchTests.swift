@@ -172,4 +172,56 @@ final class AppPickerSearchTests: XCTestCase {
         XCTAssertEqual(finderResult.running.map(\.bundleID), [finder.bundleID])
         XCTAssertTrue(finderResult.installed.isEmpty)
     }
+
+    func testShouldAnimateSkeletonTruthTable() {
+        var testedCases = 0
+        for reduceMotion in [false, true] {
+            for isWindowActive in [false, true] {
+                testedCases += 1
+                let expected = !reduceMotion && isWindowActive
+                XCTAssertEqual(
+                    AppPickerSearch.shouldAnimateSkeleton(
+                        reduceMotion: reduceMotion,
+                        isWindowActive: isWindowActive
+                    ),
+                    expected,
+                    "Failed for reduceMotion=\(reduceMotion), isWindowActive=\(isWindowActive)"
+                )
+            }
+        }
+        XCTAssertEqual(testedCases, 4)
+    }
+
+    func testShouldRunCatalogWorkTruthTable() {
+        XCTAssertFalse(AppPickerSearch.shouldRunCatalogWork(isWindowActive: false))
+        XCTAssertTrue(AppPickerSearch.shouldRunCatalogWork(isWindowActive: true))
+    }
+
+    func testShouldResumePrefetchTruthTable() {
+        var testedCases = 0
+        for isWindowActive in [false, true] {
+            for isLoading in [false, true] {
+                for hasCompletedPrefetch in [false, true] {
+                    for hasPendingEntries in [false, true] {
+                        testedCases += 1
+                        let expected = isWindowActive
+                            && !isLoading
+                            && !hasCompletedPrefetch
+                            && hasPendingEntries
+                        XCTAssertEqual(
+                            AppPickerSearch.shouldResumePrefetch(
+                                isWindowActive: isWindowActive,
+                                isLoading: isLoading,
+                                hasCompletedPrefetch: hasCompletedPrefetch,
+                                hasPendingEntries: hasPendingEntries
+                            ),
+                            expected,
+                            "Failed for isWindowActive=\(isWindowActive), isLoading=\(isLoading), hasCompletedPrefetch=\(hasCompletedPrefetch), hasPendingEntries=\(hasPendingEntries)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(testedCases, 16)
+    }
 }

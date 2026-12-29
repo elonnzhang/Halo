@@ -469,7 +469,15 @@ enum ProfileTransferUI {
 // MARK: - Profile Import Preview Sheet
 
 struct ProfileImportPreviewSheet: View {
+    private struct MetadataWarmupKey: Equatable {
+        let pendingID: UUID
+        let canRun: Bool
+    }
+
     let pending: PendingProfileImport
+    var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     let onCancel: () -> Void
     let onImport: (_ skipMissingApps: Bool) -> Void
 
@@ -477,8 +485,23 @@ struct ProfileImportPreviewSheet: View {
     @State private var didFinish = false
     @State private var appNameCache: [String: String] = [:]
     @State private var appIconCache: [String: NSImage] = [:]
+    @State private var hydratedPendingID: UUID?
+    @State private var canRunMetadataWarmup = true
 
     private var preview: ProfileImportPreview { pending.preview }
+
+    private var effectiveCanRunMetadataWarmup: Bool {
+        SettingsWindowVisibilityPolicy.shouldRunImportPreviewMetadataWarmup(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasHydratedCurrentImport: hydratedPendingID == pending.id
+        )
+    }
+
+    private var metadataWarmupKey: MetadataWarmupKey {
+        MetadataWarmupKey(pendingID: pending.id, canRun: effectiveCanRunMetadataWarmup)
+    }
 
     private var canFinishImport: Bool {
         SettingsModalPresentationPolicy.canFinishSheet(
@@ -542,8 +565,17 @@ struct ProfileImportPreviewSheet: View {
         }
         .frame(width: 480)
         .frame(minHeight: 340, maxHeight: 560)
-        .task(id: pending.id) {
-            await loadInstalledAppMetadata()
+        .onAppear {
+            canRunMetadataWarmup = effectiveCanRunMetadataWarmup
+        }
+        .onDisappear {
+            canRunMetadataWarmup = false
+        }
+        .compatOnChange(of: effectiveCanRunMetadataWarmup) { canRun in
+            canRunMetadataWarmup = canRun
+        }
+        .task(id: metadataWarmupKey) {
+            await loadInstalledAppMetadata(for: metadataWarmupKey)
         }
     }
 
@@ -551,7 +583,22 @@ struct ProfileImportPreviewSheet: View {
         appNameCache[bundleID] ?? bundleID
     }
 
-    private func loadInstalledAppMetadata() async {
+    private func loadInstalledAppMetadata(for key: MetadataWarmupKey) async {
+        guard key.canRun else {
+            canRunMetadataWarmup = false
+            return
+        }
+        guard !Task.isCancelled,
+              !didFinish,
+              SettingsWindowVisibilityPolicy.shouldRunImportPreviewMetadataWarmup(
+                  isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                  isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended,
+                  hasHydratedCurrentImport: hydratedPendingID == key.pendingID
+              )
+        else { return }
+        canRunMetadataWarmup = true
+
         var seen = Set<String>()
         var uniqueBundleIDs: [String] = []
         for entry in preview.profiles {
@@ -562,6 +609,7 @@ struct ProfileImportPreviewSheet: View {
         guard !uniqueBundleIDs.isEmpty else {
             appNameCache = [:]
             appIconCache = [:]
+            hydratedPendingID = key.pendingID
             return
         }
 
@@ -588,7 +636,16 @@ struct ProfileImportPreviewSheet: View {
             worker.cancel()
         }
 
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled,
+              !didFinish,
+              canRunMetadataWarmup,
+              SettingsWindowVisibilityPolicy.shouldRunImportPreviewMetadataWarmup(
+                  isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                  isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended,
+                  hasHydratedCurrentImport: hydratedPendingID == key.pendingID
+              )
+        else { return }
         var resolvedIcons: [String: NSImage] = [:]
         resolvedIcons.reserveCapacity(result.installedIDs.count)
         for bundleID in result.installedIDs {
@@ -598,6 +655,7 @@ struct ProfileImportPreviewSheet: View {
         }
         appNameCache = result.names
         appIconCache = resolvedIcons
+        hydratedPendingID = key.pendingID
     }
 
     private var headerSubtitle: String {

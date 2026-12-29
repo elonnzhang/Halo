@@ -406,6 +406,9 @@ struct ProfileBar<Page: View>: View {
             case .importPreview(let pending):
                 ProfileImportPreviewSheet(
                     pending: pending,
+                    isWindowOpen: isWindowOpen,
+                    isWindowMiniaturized: isWindowMiniaturized,
+                    isSystemSuspended: isSystemSuspended,
                     onCancel: { activeSheet = nil },
                     onImport: { skipMissing in
                         handleImport(pending, skipMissing: skipMissing)

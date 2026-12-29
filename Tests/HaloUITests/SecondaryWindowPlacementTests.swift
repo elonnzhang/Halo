@@ -2981,6 +2981,75 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 16, "Truth table must cover all 16 combinations")
     }
 
+    func test_settingsWindowVisibilityPolicy_shouldRunImportPreviewMetadataWarmup_exhaustive16TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    for hasHydratedCurrentImport in [false, true] {
+                        let mask = (isWindowOpen ? 8 : 0)
+                            | (isMiniaturized ? 4 : 0)
+                            | (isSystemSuspended ? 2 : 0)
+                            | (hasHydratedCurrentImport ? 1 : 0)
+                        seenMasks.insert(mask)
+                        let expected = isWindowOpen
+                            && !isMiniaturized
+                            && !isSystemSuspended
+                            && !hasHydratedCurrentImport
+                        XCTAssertEqual(
+                            SettingsWindowVisibilityPolicy.shouldRunImportPreviewMetadataWarmup(
+                                isWindowOpen: isWindowOpen,
+                                isMiniaturized: isMiniaturized,
+                                isSystemSuspended: isSystemSuspended,
+                                hasHydratedCurrentImport: hasHydratedCurrentImport
+                            ),
+                            expected,
+                            "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) hydrated=\(hasHydratedCurrentImport)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 16, "Truth table must cover all 16 combinations")
+    }
+
+    func test_settingsWindowVisibilityPolicy_shouldDeliverReassignmentToast_exhaustive32TruthTable() {
+        var seenMasks = Set<Int>()
+        for isTaskCancelled in [false, true] {
+            for isMatchingTaskID in [false, true] {
+                for isHostInteractive in [false, true] {
+                    for isHostVisible in [false, true] {
+                        for isMatchingActiveProfile in [false, true] {
+                            let mask = (isTaskCancelled ? 16 : 0)
+                                | (isMatchingTaskID ? 8 : 0)
+                                | (isHostInteractive ? 4 : 0)
+                                | (isHostVisible ? 2 : 0)
+                                | (isMatchingActiveProfile ? 1 : 0)
+                            seenMasks.insert(mask)
+                            let expected = !isTaskCancelled
+                                && isMatchingTaskID
+                                && isHostInteractive
+                                && isHostVisible
+                                && isMatchingActiveProfile
+                            XCTAssertEqual(
+                                SettingsWindowVisibilityPolicy.shouldDeliverReassignmentToast(
+                                    isTaskCancelled: isTaskCancelled,
+                                    isMatchingTaskID: isMatchingTaskID,
+                                    isHostInteractive: isHostInteractive,
+                                    isHostVisible: isHostVisible,
+                                    isMatchingActiveProfile: isMatchingActiveProfile
+                                ),
+                                expected,
+                                "Mismatch for cancelled=\(isTaskCancelled) matchID=\(isMatchingTaskID) interactive=\(isHostInteractive) visible=\(isHostVisible) matchProfile=\(isMatchingActiveProfile)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
+    }
+
     // MARK: - ActionsFocusTransitionPolicy
 
     func test_actionsFocusTransitionPolicy_exhaustiveTruthTableAndRevealScenarios() {

@@ -28,6 +28,7 @@ struct BindingWheelView: View {
     @State private var pendingPickerTarget: WheelSlotID? = nil
     @State private var draggedSlot: WheelSlotID? = nil
     @State private var hoverSlot: Int? = nil
+    @State private var isPointerOutsideWheelDuringDrag = false
     @State private var cachedAppNames: [String: String] = [:]
     @State private var cachedFallbackColors: [String: IdentityColor] = [:]
     @State private var probedFallbackColorIDs: Set<String> = []
@@ -39,6 +40,16 @@ struct BindingWheelView: View {
 
     private var isHighContrast: Bool {
         colorSchemeContrast == .increased
+    }
+
+    private var shouldWatchExternalDropRelease: Bool {
+        WheelDragDropPolicy.shouldWatchExternalDropRelease(
+            hasActiveDrag: draggedSlot != nil,
+            isPointerOutsideWheel: isPointerOutsideWheelDuringDrag,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
     }
 
     private struct MetadataCacheKey: Equatable {
@@ -124,15 +135,31 @@ struct BindingWheelView: View {
         .contentShape(Rectangle())
         .onDrop(of: [UTType.plainText], delegate: WheelContainerDropDelegate(
             draggedSlot: $draggedSlot,
-            hoverSlot: $hoverSlot
+            hoverSlot: $hoverSlot,
+            isPointerOutsideWheelDuringDrag: $isPointerOutsideWheelDuringDrag
         ))
         .onContinuousHover { _ in
             // If a pin drag was cancelled via Esc or dropped outside the wheel,
             // AppKit never calls `performDrop`. Clear stale drag state as soon
             // as the pointer moves without the primary mouse button held.
-            if draggedSlot != nil, (NSEvent.pressedMouseButtons & 1) == 0 {
-                draggedSlot = nil
-                hoverSlot = nil
+            if draggedSlot != nil,
+               WheelDragDropPolicy.shouldClearDragOnDropExit(
+                   pressedMouseButtons: NSEvent.pressedMouseButtons
+               ) {
+                clearDragState()
+            }
+        }
+        .task(id: shouldWatchExternalDropRelease) {
+            guard shouldWatchExternalDropRelease else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, shouldWatchExternalDropRelease else { break }
+                if WheelDragDropPolicy.shouldClearDragOnDropExit(
+                    pressedMouseButtons: NSEvent.pressedMouseButtons
+                ) {
+                    clearDragState()
+                    break
+                }
             }
         }
         .animation(
@@ -185,8 +212,17 @@ struct BindingWheelView: View {
         }
         .compatOnChange(of: controlActiveState) { state in
             if state == .inactive {
-                draggedSlot = nil
-                hoverSlot = nil
+                clearDragState()
+            }
+        }
+        .compatOnChange(of: isWindowMiniaturized) { miniaturized in
+            if miniaturized {
+                clearDragState()
+            }
+        }
+        .compatOnChange(of: isSystemSuspended) { suspended in
+            if suspended {
+                clearDragState()
             }
         }
         .task(id: metadataCacheKey) {
@@ -411,8 +447,7 @@ struct BindingWheelView: View {
 
         Button {
             cancelPendingPickerHandoff()
-            draggedSlot = nil
-            hoverSlot = nil
+            clearDragState()
             let nextTarget = WheelSlotID(slot: slot, profileID: prefs.activeProfileID)
             if isPinned || autoApp != nil {
                 guard SettingsModalPresentationPolicy.canPresentLocalModal(
@@ -485,7 +520,8 @@ struct BindingWheelView: View {
             slot: slot,
             profileID: activeProfileID,
             enabled: isPinned && canPin,
-            draggedSlot: $draggedSlot
+            draggedSlot: $draggedSlot,
+            isPointerOutsideWheelDuringDrag: $isPointerOutsideWheelDuringDrag
         ))
         .onDrop(of: [UTType.plainText], delegate: SlotDropDelegate(
             targetSlot: slot,
@@ -493,7 +529,8 @@ struct BindingWheelView: View {
             enabled: canPin,
             prefs: prefs,
             draggedSlot: $draggedSlot,
-            hoverSlot: $hoverSlot
+            hoverSlot: $hoverSlot,
+            isPointerOutsideWheelDuringDrag: $isPointerOutsideWheelDuringDrag
         ))
     }
 
@@ -851,12 +888,17 @@ struct BindingWheelView: View {
         }
     }
 
+    private func clearDragState() {
+        draggedSlot = nil
+        hoverSlot = nil
+        isPointerOutsideWheelDuringDrag = false
+    }
+
     private func resetInteractionState() {
         cancelPendingPickerHandoff()
         editingTarget = nil
         pickerTarget = nil
-        draggedSlot = nil
-        hoverSlot = nil
+        clearDragState()
         dismissColorPanelIfVisible()
     }
 
@@ -907,8 +949,7 @@ struct BindingWheelView: View {
 
         if let dragged = draggedSlot,
            dragged.profileID != activeProfile.id || dragged.slot < 0 || dragged.slot >= activeSlotCount {
-            draggedSlot = nil
-            hoverSlot = nil
+            clearDragState()
         }
     }
 
@@ -1079,10 +1120,12 @@ private struct SlotDragSource: ViewModifier {
     let profileID: UUID
     let enabled: Bool
     @Binding var draggedSlot: WheelSlotID?
+    @Binding var isPointerOutsideWheelDuringDrag: Bool
 
     func body(content: Content) -> some View {
         if enabled {
             content.onDrag {
+                isPointerOutsideWheelDuringDrag = false
                 draggedSlot = WheelSlotID(slot: slot, profileID: profileID)
                 return NSItemProvider(object: String(slot) as NSString)
             }
@@ -1106,22 +1149,41 @@ private struct SlotDropDelegate: DropDelegate {
     let prefs: AppPreferences
     @Binding var draggedSlot: WheelSlotID?
     @Binding var hoverSlot: Int?
+    @Binding var isPointerOutsideWheelDuringDrag: Bool
 
     func validateDrop(info: DropInfo) -> Bool {
         draggedSlot != nil
     }
 
     func dropEntered(info: DropInfo) {
+        isPointerOutsideWheelDuringDrag = false
         guard enabled, let source = draggedSlot, source.profileID == targetProfileID else { return }
         hoverSlot = source.slot == targetSlot ? nil : targetSlot
     }
 
     func dropExited(info: DropInfo) {
         if hoverSlot == targetSlot { hoverSlot = nil }
+        guard draggedSlot != nil else {
+            isPointerOutsideWheelDuringDrag = false
+            return
+        }
+        if WheelDragDropPolicy.shouldClearDragOnDropExit(
+            pressedMouseButtons: NSEvent.pressedMouseButtons
+        ) {
+            draggedSlot = nil
+            hoverSlot = nil
+            isPointerOutsideWheelDuringDrag = false
+        } else {
+            isPointerOutsideWheelDuringDrag = true
+        }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard enabled, let source = draggedSlot, source.profileID == targetProfileID else {
+        guard let source = draggedSlot else {
+            return DropProposal(operation: .forbidden)
+        }
+        isPointerOutsideWheelDuringDrag = false
+        guard enabled, source.profileID == targetProfileID else {
             return DropProposal(operation: .forbidden)
         }
         return DropProposal(operation: .move)
@@ -1131,6 +1193,7 @@ private struct SlotDropDelegate: DropDelegate {
         defer {
             draggedSlot = nil
             hoverSlot = nil
+            isPointerOutsideWheelDuringDrag = false
         }
         guard enabled, let source = draggedSlot, source.profileID == targetProfileID else { return false }
         if source.slot != targetSlot {
@@ -1146,17 +1209,40 @@ private struct SlotDropDelegate: DropDelegate {
 private struct WheelContainerDropDelegate: DropDelegate {
     @Binding var draggedSlot: WheelSlotID?
     @Binding var hoverSlot: Int?
+    @Binding var isPointerOutsideWheelDuringDrag: Bool
 
     func validateDrop(info: DropInfo) -> Bool {
         draggedSlot != nil
     }
 
+    func dropEntered(info: DropInfo) {
+        isPointerOutsideWheelDuringDrag = false
+    }
+
     func dropUpdated(info: DropInfo) -> DropProposal? {
         guard draggedSlot != nil else { return DropProposal(operation: .forbidden) }
+        isPointerOutsideWheelDuringDrag = false
         return DropProposal(operation: .move)
     }
 
+    func dropExited(info: DropInfo) {
+        hoverSlot = nil
+        guard draggedSlot != nil else {
+            isPointerOutsideWheelDuringDrag = false
+            return
+        }
+        if WheelDragDropPolicy.shouldClearDragOnDropExit(
+            pressedMouseButtons: NSEvent.pressedMouseButtons
+        ) {
+            draggedSlot = nil
+            isPointerOutsideWheelDuringDrag = false
+        } else {
+            isPointerOutsideWheelDuringDrag = true
+        }
+    }
+
     func performDrop(info: DropInfo) -> Bool {
+        isPointerOutsideWheelDuringDrag = false
         guard draggedSlot != nil else { return false }
         draggedSlot = nil
         hoverSlot = nil

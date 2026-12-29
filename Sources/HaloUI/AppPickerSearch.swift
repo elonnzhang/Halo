@@ -89,6 +89,28 @@ public enum AppPickerSearch {
         )
     }
 
+    public static func shouldAnimateSkeleton(
+        reduceMotion: Bool,
+        isWindowActive: Bool
+    ) -> Bool {
+        !reduceMotion && isWindowActive
+    }
+
+    public static func shouldRunCatalogWork(
+        isWindowActive: Bool
+    ) -> Bool {
+        isWindowActive
+    }
+
+    public static func shouldResumePrefetch(
+        isWindowActive: Bool,
+        isLoading: Bool,
+        hasCompletedPrefetch: Bool,
+        hasPendingEntries: Bool
+    ) -> Bool {
+        isWindowActive && !isLoading && !hasCompletedPrefetch && hasPendingEntries
+    }
+
     private static func alphabeticalOrder(_ lhs: GridState.GridApp, _ rhs: GridState.GridApp) -> Bool {
         let nameOrder = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
         if nameOrder != .orderedSame {

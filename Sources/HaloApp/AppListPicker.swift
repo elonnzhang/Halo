@@ -16,6 +16,11 @@ private final class AppCatalogLoader: ObservableObject {
     @Published var runningBundleIDs: Set<String> = []
     @Published var isLoading = true
 
+    private var isWindowActive = false
+    private var hasCompletedPrefetch = false
+    private var pendingPrefetchEntries: [(bundleID: String, url: URL)] = []
+    private var loadGeneration: UInt64 = 0
+    private var prefetchGeneration: UInt64 = 0
     nonisolated(unsafe) private var loadTask: Task<Void, Never>?
     nonisolated(unsafe) private var prefetchTask: Task<Void, Never>?
 
@@ -25,7 +30,11 @@ private final class AppCatalogLoader: ObservableObject {
     }
 
     func load() {
-        guard isLoading, loadTask == nil else { return }   // one scan per picker instance
+        guard AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive),
+              isLoading,
+              loadTask == nil else { return }   // one scan per picker instance
+        loadGeneration &+= 1
+        let generation = loadGeneration
         loadTask = Task.detached(priority: .userInitiated) { [weak self] in
             // Reuse the ALL grid's scanner: /Applications, /System/Applications,
             // ~/Applications with depth-2 recursion (Utilities surface), deduped
@@ -35,7 +44,12 @@ private final class AppCatalogLoader: ObservableObject {
             let runningIDs = GridState.liveRegularRunningBundleIDs()
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                guard let self, !Task.isCancelled else { return }
+                guard let self,
+                      !Task.isCancelled,
+                      self.loadGeneration == generation,
+                      AppPickerSearch.shouldRunCatalogWork(isWindowActive: self.isWindowActive) else {
+                    return
+                }
                 self.apps = scanned
                 self.runningBundleIDs = runningIDs
                 self.isLoading = false
@@ -50,23 +64,77 @@ private final class AppCatalogLoader: ObservableObject {
                     .filter { !runningIDs.contains($0.bundleID) }
                     .map { (bundleID: $0.bundleID, url: $0.url) }
                 let prefetchEntries = Array((runningEntries + installedEntries).prefix(80))
-
-                self.prefetchTask?.cancel()
-                self.prefetchTask = Task.detached(priority: .utility) {
-                    for entry in prefetchEntries {
-                        if Task.isCancelled { return }
-                        AppIconResolver.prefetchIcon(bundleID: entry.bundleID, url: entry.url)
-                    }
-                }
+                self.pendingPrefetchEntries = prefetchEntries
+                self.hasCompletedPrefetch = prefetchEntries.isEmpty
+                self.startPrefetchIfNeeded()
             }
         }
     }
 
-    func cancelTasks() {
+    func pause() {
+        isWindowActive = false
+        loadGeneration &+= 1
         loadTask?.cancel()
         loadTask = nil
         prefetchTask?.cancel()
         prefetchTask = nil
+    }
+
+    func resumeIfNeeded() {
+        isWindowActive = true
+        if isLoading {
+            load()
+        } else {
+            startPrefetchIfNeeded()
+        }
+    }
+
+    func cancelTasks() {
+        isWindowActive = false
+        loadGeneration &+= 1
+        prefetchGeneration &+= 1
+        loadTask?.cancel()
+        loadTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
+    }
+
+    private func startPrefetchIfNeeded() {
+        pendingPrefetchEntries.removeAll { AppIconResolver.cachedIcon(for: $0.bundleID) != nil }
+        if pendingPrefetchEntries.isEmpty {
+            hasCompletedPrefetch = true
+            return
+        }
+        guard prefetchTask == nil,
+              AppPickerSearch.shouldResumePrefetch(
+                  isWindowActive: isWindowActive,
+                  isLoading: isLoading,
+                  hasCompletedPrefetch: hasCompletedPrefetch,
+                  hasPendingEntries: !pendingPrefetchEntries.isEmpty
+              ) else { return }
+
+        prefetchGeneration &+= 1
+        let generation = prefetchGeneration
+        let entries = pendingPrefetchEntries
+        prefetchTask = Task.detached(priority: .utility) { [weak self] in
+            var processedCount = 0
+            for entry in entries {
+                if Task.isCancelled { break }
+                if AppIconResolver.cachedIcon(for: entry.bundleID) == nil {
+                    AppIconResolver.prefetchIcon(bundleID: entry.bundleID, url: entry.url)
+                }
+                processedCount += 1
+            }
+            let remaining = Array(entries.dropFirst(processedCount))
+            await MainActor.run { [weak self] in
+                guard let self, self.prefetchGeneration == generation else { return }
+                self.pendingPrefetchEntries = remaining
+                if remaining.isEmpty {
+                    self.hasCompletedPrefetch = true
+                }
+                self.prefetchTask = nil
+            }
+        }
     }
 }
 
@@ -86,6 +154,16 @@ struct AppListPicker: View {
     @State private var didPick = false
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var isWindowActive: Bool {
+        controlActiveState != .inactive
+    }
+
+    private struct SkeletonDelayKey: Equatable {
+        let isLoading: Bool
+        let isWindowActive: Bool
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,9 +172,20 @@ struct AppListPicker: View {
             content
         }
         .onAppear {
-            loader.load()
+            if AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) {
+                loader.resumeIfNeeded()
+            } else {
+                loader.pause()
+            }
             DispatchQueue.main.async {
                 searchFocused = true
+            }
+        }
+        .compatOnChange(of: isWindowActive) { active in
+            if AppPickerSearch.shouldRunCatalogWork(isWindowActive: active) {
+                loader.resumeIfNeeded()
+            } else {
+                loader.pause()
             }
         }
         .onDisappear {
@@ -111,14 +200,20 @@ struct AppListPicker: View {
                 completePick(nil)
             }
         }
-        .task(id: loader.isLoading) {
+        .task(id: SkeletonDelayKey(isLoading: loader.isLoading, isWindowActive: isWindowActive)) {
             guard loader.isLoading else {
                 showSkeleton = false
                 return
             }
+            guard AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) else {
+                return
+            }
+            if showSkeleton { return }
             // Tip 017: delay loading visuals by 250ms so fast scans never flash.
             try? await Task.sleep(nanoseconds: 250_000_000)
-            guard !Task.isCancelled, loader.isLoading else { return }
+            guard !Task.isCancelled,
+                  loader.isLoading,
+                  AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) else { return }
             withAnimation(.easeOut(duration: reduceMotion ? 0.08 : 0.18)) {
                 showSkeleton = true
             }
@@ -257,7 +352,8 @@ struct AppListPicker: View {
                             bundleID: app.bundleID,
                             url: app.url,
                             name: app.name,
-                            isRunning: isRunning
+                            isRunning: isRunning,
+                            isWindowActive: isWindowActive
                         )
                     }
                     .buttonStyle(AppGridTileButtonStyle(isTopMatch: isTopMatch))
@@ -412,7 +508,19 @@ private struct AppGridTileButtonStyle: ButtonStyle {
 private struct AppGridSkeletonTile: View {
     let reduceMotion: Bool
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.controlActiveState) private var controlActiveState
     @State private var pulsing = false
+
+    private var isWindowActive: Bool {
+        controlActiveState != .inactive
+    }
+
+    private var shouldAnimate: Bool {
+        AppPickerSearch.shouldAnimateSkeleton(
+            reduceMotion: reduceMotion,
+            isWindowActive: isWindowActive
+        )
+    }
 
     private var isIncreasedContrast: Bool {
         colorSchemeContrast == .increased
@@ -420,14 +528,15 @@ private struct AppGridSkeletonTile: View {
 
     private var fillOpacity: Double {
         if isIncreasedContrast {
-            if reduceMotion { return 0.16 }
+            if !shouldAnimate { return 0.16 }
             return pulsing ? 0.22 : 0.12
         }
-        if reduceMotion { return 0.09 }
+        if !shouldAnimate { return 0.09 }
         return pulsing ? 0.14 : 0.07
     }
 
     var body: some View {
+        let animate = shouldAnimate
         VStack(spacing: 7) {
             RoundedRectangle(cornerRadius: AppGridMetrics.iconCornerRadius, style: .continuous)
                 .fill(Color.primary.opacity(fillOpacity))
@@ -441,7 +550,7 @@ private struct AppGridSkeletonTile: View {
             .padding(.top, 2)
             .frame(maxWidth: .infinity, minHeight: 28, alignment: .top)
         }
-        .id(reduceMotion)
+        .id(animate)
         .padding(.vertical, AppGridMetrics.verticalPadding)
         .padding(.horizontal, AppGridMetrics.horizontalPadding)
         .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
@@ -457,15 +566,15 @@ private struct AppGridSkeletonTile: View {
                 )
         )
         .onAppear {
-            syncPulse(reduceMotion: reduceMotion)
+            syncPulse(shouldAnimate: animate)
         }
-        .compatOnChange(of: reduceMotion) { newValue in
-            syncPulse(reduceMotion: newValue)
+        .compatOnChange(of: animate) { newValue in
+            syncPulse(shouldAnimate: newValue)
         }
     }
 
-    private func syncPulse(reduceMotion: Bool) {
-        if reduceMotion {
+    private func syncPulse(shouldAnimate: Bool) {
+        if !shouldAnimate {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) {
@@ -488,8 +597,14 @@ private struct AppGridTile: View {
     let url: URL
     let name: String
     let isRunning: Bool
+    let isWindowActive: Bool
     @State private var icon: NSImage?
     @State private var loadedBundleID: String?
+
+    private struct IconLoadKey: Equatable {
+        let bundleID: String
+        let isWindowActive: Bool
+    }
 
     var body: some View {
         let displayedIcon = (loadedBundleID == bundleID ? icon : nil)
@@ -529,7 +644,7 @@ private struct AppGridTile: View {
         .padding(.vertical, AppGridMetrics.verticalPadding)
         .padding(.horizontal, AppGridMetrics.horizontalPadding)
         .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
-        .task(id: bundleID) {
+        .task(id: IconLoadKey(bundleID: bundleID, isWindowActive: isWindowActive)) {
             if let cached = AppIconResolver.cachedIcon(for: bundleID) {
                 icon = cached
                 loadedBundleID = bundleID
@@ -538,6 +653,9 @@ private struct AppGridTile: View {
             if loadedBundleID != bundleID {
                 icon = nil
                 loadedBundleID = nil
+            }
+            guard AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) else {
+                return
             }
             let targetID = bundleID
             let targetURL = url
@@ -550,7 +668,9 @@ private struct AppGridTile: View {
             } onCancel: {
                 fetchTask.cancel()
             }
-            guard !Task.isCancelled, bundleID == targetID else { return }
+            guard !Task.isCancelled,
+                  bundleID == targetID,
+                  AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) else { return }
             icon = AppIconResolver.cachedIcon(for: targetID)
             loadedBundleID = targetID
         }
