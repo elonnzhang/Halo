@@ -1028,3 +1028,29 @@ public enum WheelKeyRouting {
         return .passThrough
     }
 }
+
+/// Pure dismissal and callback-validity policy for native Wheel profile-pill
+/// and ALL Launchpad right-click `NSMenu` sessions.
+///
+/// Dismissing or suspending the launcher while an `NSMenu.popUp(...)` modal
+/// tracking loop is running must explicitly cancel menu tracking so the menu
+/// cannot remain floating as an orphan above another app or lock screen.
+/// Menu-item callbacks are additionally guarded against stale launcher state
+/// so a cancelled or late-delivered action cannot mutate preferences or launch
+/// apps after the Wheel or ALL overlay has already been torn down.
+public enum LauncherContextMenuPolicy {
+    public static func shouldCancelTrackingOnLauncherDismiss(isMenuOpen: Bool) -> Bool {
+        isMenuOpen
+    }
+
+    public static func shouldExecuteWheelMenuAction(
+        isWheelVisible: Bool,
+        isGridMode: Bool
+    ) -> Bool {
+        isWheelVisible && !isGridMode
+    }
+
+    public static func shouldExecuteGridMenuAction(isGridMode: Bool) -> Bool {
+        isGridMode
+    }
+}

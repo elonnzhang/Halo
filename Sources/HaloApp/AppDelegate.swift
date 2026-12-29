@@ -111,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// summon chord / double-tap during or immediately after the menu does
     /// not commit or cancel the wheel behind the user's back.
     private var suppressNextHoldRelease = false
+    private weak var activeProfileContextMenu: NSMenu?
     private var nameCache: [String: String] = [:]
     /// `nil` entries record icons with no chromatic pixels, so the observer
     /// does not re-extract them on every app activation.
@@ -456,6 +457,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
         }
+        cancelActiveProfileContextMenu()
+        grid?.cancelActiveContextMenu()
         displaySwitchTask?.cancel()
         displaySwitchTask = nil
         allWarmupTask?.cancel()
@@ -842,12 +845,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Profile pill context menu
 
+    private func cancelActiveProfileContextMenu() {
+        guard LauncherContextMenuPolicy.shouldCancelTrackingOnLauncherDismiss(
+            isMenuOpen: state.isProfileMenuOpen || activeProfileContextMenu != nil
+        ) else { return }
+        activeProfileContextMenu?.cancelTrackingWithoutAnimation()
+    }
+
     /// Native right-click menu for a named profile pill on the summoned
     /// wheel. Zero-AX: NSMenu + NSWorkspace launches only. While the menu
     /// tracks, `isProfileMenuOpen` silences Halo's event monitors.
     private func presentProfileContextMenu(for profileID: UUID, at screenPoint: CGPoint) {
         if case .committing = state.phase { return }
-        guard state.phase != .hidden, !state.isGridMode, state.activeArc == nil, !state.isProfileMenuOpen,
+        guard !isSystemSuspended,
+              LauncherContextMenuPolicy.shouldExecuteWheelMenuAction(
+                  isWheelVisible: state.phase != .hidden,
+                  isGridMode: state.isGridMode
+              ),
+              state.activeArc == nil,
+              !state.isProfileMenuOpen,
               let profile = prefs.profiles.first(where: { $0.id == profileID })
         else { return }
 
@@ -881,8 +897,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         })
 
         suppressNextHoldRelease = true
+        activeProfileContextMenu = menu
         state.isProfileMenuOpen = true
         defer {
+            if activeProfileContextMenu === menu {
+                activeProfileContextMenu = nil
+            }
             state.profileMenuClosedAt = ProcessInfo.processInfo.systemUptime
             state.isProfileMenuOpen = false
         }
@@ -908,7 +928,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func launchSceneFromWheel(profileID: UUID) {
-        guard !isLaunchingScene,
+        guard LauncherContextMenuPolicy.shouldExecuteWheelMenuAction(
+            isWheelVisible: state.phase != .hidden,
+            isGridMode: state.isGridMode
+        ),
+              !isLaunchingScene,
               let profile = prefs.profiles.first(where: { $0.id == profileID })
         else { return }
         let pinned = profile.launchablePinnedBundleIDs
@@ -943,7 +967,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// exposes the toggle for the active profile, so an inactive profile is
     /// first switched to through the pill-tap path. The wheel stays up.
     private func toggleSpatialMemoryFromWheel(profileID: UUID) {
-        guard state.phase != .hidden,
+        guard LauncherContextMenuPolicy.shouldExecuteWheelMenuAction(
+            isWheelVisible: state.phase != .hidden,
+            isGridMode: state.isGridMode
+        ),
               prefs.profiles.contains(where: { $0.id == profileID })
         else { return }
         if prefs.activeProfileID != profileID {
@@ -955,7 +982,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func editProfileInSettingsFromWheel(profileID: UUID) {
-        guard prefs.profiles.contains(where: { $0.id == profileID }) else { return }
+        guard LauncherContextMenuPolicy.shouldExecuteWheelMenuAction(
+            isWheelVisible: state.phase != .hidden,
+            isGridMode: state.isGridMode
+        ),
+              prefs.profiles.contains(where: { $0.id == profileID })
+        else { return }
         if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
             lastFrontmostBundleID = front
         }
@@ -1339,6 +1371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func performSystemSuspend() {
+        cancelActiveProfileContextMenu()
+        grid?.cancelActiveContextMenu()
         if displaySwitchTask != nil {
             displaySwitchTask?.cancel()
             displaySwitchTask = nil
@@ -2107,6 +2141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(isLocalWindowOpen: true) {
             accessibilityGuide.cancel()
         }
+        cancelActiveProfileContextMenu()
+        grid?.cancelActiveContextMenu()
         cancelPendingRunningCommit()
         cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
@@ -2131,6 +2167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// open) without restoring `previousFrontApp`, so the newly clicked app
     /// keeps focus instead of having focus yanked back to the pre-summon app.
     private func dismissActiveLauncherForExternalClick() {
+        cancelActiveProfileContextMenu()
+        grid?.cancelActiveContextMenu()
         cancelPendingRunningCommit()
         cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
@@ -2423,6 +2461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func cancel() {
         HaloLog.summon.debug("cancel")
+        cancelActiveProfileContextMenu()
         cancelPendingLaunchCommit()
         cancelPendingRunningCommit()
         cancelPendingRunningIDsPrefetch()
@@ -2694,6 +2733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func enterGridModeBody() {
         guard !state.isGridMode else { return }
+        cancelActiveProfileContextMenu()
         cancelPendingLaunchCommit()
         if LauncherOnboardingTransitionPolicy.shouldDismissOverlay(enteringGridMode: true) {
             onboarding.dismiss()

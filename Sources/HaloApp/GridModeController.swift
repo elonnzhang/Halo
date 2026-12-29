@@ -40,6 +40,7 @@ final class GridModeController {
     /// stale switch and prevents its failure handler from yanking focus back.
     private var commitGeneration: UInt = 0
     nonisolated(unsafe) private var commitTask: Task<Void, Never>?
+    private weak var activeContextMenu: NSMenu?
     /// Runs after a context-menu action dismisses ALL for an external
     /// destination (Reveal in Finder), so the owner can refresh live slots.
     var onDidDismissForExternalAction: (() -> Void)? = nil
@@ -204,7 +205,15 @@ final class GridModeController {
     /// curve. We just want the wheel back where it was, with its
     /// pre-grid context intact, so the user can ESC and land back on
     /// the app they originally summoned from.
+    func cancelActiveContextMenu() {
+        guard LauncherContextMenuPolicy.shouldCancelTrackingOnLauncherDismiss(
+            isMenuOpen: state.gridState.isContextMenuOpen || activeContextMenu != nil
+        ) else { return }
+        activeContextMenu?.cancelTrackingWithoutAnimation()
+    }
+
     func leave(beforeOrderFront: (() -> Void)? = nil) {
+        cancelActiveContextMenu()
         guard state.isGridMode else { return }
         cancelPendingCommit()
         invalidateWheelFade()
@@ -244,6 +253,7 @@ final class GridModeController {
     /// presentation, and cursor-tracking resumption because `HaloWindow.summon`
     /// runs immediately afterward and owns those transitions cleanly.
     func dismissForWheelResummon() {
+        cancelActiveContextMenu()
         guard state.isGridMode else { return }
         cancelPendingCommit()
         invalidateWheelFade()
@@ -285,6 +295,7 @@ final class GridModeController {
             onNoSelection()
             return
         case .commit(let bundleID):
+            cancelActiveContextMenu()
             onWillCommit()
             cancelPendingCommit()
             invalidateWheelFade()
@@ -319,6 +330,7 @@ final class GridModeController {
     /// still holds the app Halo was summoned from, so dismissing it hands
     /// focus back there, as ESC on the wheel does.
     func cancel() {
+        cancelActiveContextMenu()
         cancelPendingCommit()
         invalidateWheelFade()
         state.phase = .hidden
@@ -345,7 +357,9 @@ final class GridModeController {
     /// Accessibility permission. While the menu is up, `isContextMenuOpen`
     /// pauses pointer retargeting and outside-click cancel.
     private func presentContextMenu(for app: GridState.GridApp, at screenPoint: CGPoint) {
-        guard state.isGridMode, !state.gridState.isContextMenuOpen else { return }
+        guard LauncherContextMenuPolicy.shouldExecuteGridMenuAction(isGridMode: state.isGridMode),
+              !state.gridState.isContextMenuOpen
+        else { return }
         let menu = NSMenu()
         menu.autoenablesItems = false
         let profile = prefs.activeProfile
@@ -354,11 +368,17 @@ final class GridModeController {
                 ? NSLocalizedString("Unpin from “%@”", comment: "ALL context menu: remove the app's pin from the active profile")
                 : NSLocalizedString("Pin to “%@”", comment: "ALL context menu: pin the app into the active profile")
             menu.addItem(ClosureMenuItem(title: String(format: format, profile.name)) { [weak self] in
-                self?.togglePin(app.bundleID, playSound: false)
+                guard let self,
+                      LauncherContextMenuPolicy.shouldExecuteGridMenuAction(isGridMode: self.state.isGridMode)
+                else { return }
+                self.togglePin(app.bundleID, playSound: false)
             })
         }
         menu.addItem(ClosureMenuItem(title: NSLocalizedString("Reveal in Finder", comment: "ALL context menu: show the app bundle in Finder")) { [weak self] in
-            self?.revealInFinder(app)
+            guard let self,
+                  LauncherContextMenuPolicy.shouldExecuteGridMenuAction(isGridMode: self.state.isGridMode)
+            else { return }
+            self.revealInFinder(app)
         })
         if GridState.normalizedLiveRegularBundleID(
             bundleID: app.bundleID,
@@ -370,7 +390,9 @@ final class GridModeController {
                 ? NSLocalizedString("Resume Halo in %@", comment: "Menu bar: remove the frontmost app from the whitelist")
                 : NSLocalizedString("Suppress Halo in %@", comment: "Menu bar: add the frontmost app to the whitelist")
             menu.addItem(ClosureMenuItem(title: String(format: suppressFormat, app.name)) { [weak self] in
-                guard let self else { return }
+                guard let self,
+                      LauncherContextMenuPolicy.shouldExecuteGridMenuAction(isGridMode: self.state.isGridMode)
+                else { return }
                 let result = MenuBarWhitelist.toggling(app.bundleID, in: self.prefs.whitelistedBundleIDs)
                 self.prefs.whitelistedBundleIDs = result.list
                 if !result.isSuppressed {
@@ -384,12 +406,19 @@ final class GridModeController {
             menu.addItem(.separator())
             let quitFormat = NSLocalizedString("Quit %@", comment: "ALL context menu: quit the running app")
             menu.addItem(ClosureMenuItem(title: String(format: quitFormat, app.name)) { [weak self] in
-                _ = self?.terminateRegularApp(bundleID: app.bundleID)
+                guard let self,
+                      LauncherContextMenuPolicy.shouldExecuteGridMenuAction(isGridMode: self.state.isGridMode)
+                else { return }
+                _ = self.terminateRegularApp(bundleID: app.bundleID)
             })
         }
 
+        activeContextMenu = menu
         state.gridState.isContextMenuOpen = true
         defer {
+            if activeContextMenu === menu {
+                activeContextMenu = nil
+            }
             state.gridState.contextMenuClosedAt = ProcessInfo.processInfo.systemUptime
             state.gridState.isContextMenuOpen = false
         }
@@ -422,6 +451,7 @@ final class GridModeController {
     /// (which would synchronously scan running apps and spawn background icon
     /// warmups while sleeping).
     func dismissForSystemSuspend() {
+        cancelActiveContextMenu()
         _ = dismissWithoutRestoringFront(animated: false, notifyExternalAction: false)
     }
 
@@ -430,6 +460,7 @@ final class GridModeController {
         animated: Bool,
         notifyExternalAction: Bool
     ) -> NSRunningApplication? {
+        cancelActiveContextMenu()
         cancelPendingCommit()
         invalidateWheelFade()
         let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)

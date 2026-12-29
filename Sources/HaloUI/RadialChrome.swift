@@ -43,7 +43,8 @@ extension RadialView {
                 phase: state.phase,
                 isGridMode: state.isGridMode,
                 isPracticeMode: isPracticeMode,
-                isWindowActive: controlActiveState != .inactive
+                isWindowActive: controlActiveState != .inactive,
+                isAnimationPaused: practice?.isAnimationPaused ?? false
             ),
             isDark: colorScheme == .dark,
             highContrast: isHighContrast,

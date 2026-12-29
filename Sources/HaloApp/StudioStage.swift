@@ -54,6 +54,11 @@ struct StudioStage: View {
                 }
 
                 let wheelInteractive = !model.loading && !model.saving
+                let isWheelAnimationPaused = !StudioWindowLifecyclePolicy.shouldProcessLiveRefresh(
+                    isWindowOpen: model.isWindowOpen,
+                    isMiniaturized: model.isMiniaturized,
+                    isSystemSuspended: model.isSystemSuspended
+                )
                 // Studio's buttons describe selection, while the live wheel announces launches.
                 if wheelInteractive && !model.immersive {
                     appButtons(layout: layout, scale: scale, editingID: editingID)
@@ -64,7 +69,8 @@ struct StudioStage: View {
                         fitDiameter: fitDiameter,
                         interactive: wheelInteractive,
                         suppressCompactLabels: suppressCompactLabels,
-                        slotSource: editedProfile?.slotSource
+                        slotSource: editedProfile?.slotSource,
+                        isAnimationPaused: isWheelAnimationPaused
                     )
                 )
                     .contentShape(Circle().inset(by: max(0, (fitDiameter - targetDisc) / 2 - 10)))

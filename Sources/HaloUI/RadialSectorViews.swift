@@ -402,6 +402,7 @@ extension RadialView {
                     showsPin: showsPin,
                     slotSource: resolvedSlotSource,
                     isPracticeMode: practice != nil,
+                    isAnimationPaused: practice?.isAnimationPaused ?? false,
                     onActivate: slotActivate
                 )
                     .frame(width: effectiveIconSize,
@@ -442,7 +443,10 @@ extension RadialView {
             theme: theme,
             slots: state.slots
         )
-        let pulse = PracticeGuidedPulse(sector: sector)
+        let pulse = PracticeGuidedPulse(
+            sector: sector,
+            isAnimationPaused: practice?.isAnimationPaused ?? false
+        )
             .id("\(slotIndex)-\(reduceMotion)")
             .frame(width: layout.discDiameter, height: layout.discDiameter)
         if Self.usesSoftEdgeSectorMask(for: theme.shape) {
@@ -830,6 +834,7 @@ private struct SlotContent: View {
     let showsPin: Bool
     let slotSource: ProfileSlotSource
     let isPracticeMode: Bool
+    var isAnimationPaused: Bool = false
     var onActivate: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -936,7 +941,8 @@ private struct SlotContent: View {
                 active: wheelHovered,
                 highContrast: highContrast,
                 drawnSize: drawnIconSize,
-                isPracticeMode: isPracticeMode
+                isPracticeMode: isPracticeMode,
+                isAnimationPaused: isAnimationPaused
             )
                 .frame(width: drawnIconSize,
                        height: drawnIconSize)
@@ -1096,6 +1102,7 @@ internal struct EmptySlotMark: View {
     let highContrast: Bool
     var drawnSize: CGFloat = 42
     var isPracticeMode: Bool = false
+    var isAnimationPaused: Bool = false
 
     @State private var animating = false
     @Environment(\.colorScheme) private var colorScheme
@@ -1106,17 +1113,37 @@ internal struct EmptySlotMark: View {
         controlActiveState != .inactive
     }
 
+    internal static func isBreathingSuspended(
+        reduceMotion: Bool,
+        isPracticeMode: Bool,
+        isWindowActive: Bool,
+        isAnimationPaused: Bool = false
+    ) -> Bool {
+        reduceMotion || isAnimationPaused || (isPracticeMode && !isWindowActive)
+    }
+
     private var isBreathingSuspended: Bool {
-        reduceMotion || (isPracticeMode && !isWindowActive)
+        Self.isBreathingSuspended(
+            reduceMotion: reduceMotion,
+            isPracticeMode: isPracticeMode,
+            isWindowActive: isWindowActive,
+            isAnimationPaused: isAnimationPaused
+        )
     }
 
     internal static func shouldBreathe(
         active: Bool,
         reduceMotion: Bool,
         isPracticeMode: Bool,
-        isWindowActive: Bool
+        isWindowActive: Bool,
+        isAnimationPaused: Bool = false
     ) -> Bool {
-        active && !reduceMotion && (!isPracticeMode || isWindowActive)
+        active && !isBreathingSuspended(
+            reduceMotion: reduceMotion,
+            isPracticeMode: isPracticeMode,
+            isWindowActive: isWindowActive,
+            isAnimationPaused: isAnimationPaused
+        )
     }
 
     internal static func strokeWidth(highContrast: Bool) -> CGFloat {
@@ -1148,7 +1175,8 @@ internal struct EmptySlotMark: View {
             active: active,
             reduceMotion: reduceMotion,
             isPracticeMode: isPracticeMode,
-            isWindowActive: isWindowActive
+            isWindowActive: isWindowActive,
+            isAnimationPaused: isAnimationPaused
         )
         let highlighted = reduceMotion ? active : (!suspended && animating)
         let cornerRadius = Self.cornerRadius(forDrawnSize: drawnSize)
@@ -1172,7 +1200,8 @@ internal struct EmptySlotMark: View {
                     active: active,
                     reduceMotion: reduceMotion,
                     isPracticeMode: isPracticeMode,
-                    isWindowActive: isWindowActive
+                    isWindowActive: isWindowActive,
+                    isAnimationPaused: isAnimationPaused
                 ),
                 suspended: newSuspended
             )
@@ -1204,6 +1233,7 @@ internal struct EmptySlotMark: View {
 
 internal struct PracticeGuidedPulse: View {
     let sector: StudioSector
+    var isAnimationPaused: Bool = false
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
@@ -1212,26 +1242,40 @@ internal struct PracticeGuidedPulse: View {
         controlActiveState != .inactive
     }
 
-    internal static func shouldAnimate(reduceMotion: Bool, isWindowActive: Bool) -> Bool {
-        !reduceMotion && isWindowActive
+    internal static func shouldAnimate(
+        reduceMotion: Bool,
+        isWindowActive: Bool,
+        isAnimationPaused: Bool = false
+    ) -> Bool {
+        !reduceMotion && isWindowActive && !isAnimationPaused
     }
 
     internal static func resolvedAppearance(
         reduceMotion: Bool,
         isWindowActive: Bool = true,
+        isAnimationPaused: Bool = false,
         pulsing: Bool
     ) -> (shadowRadius: CGFloat, opacity: Double) {
-        if !shouldAnimate(reduceMotion: reduceMotion, isWindowActive: isWindowActive) {
+        if !shouldAnimate(
+            reduceMotion: reduceMotion,
+            isWindowActive: isWindowActive,
+            isAnimationPaused: isAnimationPaused
+        ) {
             return (10, 0.85)
         }
         return (pulsing ? 14 : 4, pulsing ? 0.95 : 0.35)
     }
 
     var body: some View {
-        let shouldAnimate = Self.shouldAnimate(reduceMotion: reduceMotion, isWindowActive: isWindowActive)
+        let shouldAnimate = Self.shouldAnimate(
+            reduceMotion: reduceMotion,
+            isWindowActive: isWindowActive,
+            isAnimationPaused: isAnimationPaused
+        )
         let appearance = Self.resolvedAppearance(
             reduceMotion: reduceMotion,
             isWindowActive: isWindowActive,
+            isAnimationPaused: isAnimationPaused,
             pulsing: pulse
         )
         return sector

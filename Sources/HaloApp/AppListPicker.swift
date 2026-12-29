@@ -17,6 +17,7 @@ private final class AppCatalogLoader: ObservableObject {
     @Published var isLoading = true
 
     private var isWindowActive = false
+    private var isHostPaused = false
     private var hasCompletedPrefetch = false
     private var pendingPrefetchEntries: [(bundleID: String, url: URL)] = []
     private var loadGeneration: UInt64 = 0
@@ -30,7 +31,10 @@ private final class AppCatalogLoader: ObservableObject {
     }
 
     func load() {
-        guard AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive),
+        guard AppPickerSearch.shouldRunCatalogWork(
+            isWindowActive: isWindowActive,
+            isHostPaused: isHostPaused
+        ),
               isLoading,
               loadTask == nil else { return }   // one scan per picker instance
         loadGeneration &+= 1
@@ -47,7 +51,10 @@ private final class AppCatalogLoader: ObservableObject {
                 guard let self,
                       !Task.isCancelled,
                       self.loadGeneration == generation,
-                      AppPickerSearch.shouldRunCatalogWork(isWindowActive: self.isWindowActive) else {
+                      AppPickerSearch.shouldRunCatalogWork(
+                          isWindowActive: self.isWindowActive,
+                          isHostPaused: self.isHostPaused
+                      ) else {
                     return
                 }
                 self.apps = scanned
@@ -71,8 +78,9 @@ private final class AppCatalogLoader: ObservableObject {
         }
     }
 
-    func pause() {
-        isWindowActive = false
+    func pause(isWindowActive: Bool = false, isHostPaused: Bool = true) {
+        self.isWindowActive = isWindowActive
+        self.isHostPaused = isHostPaused
         loadGeneration &+= 1
         loadTask?.cancel()
         loadTask = nil
@@ -80,8 +88,13 @@ private final class AppCatalogLoader: ObservableObject {
         prefetchTask = nil
     }
 
-    func resumeIfNeeded() {
-        isWindowActive = true
+    func resumeIfNeeded(isWindowActive: Bool = true, isHostPaused: Bool = false) {
+        self.isWindowActive = isWindowActive
+        self.isHostPaused = isHostPaused
+        guard AppPickerSearch.shouldRunCatalogWork(
+            isWindowActive: isWindowActive,
+            isHostPaused: isHostPaused
+        ) else { return }
         if isLoading {
             load()
         } else {
@@ -91,6 +104,7 @@ private final class AppCatalogLoader: ObservableObject {
 
     func cancelTasks() {
         isWindowActive = false
+        isHostPaused = false
         loadGeneration &+= 1
         prefetchGeneration &+= 1
         loadTask?.cancel()
@@ -110,7 +124,8 @@ private final class AppCatalogLoader: ObservableObject {
                   isWindowActive: isWindowActive,
                   isLoading: isLoading,
                   hasCompletedPrefetch: hasCompletedPrefetch,
-                  hasPendingEntries: !pendingPrefetchEntries.isEmpty
+                  hasPendingEntries: !pendingPrefetchEntries.isEmpty,
+                  isHostPaused: isHostPaused
               ) else { return }
 
         prefetchGeneration &+= 1
@@ -146,6 +161,7 @@ private final class AppCatalogLoader: ObservableObject {
 /// behaves identically inside a sheet and a bare `NSWindow` without a
 /// navigation container. Hosted inside a fixed-size frame by each caller.
 struct AppListPicker: View {
+    var isHostPaused: Bool = false
     let onPick: (String?) -> Void
 
     @StateObject private var loader = AppCatalogLoader()
@@ -160,9 +176,16 @@ struct AppListPicker: View {
         controlActiveState != .inactive
     }
 
+    private var isLiveCatalogActive: Bool {
+        AppPickerSearch.shouldRunCatalogWork(
+            isWindowActive: isWindowActive,
+            isHostPaused: isHostPaused
+        )
+    }
+
     private struct SkeletonDelayKey: Equatable {
         let isLoading: Bool
-        let isWindowActive: Bool
+        let isLiveCatalogActive: Bool
     }
 
     var body: some View {
@@ -172,20 +195,20 @@ struct AppListPicker: View {
             content
         }
         .onAppear {
-            if AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) {
-                loader.resumeIfNeeded()
+            if isLiveCatalogActive {
+                loader.resumeIfNeeded(isWindowActive: isWindowActive, isHostPaused: isHostPaused)
             } else {
-                loader.pause()
+                loader.pause(isWindowActive: isWindowActive, isHostPaused: isHostPaused)
             }
             DispatchQueue.main.async {
                 searchFocused = true
             }
         }
-        .compatOnChange(of: isWindowActive) { active in
-            if AppPickerSearch.shouldRunCatalogWork(isWindowActive: active) {
-                loader.resumeIfNeeded()
+        .compatOnChange(of: isLiveCatalogActive) { active in
+            if active {
+                loader.resumeIfNeeded(isWindowActive: isWindowActive, isHostPaused: isHostPaused)
             } else {
-                loader.pause()
+                loader.pause(isWindowActive: isWindowActive, isHostPaused: isHostPaused)
             }
         }
         .onDisappear {
@@ -200,12 +223,12 @@ struct AppListPicker: View {
                 completePick(nil)
             }
         }
-        .task(id: SkeletonDelayKey(isLoading: loader.isLoading, isWindowActive: isWindowActive)) {
+        .task(id: SkeletonDelayKey(isLoading: loader.isLoading, isLiveCatalogActive: isLiveCatalogActive)) {
             guard loader.isLoading else {
                 showSkeleton = false
                 return
             }
-            guard AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) else {
+            guard isLiveCatalogActive else {
                 return
             }
             if showSkeleton { return }
@@ -213,7 +236,7 @@ struct AppListPicker: View {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled,
                   loader.isLoading,
-                  AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) else { return }
+                  isLiveCatalogActive else { return }
             withAnimation(.easeOut(duration: reduceMotion ? 0.08 : 0.18)) {
                 showSkeleton = true
             }
@@ -299,7 +322,10 @@ struct AppListPicker: View {
                     spacing: 10
                 ) {
                     ForEach(0..<12, id: \.self) { _ in
-                        AppGridSkeletonTile(reduceMotion: reduceMotion)
+                        AppGridSkeletonTile(
+                            reduceMotion: reduceMotion,
+                            isHostPaused: isHostPaused
+                        )
                     }
                 }
             }
@@ -353,7 +379,8 @@ struct AppListPicker: View {
                             url: app.url,
                             name: app.name,
                             isRunning: isRunning,
-                            isWindowActive: isWindowActive
+                            isWindowActive: isWindowActive,
+                            isHostPaused: isHostPaused
                         )
                     }
                     .buttonStyle(AppGridTileButtonStyle(isTopMatch: isTopMatch))
@@ -507,6 +534,7 @@ private struct AppGridTileButtonStyle: ButtonStyle {
 /// real tiles replace it with zero layout jump.
 private struct AppGridSkeletonTile: View {
     let reduceMotion: Bool
+    let isHostPaused: Bool
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.controlActiveState) private var controlActiveState
     @State private var pulsing = false
@@ -518,7 +546,8 @@ private struct AppGridSkeletonTile: View {
     private var shouldAnimate: Bool {
         AppPickerSearch.shouldAnimateSkeleton(
             reduceMotion: reduceMotion,
-            isWindowActive: isWindowActive
+            isWindowActive: isWindowActive,
+            isHostPaused: isHostPaused
         )
     }
 
@@ -598,12 +627,14 @@ private struct AppGridTile: View {
     let name: String
     let isRunning: Bool
     let isWindowActive: Bool
+    let isHostPaused: Bool
     @State private var icon: NSImage?
     @State private var loadedBundleID: String?
 
     private struct IconLoadKey: Equatable {
         let bundleID: String
         let isWindowActive: Bool
+        let isHostPaused: Bool
     }
 
     var body: some View {
@@ -644,7 +675,7 @@ private struct AppGridTile: View {
         .padding(.vertical, AppGridMetrics.verticalPadding)
         .padding(.horizontal, AppGridMetrics.horizontalPadding)
         .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
-        .task(id: IconLoadKey(bundleID: bundleID, isWindowActive: isWindowActive)) {
+        .task(id: IconLoadKey(bundleID: bundleID, isWindowActive: isWindowActive, isHostPaused: isHostPaused)) {
             if let cached = AppIconResolver.cachedIcon(for: bundleID) {
                 icon = cached
                 loadedBundleID = bundleID
@@ -654,7 +685,10 @@ private struct AppGridTile: View {
                 icon = nil
                 loadedBundleID = nil
             }
-            guard AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) else {
+            guard AppPickerSearch.shouldRunCatalogWork(
+                isWindowActive: isWindowActive,
+                isHostPaused: isHostPaused
+            ) else {
                 return
             }
             let targetID = bundleID
@@ -670,7 +704,10 @@ private struct AppGridTile: View {
             }
             guard !Task.isCancelled,
                   bundleID == targetID,
-                  AppPickerSearch.shouldRunCatalogWork(isWindowActive: isWindowActive) else { return }
+                  AppPickerSearch.shouldRunCatalogWork(
+                      isWindowActive: isWindowActive,
+                      isHostPaused: isHostPaused
+                  ) else { return }
             icon = AppIconResolver.cachedIcon(for: targetID)
             loadedBundleID = targetID
         }

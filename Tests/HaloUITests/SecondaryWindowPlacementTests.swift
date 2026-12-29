@@ -3258,6 +3258,65 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
     }
 
+    // MARK: - SettingsWindowVisibilityPolicy ActionEditorSheet warmup & live test guards
+
+    func test_settingsWindowVisibilityPolicy_shouldRunActionEditorMetadataWarmup_exhaustive16TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    for hasHydratedCurrentTarget in [false, true] {
+                        let mask = (isWindowOpen ? 8 : 0)
+                            | (isMiniaturized ? 4 : 0)
+                            | (isSystemSuspended ? 2 : 0)
+                            | (hasHydratedCurrentTarget ? 1 : 0)
+                        seenMasks.insert(mask)
+                        let expected = isWindowOpen
+                            && !isMiniaturized
+                            && !isSystemSuspended
+                            && !hasHydratedCurrentTarget
+                        XCTAssertEqual(
+                            SettingsWindowVisibilityPolicy.shouldRunActionEditorMetadataWarmup(
+                                isWindowOpen: isWindowOpen,
+                                isMiniaturized: isMiniaturized,
+                                isSystemSuspended: isSystemSuspended,
+                                hasHydratedCurrentTarget: hasHydratedCurrentTarget
+                            ),
+                            expected,
+                            "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) hydrated=\(hasHydratedCurrentTarget)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 16, "Truth table must cover all 16 combinations")
+    }
+
+    func test_settingsWindowVisibilityPolicy_canRunActionEditorTest_exhaustive8TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    let mask = (isWindowOpen ? 4 : 0)
+                        | (isMiniaturized ? 2 : 0)
+                        | (isSystemSuspended ? 1 : 0)
+                    seenMasks.insert(mask)
+                    let expected = isWindowOpen && !isMiniaturized && !isSystemSuspended
+                    XCTAssertEqual(
+                        SettingsWindowVisibilityPolicy.canRunActionEditorTest(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 8, "Truth table must cover all 8 combinations")
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

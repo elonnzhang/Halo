@@ -36,6 +36,10 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
     /// profile whose `slotSource` differs from the global active profile).
     /// When `nil`, `RadialView` falls back to `prefs.slotSource`.
     public var slotSource: ProfileSlotSource?
+    /// True when the hosting window is closed, miniaturized, or system-suspended
+    /// so embedded wheel animations (the 30 fps `SoftMistHaloView` timeline,
+    /// `EmptySlotMark` breathing, and `PracticeGuidedPulse`) pause immediately.
+    public var isAnimationPaused: Bool
 
     public init(
         fitDiameter: CGFloat,
@@ -47,7 +51,8 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
         feedbackTargetSlot: Int? = nil,
         feedbackWrongSlot: Int? = nil,
         suppressCompactLabels: Bool = false,
-        slotSource: ProfileSlotSource? = nil
+        slotSource: ProfileSlotSource? = nil,
+        isAnimationPaused: Bool = false
     ) {
         self.fitDiameter = fitDiameter
         self.interactive = interactive
@@ -59,6 +64,7 @@ public struct RadialPracticeOverlay: Equatable, Sendable {
         self.feedbackWrongSlot = feedbackWrongSlot
         self.suppressCompactLabels = suppressCompactLabels
         self.slotSource = slotSource
+        self.isAnimationPaused = isAnimationPaused
     }
 }
 
@@ -134,14 +140,16 @@ public struct RadialView: View {
     /// visible and not hidden behind the ALL grid (never gated on
     /// `controlActiveState` because the launcher lives in a non-activating
     /// panel). Embedded previews (`isPracticeMode` — Studio, Practice,
-    /// Onboarding) also pause while their host window is inactive.
+    /// Onboarding) also pause while their host window is inactive or explicitly
+    /// paused via `isAnimationPaused`.
     internal static func shouldAnimateSoftMist(
         phase: HaloState.Phase,
         isGridMode: Bool,
         isPracticeMode: Bool,
-        isWindowActive: Bool
+        isWindowActive: Bool,
+        isAnimationPaused: Bool = false
     ) -> Bool {
-        guard phase != .hidden, !isGridMode else { return false }
+        guard phase != .hidden, !isGridMode, !isAnimationPaused else { return false }
         return isPracticeMode ? isWindowActive : true
     }
 

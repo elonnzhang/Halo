@@ -560,4 +560,65 @@ final class SoftMistGlowTests: XCTestCase {
             )
         }
     }
+
+    func test_radialView_shouldAnimateSoftMist_explicitAnimationPauseAndOverlayDefaults() {
+        let defaultOverlay = RadialPracticeOverlay(fitDiameter: 300)
+        XCTAssertFalse(defaultOverlay.isAnimationPaused)
+
+        let pausedOverlay = RadialPracticeOverlay(fitDiameter: 300, isAnimationPaused: true)
+        XCTAssertTrue(pausedOverlay.isAnimationPaused)
+        XCTAssertNotEqual(defaultOverlay, pausedOverlay)
+
+        let visiblePhases: [HaloState.Phase] = [.idle, .hovering(0), .previewing(1), .committing(2)]
+        var checkedPausedCases = 0
+
+        for phase in [HaloState.Phase.hidden] + visiblePhases {
+            for isGridMode in [false, true] {
+                for isPracticeMode in [false, true] {
+                    for isWindowActive in [false, true] {
+                        // Explicit pause always suppresses the 30 fps SoftMist timeline.
+                        checkedPausedCases += 1
+                        XCTAssertFalse(
+                            RadialView.shouldAnimateSoftMist(
+                                phase: phase,
+                                isGridMode: isGridMode,
+                                isPracticeMode: isPracticeMode,
+                                isWindowActive: isWindowActive,
+                                isAnimationPaused: true
+                            ),
+                            "isAnimationPaused=true must always pause SoftMist (phase=\(phase), grid=\(isGridMode), practice=\(isPracticeMode), active=\(isWindowActive))"
+                        )
+
+                        // Explicit isAnimationPaused=false matches default behavior.
+                        let expectedUnpaused = phase != .hidden
+                            && !isGridMode
+                            && (!isPracticeMode || isWindowActive)
+                        XCTAssertEqual(
+                            RadialView.shouldAnimateSoftMist(
+                                phase: phase,
+                                isGridMode: isGridMode,
+                                isPracticeMode: isPracticeMode,
+                                isWindowActive: isWindowActive,
+                                isAnimationPaused: false
+                            ),
+                            expectedUnpaused,
+                            "isAnimationPaused=false mismatch (phase=\(phase), grid=\(isGridMode), practice=\(isPracticeMode), active=\(isWindowActive))"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checkedPausedCases, 40)
+
+        // Live floating non-activating Wheel (`practice == nil`, default `isAnimationPaused == false`)
+        // keeps animating even while `controlActiveState == .inactive`.
+        XCTAssertTrue(
+            RadialView.shouldAnimateSoftMist(
+                phase: .idle,
+                isGridMode: false,
+                isPracticeMode: false,
+                isWindowActive: false
+            )
+        )
+    }
 }

@@ -1696,10 +1696,20 @@ struct AppsTab: View {
 
 struct AppPickerSheet: View {
     let onPick: (String?) -> Void
+    @ObservedObject private var toastCenter = SettingsToastCenter.shared
+
+    init(onPick: @escaping (String?) -> Void) {
+        self.onPick = onPick
+    }
 
     var body: some View {
-        AppListPicker(onPick: onPick)
-            .frame(width: 560, height: 560)
+        AppListPicker(
+            isHostPaused: !toastCenter.isHostVisible
+                || toastCenter.isHostMiniaturized
+                || toastCenter.isHostSystemSuspended,
+            onPick: onPick
+        )
+        .frame(width: 560, height: 560)
     }
 }
 

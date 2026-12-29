@@ -3523,4 +3523,60 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
         XCTAssertEqual(casesChecked, 128)
     }
+
+    // MARK: - LauncherContextMenuPolicy
+
+    func test_contextMenuPolicy_shouldCancelTrackingOnLauncherDismissTruthTable() {
+        let cases: [(isMenuOpen: Bool, expected: Bool)] = [
+            (false, false),
+            (true, true),
+        ]
+        XCTAssertEqual(cases.count, 2)
+        for c in cases {
+            XCTAssertEqual(
+                LauncherContextMenuPolicy.shouldCancelTrackingOnLauncherDismiss(isMenuOpen: c.isMenuOpen),
+                c.expected,
+                "Mismatch for isMenuOpen=\(c.isMenuOpen)"
+            )
+        }
+    }
+
+    func test_contextMenuPolicy_shouldExecuteWheelMenuActionExhaustive4CombinationTruthTable() {
+        let cases: [(isWheelVisible: Bool, isGridMode: Bool, expected: Bool)] = [
+            (false, false, false),
+            (false, true, false),
+            (true, false, true),
+            (true, true, false),
+        ]
+        XCTAssertEqual(cases.count, 4)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.isWheelVisible ? 2 : 0) | (c.isGridMode ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                LauncherContextMenuPolicy.shouldExecuteWheelMenuAction(
+                    isWheelVisible: c.isWheelVisible,
+                    isGridMode: c.isGridMode
+                ),
+                c.expected,
+                "Mismatch for isWheelVisible=\(c.isWheelVisible) isGridMode=\(c.isGridMode)"
+            )
+        }
+        XCTAssertEqual(seen.count, 4)
+    }
+
+    func test_contextMenuPolicy_shouldExecuteGridMenuActionTruthTable() {
+        let cases: [(isGridMode: Bool, expected: Bool)] = [
+            (false, false),
+            (true, true),
+        ]
+        XCTAssertEqual(cases.count, 2)
+        for c in cases {
+            XCTAssertEqual(
+                LauncherContextMenuPolicy.shouldExecuteGridMenuAction(isGridMode: c.isGridMode),
+                c.expected,
+                "Mismatch for isGridMode=\(c.isGridMode)"
+            )
+        }
+    }
 }

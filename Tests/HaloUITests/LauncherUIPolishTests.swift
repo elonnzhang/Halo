@@ -2202,4 +2202,152 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(state.gridState.searchQuery, "")
         XCTAssertEqual(state.resolveEscapeAction(), .cancel)
     }
+
+    // MARK: - Batch 282 / Wave-126: Explicit isAnimationPaused gating for EmptySlotMark & PracticeGuidedPulse
+
+    func test_emptySlotMark_isBreathingSuspendedAndShouldBreathe_withAnimationPausedTruthTables() {
+        var suspendedMasks = Set<Int>()
+        for reduceMotion in [false, true] {
+            for isPracticeMode in [false, true] {
+                for isWindowActive in [false, true] {
+                    for isAnimationPaused in [false, true] {
+                        let mask = (reduceMotion ? 8 : 0)
+                            | (isPracticeMode ? 4 : 0)
+                            | (isWindowActive ? 2 : 0)
+                            | (isAnimationPaused ? 1 : 0)
+                        suspendedMasks.insert(mask)
+                        let expectedSuspended = reduceMotion
+                            || isAnimationPaused
+                            || (isPracticeMode && !isWindowActive)
+                        XCTAssertEqual(
+                            EmptySlotMark.isBreathingSuspended(
+                                reduceMotion: reduceMotion,
+                                isPracticeMode: isPracticeMode,
+                                isWindowActive: isWindowActive,
+                                isAnimationPaused: isAnimationPaused
+                            ),
+                            expectedSuspended,
+                            "isBreathingSuspended mismatch for reduceMotion=\(reduceMotion) practice=\(isPracticeMode) activeWin=\(isWindowActive) paused=\(isAnimationPaused)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(suspendedMasks.count, 16)
+
+        var breatheMasks = Set<Int>()
+        for active in [false, true] {
+            for reduceMotion in [false, true] {
+                for isPracticeMode in [false, true] {
+                    for isWindowActive in [false, true] {
+                        for isAnimationPaused in [false, true] {
+                            let mask = (active ? 16 : 0)
+                                | (reduceMotion ? 8 : 0)
+                                | (isPracticeMode ? 4 : 0)
+                                | (isWindowActive ? 2 : 0)
+                                | (isAnimationPaused ? 1 : 0)
+                            breatheMasks.insert(mask)
+                            let expected = active
+                                && !reduceMotion
+                                && !isAnimationPaused
+                                && (!isPracticeMode || isWindowActive)
+                            XCTAssertEqual(
+                                EmptySlotMark.shouldBreathe(
+                                    active: active,
+                                    reduceMotion: reduceMotion,
+                                    isPracticeMode: isPracticeMode,
+                                    isWindowActive: isWindowActive,
+                                    isAnimationPaused: isAnimationPaused
+                                ),
+                                expected,
+                                "shouldBreathe mismatch for active=\(active) reduceMotion=\(reduceMotion) practice=\(isPracticeMode) activeWin=\(isWindowActive) paused=\(isAnimationPaused)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(breatheMasks.count, 32)
+
+        // Live floating Wheel (`isPracticeMode: false`, `isWindowActive: false`, `isAnimationPaused: false`)
+        // keeps `isBreathingSuspended == false` so hover exit settles smoothly without view recreation.
+        XCTAssertFalse(
+            EmptySlotMark.isBreathingSuspended(
+                reduceMotion: false,
+                isPracticeMode: false,
+                isWindowActive: false,
+                isAnimationPaused: false
+            )
+        )
+        // Embedded wheel paused on close/minimize/suspend suspends breathing even while active.
+        XCTAssertTrue(
+            EmptySlotMark.isBreathingSuspended(
+                reduceMotion: false,
+                isPracticeMode: true,
+                isWindowActive: true,
+                isAnimationPaused: true
+            )
+        )
+        XCTAssertFalse(
+            EmptySlotMark.shouldBreathe(
+                active: true,
+                reduceMotion: false,
+                isPracticeMode: true,
+                isWindowActive: true,
+                isAnimationPaused: true
+            )
+        )
+    }
+
+    func test_practiceGuidedPulse_shouldAnimateAndResolvedAppearance_withAnimationPausedTruthTables() {
+        var animateMasks = Set<Int>()
+        var appearanceCases = 0
+        for reduceMotion in [false, true] {
+            for isWindowActive in [false, true] {
+                for isAnimationPaused in [false, true] {
+                    let mask = (reduceMotion ? 4 : 0)
+                        | (isWindowActive ? 2 : 0)
+                        | (isAnimationPaused ? 1 : 0)
+                    animateMasks.insert(mask)
+                    let expectedAnimate = !reduceMotion && isWindowActive && !isAnimationPaused
+                    XCTAssertEqual(
+                        PracticeGuidedPulse.shouldAnimate(
+                            reduceMotion: reduceMotion,
+                            isWindowActive: isWindowActive,
+                            isAnimationPaused: isAnimationPaused
+                        ),
+                        expectedAnimate,
+                        "shouldAnimate mismatch for reduceMotion=\(reduceMotion) activeWin=\(isWindowActive) paused=\(isAnimationPaused)"
+                    )
+
+                    for pulsing in [false, true] {
+                        appearanceCases += 1
+                        let appearance = PracticeGuidedPulse.resolvedAppearance(
+                            reduceMotion: reduceMotion,
+                            isWindowActive: isWindowActive,
+                            isAnimationPaused: isAnimationPaused,
+                            pulsing: pulsing
+                        )
+                        if expectedAnimate {
+                            XCTAssertEqual(
+                                appearance.shadowRadius,
+                                pulsing ? 14 : 4,
+                                accuracy: 0.0001
+                            )
+                            XCTAssertEqual(
+                                appearance.opacity,
+                                pulsing ? 0.95 : 0.35,
+                                accuracy: 0.0001
+                            )
+                        } else {
+                            XCTAssertEqual(appearance.shadowRadius, 10, accuracy: 0.0001)
+                            XCTAssertEqual(appearance.opacity, 0.85, accuracy: 0.0001)
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(animateMasks.count, 8)
+        XCTAssertEqual(appearanceCases, 16)
+    }
 }

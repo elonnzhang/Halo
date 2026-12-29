@@ -174,10 +174,10 @@ final class AppPickerSearchTests: XCTestCase {
     }
 
     func testShouldAnimateSkeletonTruthTable() {
-        var testedCases = 0
+        var defaultCases = 0
         for reduceMotion in [false, true] {
             for isWindowActive in [false, true] {
-                testedCases += 1
+                defaultCases += 1
                 let expected = !reduceMotion && isWindowActive
                 XCTAssertEqual(
                     AppPickerSearch.shouldAnimateSkeleton(
@@ -185,25 +185,62 @@ final class AppPickerSearchTests: XCTestCase {
                         isWindowActive: isWindowActive
                     ),
                     expected,
-                    "Failed for reduceMotion=\(reduceMotion), isWindowActive=\(isWindowActive)"
+                    "Default failed for reduceMotion=\(reduceMotion), isWindowActive=\(isWindowActive)"
+                )
+            }
+        }
+        XCTAssertEqual(defaultCases, 4)
+
+        var testedCases = 0
+        for reduceMotion in [false, true] {
+            for isWindowActive in [false, true] {
+                for isHostPaused in [false, true] {
+                    testedCases += 1
+                    let expected = !reduceMotion && isWindowActive && !isHostPaused
+                    XCTAssertEqual(
+                        AppPickerSearch.shouldAnimateSkeleton(
+                            reduceMotion: reduceMotion,
+                            isWindowActive: isWindowActive,
+                            isHostPaused: isHostPaused
+                        ),
+                        expected,
+                        "Failed for reduceMotion=\(reduceMotion), isWindowActive=\(isWindowActive), isHostPaused=\(isHostPaused)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(testedCases, 8)
+    }
+
+    func testShouldRunCatalogWorkTruthTable() {
+        XCTAssertFalse(AppPickerSearch.shouldRunCatalogWork(isWindowActive: false))
+        XCTAssertTrue(AppPickerSearch.shouldRunCatalogWork(isWindowActive: true))
+
+        var testedCases = 0
+        for isWindowActive in [false, true] {
+            for isHostPaused in [false, true] {
+                testedCases += 1
+                let expected = isWindowActive && !isHostPaused
+                XCTAssertEqual(
+                    AppPickerSearch.shouldRunCatalogWork(
+                        isWindowActive: isWindowActive,
+                        isHostPaused: isHostPaused
+                    ),
+                    expected,
+                    "Failed for isWindowActive=\(isWindowActive), isHostPaused=\(isHostPaused)"
                 )
             }
         }
         XCTAssertEqual(testedCases, 4)
     }
 
-    func testShouldRunCatalogWorkTruthTable() {
-        XCTAssertFalse(AppPickerSearch.shouldRunCatalogWork(isWindowActive: false))
-        XCTAssertTrue(AppPickerSearch.shouldRunCatalogWork(isWindowActive: true))
-    }
-
     func testShouldResumePrefetchTruthTable() {
-        var testedCases = 0
+        var defaultCases = 0
         for isWindowActive in [false, true] {
             for isLoading in [false, true] {
                 for hasCompletedPrefetch in [false, true] {
                     for hasPendingEntries in [false, true] {
-                        testedCases += 1
+                        defaultCases += 1
                         let expected = isWindowActive
                             && !isLoading
                             && !hasCompletedPrefetch
@@ -216,12 +253,42 @@ final class AppPickerSearchTests: XCTestCase {
                                 hasPendingEntries: hasPendingEntries
                             ),
                             expected,
-                            "Failed for isWindowActive=\(isWindowActive), isLoading=\(isLoading), hasCompletedPrefetch=\(hasCompletedPrefetch), hasPendingEntries=\(hasPendingEntries)"
+                            "Default failed for isWindowActive=\(isWindowActive), isLoading=\(isLoading), hasCompletedPrefetch=\(hasCompletedPrefetch), hasPendingEntries=\(hasPendingEntries)"
                         )
                     }
                 }
             }
         }
-        XCTAssertEqual(testedCases, 16)
+        XCTAssertEqual(defaultCases, 16)
+
+        var testedCases = 0
+        for isWindowActive in [false, true] {
+            for isLoading in [false, true] {
+                for hasCompletedPrefetch in [false, true] {
+                    for hasPendingEntries in [false, true] {
+                        for isHostPaused in [false, true] {
+                            testedCases += 1
+                            let expected = isWindowActive
+                                && !isHostPaused
+                                && !isLoading
+                                && !hasCompletedPrefetch
+                                && hasPendingEntries
+                            XCTAssertEqual(
+                                AppPickerSearch.shouldResumePrefetch(
+                                    isWindowActive: isWindowActive,
+                                    isLoading: isLoading,
+                                    hasCompletedPrefetch: hasCompletedPrefetch,
+                                    hasPendingEntries: hasPendingEntries,
+                                    isHostPaused: isHostPaused
+                                ),
+                                expected,
+                                "Failed for isWindowActive=\(isWindowActive), isLoading=\(isLoading), hasCompletedPrefetch=\(hasCompletedPrefetch), hasPendingEntries=\(hasPendingEntries), isHostPaused=\(isHostPaused)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(testedCases, 32)
     }
 }

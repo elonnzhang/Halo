@@ -189,7 +189,10 @@ struct ActionsTab: View {
                 ActionEditorSheet(
                     target: target,
                     existingActions: prefs.actions(forBundleID: target.bundleID),
-                    appDisplayName: appNameCache[target.bundleID]
+                    appDisplayName: appNameCache[target.bundleID],
+                    isWindowOpen: isWindowOpen,
+                    isWindowMiniaturized: isWindowMiniaturized,
+                    isSystemSuspended: isSystemSuspended
                 ) { saved in
                     let isMatchingSheetActive: Bool
                     if case .editor(let activeTarget) = sheet, activeTarget.id == target.id {
@@ -1035,15 +1038,26 @@ private struct ActionTemplate: Identifiable {
 
 /// Add / edit one custom chip for an app.
 struct ActionEditorSheet: View {
+    private struct MetadataWarmupKey: Equatable {
+        let bundleID: String
+        let canRun: Bool
+    }
+
     let target: ActionEditorTarget
     let existingActions: [HaloAction]
     let initialAppDisplayName: String?
+    var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     let onFinish: (HaloAction?) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var resolvedAppDisplayName: String?
+    @State private var hydratedBundleID: String?
+    @State private var canRunMetadataWarmup = true
+    @State private var isHostCanRunTest = true
     @State private var iconCacheVersion: UInt64 = 0
     @State private var label: String
     @State private var kind: HaloActionKind
@@ -1141,17 +1155,53 @@ struct ActionEditorSheet: View {
         target: ActionEditorTarget,
         existingActions: [HaloAction] = [],
         appDisplayName: String? = nil,
+        isWindowOpen: Bool = true,
+        isWindowMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
         onFinish: @escaping (HaloAction?) -> Void
     ) {
         self.target = target
         self.existingActions = existingActions
         self.initialAppDisplayName = appDisplayName
+        self.isWindowOpen = isWindowOpen
+        self.isWindowMiniaturized = isWindowMiniaturized
+        self.isSystemSuspended = isSystemSuspended
         self.onFinish = onFinish
         let existing = target.existing
         _label = State(initialValue: existing?.label ?? "")
         _kind = State(initialValue: existing?.kind ?? .openFolder)
         _payload = State(initialValue: existing?.payload ?? "")
         _symbol = State(initialValue: existing?.sfSymbol ?? "")
+    }
+
+    private var effectiveCanRunMetadataWarmup: Bool {
+        SettingsWindowVisibilityPolicy.shouldRunActionEditorMetadataWarmup(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasHydratedCurrentTarget: hydratedBundleID == target.bundleID
+        )
+    }
+
+    private var metadataWarmupKey: MetadataWarmupKey {
+        MetadataWarmupKey(bundleID: target.bundleID, canRun: effectiveCanRunMetadataWarmup)
+    }
+
+    private var canRunLiveTest: Bool {
+        SettingsWindowVisibilityPolicy.canRunActionEditorTest(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    private var isLiveTestHostAvailable: Bool {
+        isHostCanRunTest
+            && SettingsWindowVisibilityPolicy.canRunActionEditorTest(
+                isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
+            )
     }
 
     var body: some View {
@@ -1220,6 +1270,7 @@ struct ActionEditorSheet: View {
                         .compatGlassButtonStyle()
                         .disabled(
                             !canTest
+                                || !canRunLiveTest
                                 || !ModalAlertPresentationPolicy.canRunSheetAction(
                                     hasFinished: didFinish,
                                     isBusy: isTesting,
@@ -1272,6 +1323,8 @@ struct ActionEditorSheet: View {
         .interactiveDismissDisabled(isChoosingFolder || isTesting)
         .onAppear {
             isSheetVisible = true
+            canRunMetadataWarmup = effectiveCanRunMetadataWarmup
+            isHostCanRunTest = canRunLiveTest
             if resolvedAppDisplayName == nil, let initialAppDisplayName {
                 resolvedAppDisplayName = initialAppDisplayName
             }
@@ -1294,8 +1347,17 @@ struct ActionEditorSheet: View {
                 cancelEditor()
             }
         }
-        .task(id: target.bundleID) {
-            await loadTargetAppMetadata()
+        .compatOnChange(of: effectiveCanRunMetadataWarmup) { canRun in
+            canRunMetadataWarmup = canRun
+        }
+        .compatOnChange(of: canRunLiveTest) { canRun in
+            isHostCanRunTest = canRun
+            if !canRun {
+                clearTestFeedback()
+            }
+        }
+        .task(id: metadataWarmupKey) {
+            await loadTargetAppMetadata(for: metadataWarmupKey)
         }
         .compatOnChange(of: symbol) { _ in updateSymbolValidity() }
         .compatOnChange(of: payload) { _ in clearTestFeedback() }
@@ -1308,33 +1370,48 @@ struct ActionEditorSheet: View {
         }
         .onDisappear {
             isSheetVisible = false
+            canRunMetadataWarmup = false
+            isHostCanRunTest = false
             isChoosingFolder = false
-            testRunID = UUID()
-            isTesting = false
-            testRunTask?.cancel()
-            testRunTask = nil
-            testFeedbackGeneration &+= 1
-            testFeedbackResetTask?.cancel()
-            testFeedbackResetTask = nil
+            clearTestFeedback()
         }
     }
 
-    private func loadTargetAppMetadata() async {
-        let bundleID = target.bundleID
+    private func loadTargetAppMetadata(for key: MetadataWarmupKey) async {
+        guard key.canRun else {
+            canRunMetadataWarmup = false
+            return
+        }
+        guard !Task.isCancelled,
+              !didFinish,
+              SettingsWindowVisibilityPolicy.shouldRunActionEditorMetadataWarmup(
+                  isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                  isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended,
+                  hasHydratedCurrentTarget: hydratedBundleID == key.bundleID
+              )
+        else { return }
+        canRunMetadataWarmup = true
+
+        let bundleID = key.bundleID
         let needsName = resolvedAppDisplayName == nil && initialAppDisplayName == nil
         let needsIcon = AppIconResolver.cachedIcon(for: bundleID) == nil
-        guard needsName || needsIcon else { return }
+        guard needsName || needsIcon else {
+            hydratedBundleID = bundleID
+            return
+        }
 
         let worker = Task.detached(priority: .userInitiated) { () -> (displayName: String?, prefetchedIcon: Bool) in
             if Task.isCancelled { return (nil, false) }
             guard let url = AppIconResolver.applicationURL(for: bundleID) else {
                 return (needsName ? bundleID : nil, false)
             }
+            if Task.isCancelled { return (nil, false) }
             let displayName = needsName
                 ? AppIconResolver.localizedAppName(for: url)
                 : nil
             var prefetchedIcon = false
-            if needsIcon {
+            if needsIcon, !Task.isCancelled {
                 AppIconResolver.prefetchIcon(bundleID: bundleID, url: url)
                 prefetchedIcon = true
             }
@@ -1345,13 +1422,23 @@ struct ActionEditorSheet: View {
         } onCancel: {
             worker.cancel()
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled,
+              !didFinish,
+              canRunMetadataWarmup,
+              SettingsWindowVisibilityPolicy.shouldRunActionEditorMetadataWarmup(
+                  isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                  isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended,
+                  hasHydratedCurrentTarget: hydratedBundleID == bundleID
+              )
+        else { return }
         if let displayName = result.displayName, resolvedAppDisplayName == nil {
             resolvedAppDisplayName = displayName
         }
         if result.prefetchedIcon {
             iconCacheVersion &+= 1
         }
+        hydratedBundleID = bundleID
     }
 
     private func testStatusPill(_ feedback: TestFeedback) -> some View {
@@ -1385,11 +1472,14 @@ struct ActionEditorSheet: View {
     }
 
     private func runTest() {
-        guard ModalAlertPresentationPolicy.canRunSheetAction(
-            hasFinished: didFinish,
-            isBusy: isTesting,
-            isPresentingModalPanel: isChoosingFolder
-        ) else { return }
+        guard canRunLiveTest,
+              isLiveTestHostAvailable,
+              ModalAlertPresentationPolicy.canRunSheetAction(
+                  hasFinished: didFinish,
+                  isBusy: isTesting,
+                  isPresentingModalPanel: isChoosingFolder
+              )
+        else { return }
         let draft = buildAction()
         guard ActionExecutor.validate(draft).isValid else {
             showTestFeedback(.failed)
@@ -1421,7 +1511,11 @@ struct ActionEditorSheet: View {
                     }
                 }
                 let succeeded = await NSWorkspaceActionRuntime.executeAppleScriptAsync(source)
-                guard !Task.isCancelled, testRunID == runID else { return }
+                guard !Task.isCancelled,
+                      testRunID == runID,
+                      !didFinish,
+                      isLiveTestHostAvailable
+                else { return }
                 showTestFeedback(succeeded ? .succeeded : .failed)
             }
             return
@@ -1431,10 +1525,12 @@ struct ActionEditorSheet: View {
     }
 
     private func showTestFeedback(_ feedback: TestFeedback) {
-        guard ModalAlertPresentationPolicy.shouldApplyModalPickerResult(
-            isSheetVisible: isSheetVisible,
-            hasFinished: didFinish
-        ) else { return }
+        guard isLiveTestHostAvailable,
+              ModalAlertPresentationPolicy.shouldApplyModalPickerResult(
+                  isSheetVisible: isSheetVisible,
+                  hasFinished: didFinish
+              )
+        else { return }
         testFeedbackGeneration &+= 1
         let generation = testFeedbackGeneration
         testFeedbackResetTask?.cancel()
@@ -1451,10 +1547,13 @@ struct ActionEditorSheet: View {
             try? await Task.sleep(nanoseconds: delaySeconds * 1_000_000_000)
             guard !Task.isCancelled, testFeedbackGeneration == generation else { return }
             testFeedbackResetTask = nil
-            guard ModalAlertPresentationPolicy.shouldApplyModalPickerResult(
-                isSheetVisible: isSheetVisible,
-                hasFinished: didFinish
-            ) else { return }
+            guard !didFinish,
+                  isLiveTestHostAvailable,
+                  ModalAlertPresentationPolicy.shouldApplyModalPickerResult(
+                      isSheetVisible: isSheetVisible,
+                      hasFinished: didFinish
+                  )
+            else { return }
             if reduceMotion {
                 testFeedback = nil
             } else {
@@ -1592,13 +1691,14 @@ struct ActionEditorSheet: View {
     /// abbreviated so it stays portable across profile exports.
     private func chooseFolder() {
         guard !didFinish,
+              isWindowOpen,
               SettingsToastCenter.shared.isHostVisible,
               ModalAlertPresentationPolicy.canPresentSavePanel(
                   isPresentingSavePanel: isChoosingFolder,
                   hasActiveModalWindow: NSApp?.modalWindow != nil,
                   isSheetVisible: isSheetVisible,
-                  isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
-                  isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
+                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
               )
         else { return }
         isChoosingFolder = true

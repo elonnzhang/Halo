@@ -3,6 +3,39 @@ import SwiftUI
 import HaloCore
 import HaloUI
 
+/// Observable host-pause state for `PinPickerWindowController`, bridged into
+/// `PinPickerView` → `AppListPicker` so background catalog scans, icon
+/// prefetches, and skeleton pulse animations pause during sleep/lock or
+/// miniaturization and resume cleanly on foreground recovery.
+@MainActor
+final class PinPickerWindowLifecycle: ObservableObject {
+    @Published private(set) var isSystemSuspended = false
+    @Published private(set) var isMiniaturized = false
+
+    var isHostPaused: Bool {
+        isSystemSuspended || isMiniaturized
+    }
+
+    func setSystemSuspended(_ suspended: Bool) {
+        guard isSystemSuspended != suspended else { return }
+        isSystemSuspended = suspended
+    }
+
+    func setMiniaturized(_ miniaturized: Bool) {
+        guard isMiniaturized != miniaturized else { return }
+        isMiniaturized = miniaturized
+    }
+
+    func reset() {
+        if isSystemSuspended {
+            isSystemSuspended = false
+        }
+        if isMiniaturized {
+            isMiniaturized = false
+        }
+    }
+}
+
 /// Tiny modal-ish picker that appears when the user commits onto an empty slot.
 /// Hosted in its own NSWindow so it doesn't depend on the Settings tab being open.
 @MainActor
@@ -10,8 +43,12 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
     private static let preferredContentSize = CGSize(width: 560, height: 640)
     private static let minContentSize = CGSize(width: 420, height: 420)
 
+    private let lifecycle = PinPickerWindowLifecycle()
+    private var systemSuspendState = SystemSuspendState()
     nonisolated(unsafe) private var window: NSWindow?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var workspaceSystemObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var distributedSystemObservers: [NSObjectProtocol] = []
     private var activeSession: (profileID: UUID, slot: Int)?
     private var completion: ((String?) -> Void)?
     private var sessionToken: UInt64 = 0
@@ -28,21 +65,42 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         return baseTitle
     }
 
-    private struct WindowHandle: @unchecked Sendable {
-        let window: NSWindow
+    private struct TeardownHandles: @unchecked Sendable {
+        let window: NSWindow?
+        let screenObserver: NSObjectProtocol?
+        let workspaceSystemObservers: [NSObjectProtocol]
+        let distributedSystemObservers: [NSObjectProtocol]
     }
 
     deinit {
-        if let screenObserver {
-            NotificationCenter.default.removeObserver(screenObserver)
-        }
-        guard let window else { return }
-        let handle = WindowHandle(window: window)
+        let handles = TeardownHandles(
+            window: window,
+            screenObserver: screenObserver,
+            workspaceSystemObservers: workspaceSystemObservers,
+            distributedSystemObservers: distributedSystemObservers
+        )
+        guard handles.window != nil
+            || handles.screenObserver != nil
+            || !handles.workspaceSystemObservers.isEmpty
+            || !handles.distributedSystemObservers.isEmpty
+        else { return }
         let cleanup: @MainActor () -> Void = {
-            handle.window.delegate = nil
-            handle.window.orderOut(nil)
-            handle.window.close()
-            if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: handle.window) {
+            if let observer = handles.screenObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            let workspaceCenter = NSWorkspace.shared.notificationCenter
+            for observer in handles.workspaceSystemObservers {
+                workspaceCenter.removeObserver(observer)
+            }
+            let distributedCenter = DistributedNotificationCenter.default()
+            for observer in handles.distributedSystemObservers {
+                distributedCenter.removeObserver(observer)
+            }
+            guard let window = handles.window else { return }
+            window.delegate = nil
+            window.orderOut(nil)
+            window.close()
+            if !SecondaryWindowPlacement.hasVisibleSecondaryWindow(excluding: window) {
                 if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
                     NSColorPanel.shared.orderOut(nil)
                 }
@@ -69,6 +127,9 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         activeSession = nil
         if let priorWindow = window {
             removeScreenObserver()
+            removeSystemLifecycleObservers()
+            _ = systemSuspendState.clearAll()
+            lifecycle.reset()
             priorWindow.delegate = nil
             window = nil
             let priorCompletion = self.completion
@@ -88,9 +149,11 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
             }
         }
 
+        _ = systemSuspendState.clearAll()
+        lifecycle.reset()
         self.completion = completion
         self.activeSession = (profileID: profileID, slot: slot)
-        let host = NSHostingController(rootView: PinPickerView { [weak self] picked in
+        let host = NSHostingController(rootView: PinPickerView(lifecycle: lifecycle) { [weak self] picked in
             self?.finish(with: picked, token: token)
         })
         host.sizingOptions = []
@@ -135,6 +198,7 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
         installScreenObserver()
+        installSystemLifecycleObservers()
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
@@ -195,17 +259,131 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func handleSystemSuspend(reason: SystemSuspendState) {
+        guard window != nil else { return }
+        guard systemSuspendState.suspend(reason) else { return }
+        lifecycle.setSystemSuspended(systemSuspendState.isSuspended)
+    }
+
+    private func handleSystemResume(reason: SystemSuspendState) {
+        guard window != nil else { return }
+        guard systemSuspendState.resume(reason) else { return }
+        lifecycle.setSystemSuspended(systemSuspendState.isSuspended)
+    }
+
+    private func clearSystemSuspendIfNeeded() {
+        let didResume = systemSuspendState.clearAll()
+        if didResume || lifecycle.isSystemSuspended {
+            lifecycle.setSystemSuspended(false)
+        }
+    }
+
+    private func installSystemLifecycleObservers() {
+        guard workspaceSystemObservers.isEmpty && distributedSystemObservers.isEmpty else { return }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        let suspendNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.willSleepNotification, .systemAsleep),
+            (NSWorkspace.screensDidSleepNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidResignActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in suspendNotifications {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemSuspend(reason: reason)
+                }
+            }
+            workspaceSystemObservers.append(token)
+        }
+        let resumeNotifications: [(Notification.Name, SystemSuspendState)] = [
+            (NSWorkspace.didWakeNotification, .systemAsleep),
+            (NSWorkspace.screensDidWakeNotification, .displaysAsleep),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionInactive),
+        ]
+        for (name, reason) in resumeNotifications {
+            let token = workspaceCenter.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemResume(reason: reason)
+                }
+            }
+            workspaceSystemObservers.append(token)
+        }
+
+        let distributedCenter = DistributedNotificationCenter.default()
+        let screenLockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemSuspend(reason: .screenLocked)
+            }
+        }
+        distributedSystemObservers.append(screenLockedToken)
+
+        let screenUnlockedToken = distributedCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemResume(reason: .screenLocked)
+            }
+        }
+        distributedSystemObservers.append(screenUnlockedToken)
+    }
+
+    private func removeSystemLifecycleObservers() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceSystemObservers {
+            workspaceCenter.removeObserver(observer)
+        }
+        workspaceSystemObservers.removeAll()
+        let distributedCenter = DistributedNotificationCenter.default()
+        for observer in distributedSystemObservers {
+            distributedCenter.removeObserver(observer)
+        }
+        distributedSystemObservers.removeAll()
+    }
+
     private func clampToScreenIfNeeded() {
-        guard let window else { return }
+        guard let window, !window.isMiniaturized else { return }
         SecondaryWindowPlacement.clampWindowToVisibleScreen(
             window,
             defaultMinContentSize: Self.minContentSize
         )
     }
 
+    func windowDidMiniaturize(_ notification: Notification) {
+        guard let target = notification.object as? NSWindow, target === window else { return }
+        lifecycle.setMiniaturized(true)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        guard let target = notification.object as? NSWindow, target === window else { return }
+        lifecycle.setMiniaturized(false)
+        clearSystemSuspendIfNeeded()
+        clampToScreenIfNeeded()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard let target = notification.object as? NSWindow, target === window else { return }
+        clearSystemSuspendIfNeeded()
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let closingWindow = notification.object as? NSWindow, closingWindow === window else { return }
         removeScreenObserver()
+        removeSystemLifecycleObservers()
+        _ = systemSuspendState.clearAll()
+        lifecycle.reset()
         closingWindow.delegate = nil
         window = nil
         activeSession = nil
@@ -226,6 +404,9 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
 
     private func close() {
         removeScreenObserver()
+        removeSystemLifecycleObservers()
+        _ = systemSuspendState.clearAll()
+        lifecycle.reset()
         let closingWindow = window
         closingWindow?.delegate = nil
         window = nil
@@ -251,17 +432,21 @@ final class PinPickerWindowController: NSObject, NSWindowDelegate {
 /// the window chrome + "Pin to slot N" title come from
 /// `PinPickerWindowController`.
 private struct PinPickerView: View {
+    @ObservedObject var lifecycle: PinPickerWindowLifecycle
     let onPick: (String?) -> Void
 
     var body: some View {
-        AppListPicker(onPick: onPick)
-            .frame(
-                minWidth: 360,
-                idealWidth: 560,
-                maxWidth: .infinity,
-                minHeight: 320,
-                idealHeight: 640,
-                maxHeight: .infinity
-            )
+        AppListPicker(
+            isHostPaused: lifecycle.isHostPaused,
+            onPick: onPick
+        )
+        .frame(
+            minWidth: 360,
+            idealWidth: 560,
+            maxWidth: .infinity,
+            minHeight: 320,
+            idealHeight: 640,
+            maxHeight: .infinity
+        )
     }
 }

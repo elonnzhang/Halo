@@ -91,24 +91,27 @@ public enum AppPickerSearch {
 
     public static func shouldAnimateSkeleton(
         reduceMotion: Bool,
-        isWindowActive: Bool
+        isWindowActive: Bool,
+        isHostPaused: Bool = false
     ) -> Bool {
-        !reduceMotion && isWindowActive
+        !reduceMotion && isWindowActive && !isHostPaused
     }
 
     public static func shouldRunCatalogWork(
-        isWindowActive: Bool
+        isWindowActive: Bool,
+        isHostPaused: Bool = false
     ) -> Bool {
-        isWindowActive
+        isWindowActive && !isHostPaused
     }
 
     public static func shouldResumePrefetch(
         isWindowActive: Bool,
         isLoading: Bool,
         hasCompletedPrefetch: Bool,
-        hasPendingEntries: Bool
+        hasPendingEntries: Bool,
+        isHostPaused: Bool = false
     ) -> Bool {
-        isWindowActive && !isLoading && !hasCompletedPrefetch && hasPendingEntries
+        isWindowActive && !isHostPaused && !isLoading && !hasCompletedPrefetch && hasPendingEntries
     }
 
     private static func alphabeticalOrder(_ lhs: GridState.GridApp, _ rhs: GridState.GridApp) -> Bool {

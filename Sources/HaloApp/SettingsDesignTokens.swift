@@ -717,9 +717,9 @@ final class SettingsToastCenter: ObservableObject {
     static let shared = SettingsToastCenter()
 
     @Published private(set) var current: SettingsToastItem?
-    private(set) var isHostVisible: Bool = false
-    private(set) var isHostMiniaturized: Bool = false
-    private(set) var isHostSystemSuspended: Bool = false
+    @Published private(set) var isHostVisible: Bool = false
+    @Published private(set) var isHostMiniaturized: Bool = false
+    @Published private(set) var isHostSystemSuspended: Bool = false
     private(set) var hostSessionEpoch: UInt64 = 0
     private var dismissTask: Task<Void, Never>?
     private var windowScopedTasks: [UUID: @MainActor () -> Void] = [:]
@@ -727,9 +727,15 @@ final class SettingsToastCenter: ObservableObject {
     private init() {}
 
     func setHostVisible(_ visible: Bool) {
-        isHostVisible = visible
-        isHostMiniaturized = false
-        isHostSystemSuspended = false
+        if isHostVisible != visible {
+            isHostVisible = visible
+        }
+        if isHostMiniaturized {
+            isHostMiniaturized = false
+        }
+        if isHostSystemSuspended {
+            isHostSystemSuspended = false
+        }
         if !visible {
             hostSessionEpoch &+= 1
             dismiss()
@@ -738,19 +744,15 @@ final class SettingsToastCenter: ObservableObject {
     }
 
     func setHostMiniaturized(_ miniaturized: Bool) {
-        guard isHostVisible else {
-            isHostMiniaturized = false
-            return
-        }
-        isHostMiniaturized = miniaturized
+        let next = isHostVisible ? miniaturized : false
+        guard isHostMiniaturized != next else { return }
+        isHostMiniaturized = next
     }
 
     func setHostSystemSuspended(_ suspended: Bool) {
-        guard isHostVisible else {
-            isHostSystemSuspended = false
-            return
-        }
-        isHostSystemSuspended = suspended
+        let next = isHostVisible ? suspended : false
+        guard isHostSystemSuspended != next else { return }
+        isHostSystemSuspended = next
     }
 
     /// Registers a cancellation closure for an async task that may outlive its

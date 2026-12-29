@@ -650,8 +650,8 @@ final class PracticeArenaModel: ObservableObject {
     private nonisolated(unsafe) var runningStateRefreshTask: Task<Void, Never>?
     private var runningStateRefreshGeneration: UInt64 = 0
 
-    private(set) var isMiniaturized = false
-    private(set) var isSystemSuspended = false
+    @Published private(set) var isMiniaturized = false
+    @Published private(set) var isSystemSuspended = false
     @Published private(set) var isConfirmingReset = false
     private var pendingProfileSync = false
     private var pendingProfileOrSessionRefresh = false
@@ -996,7 +996,8 @@ final class PracticeArenaModel: ObservableObject {
             feedbackTargetSlot: feedback?.attempt.targetSlot,
             feedbackWrongSlot: wrongSlot,
             suppressCompactLabels: practicedProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled,
-            slotSource: practicedProfile.slotSource
+            slotSource: practicedProfile.slotSource,
+            isAnimationPaused: !isLiveRefreshAllowed
         )
     }
 

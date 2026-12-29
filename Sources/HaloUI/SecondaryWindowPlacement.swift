@@ -832,6 +832,23 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen && !isMiniaturized && !isSystemSuspended && !hasHydratedCurrentImport
     }
 
+    public static func shouldRunActionEditorMetadataWarmup(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasHydratedCurrentTarget: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended && !hasHydratedCurrentTarget
+    }
+
+    public static func canRunActionEditorTest(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
+    }
+
     public static func shouldDeliverReassignmentToast(
         isTaskCancelled: Bool,
         isMatchingTaskID: Bool,

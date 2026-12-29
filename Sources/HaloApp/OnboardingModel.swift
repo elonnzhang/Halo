@@ -117,7 +117,7 @@ final class OnboardingModel: ObservableObject {
     private var cachedRunningBundleIDs: Set<String> = []
     nonisolated(unsafe) private var runningStateRefreshTask: Task<Void, Never>?
     private var runningStateRefreshGeneration: UInt64 = 0
-    private var isRunning = false
+    @Published private var isRunning = false
 
     private var shouldProcessBackgroundRefresh: Bool {
         OnboardingFlow.shouldProcessBackgroundRefresh(
@@ -948,7 +948,8 @@ final class OnboardingModel: ObservableObject {
             interactive: canInteract,
             pulsingTargetSlot: (canInteract && !flow.isCompleted(.aim)) ? aimTarget?.slotIndex : nil,
             suppressCompactLabels: prefs.activeProfile.isSpatialMemoryActive && !prefs.presenterModeEnabled,
-            slotSource: prefs.slotSource
+            slotSource: prefs.slotSource,
+            isAnimationPaused: !isRunning || isSystemSuspended
         )
     }
 
