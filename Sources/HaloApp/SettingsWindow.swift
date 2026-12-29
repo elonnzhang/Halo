@@ -660,7 +660,12 @@ struct SettingsRootView: View {
     @ViewBuilder
     private var content: some View {
         switch selection {
-        case .controls:   ControlsSettings(prefs: prefs)
+        case .controls:   ControlsSettings(
+            prefs: prefs,
+            isWindowOpen: lifecycle.isOpen,
+            isWindowMiniaturized: lifecycle.isMiniaturized,
+            isSystemSuspended: lifecycle.isSystemSuspended
+        )
         case .appearance: AppearanceSettings(prefs: prefs)
         case .apps:       AppsTab(
             prefs: prefs,

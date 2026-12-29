@@ -762,6 +762,31 @@ public enum SettingsModalPresentationPolicy {
     }
 }
 
+/// Pure lifecycle policy governing when Settings → Controls may start or must
+/// cancel global summon-hotkey capture so closing, minimizing, or suspending
+/// macOS never leaves `AppDelegate`'s hotkey triggers paused.
+public enum SettingsHotkeyCapturePolicy {
+    public static func canStartCapture(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended
+    }
+
+    public static func shouldCancelCapture(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        !canStartCapture(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+}
+
 /// Pure visibility and idle-pause policy helpers for Halo's reusable Settings
 /// window (`isReleasedWhenClosed = false`).
 public enum SettingsWindowVisibilityPolicy {
@@ -828,6 +853,20 @@ public enum SettingsWindowVisibilityPolicy {
             isMiniaturized: isMiniaturized,
             isSystemSuspended: isSystemSuspended
         )
+    }
+
+    public static func shouldRunDiagnosticInsights(
+        isSheetVisible: Bool,
+        isInsightsTabSelected: Bool,
+        isWindowOpen: Bool,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
+    ) -> Bool {
+        isSheetVisible
+            && isInsightsTabSelected
+            && isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
     }
 
     public static func shouldDeliverInteractiveTabTaskResult(

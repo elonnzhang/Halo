@@ -775,6 +775,73 @@ final class OnboardingFlowTests: XCTestCase {
         XCTAssertEqual(checked, 4)
     }
 
+    func testShouldStartBackgroundWorkExhaustiveMatrix() {
+        let bools = [false, true]
+        var checked = 0
+        for isRunning in bools {
+            for isSystemSuspended in bools {
+                let expected = isRunning && !isSystemSuspended
+                let actual = OnboardingFlow.shouldStartBackgroundWork(
+                    isRunning: isRunning,
+                    isSystemSuspended: isSystemSuspended
+                )
+                XCTAssertEqual(
+                    actual,
+                    expected,
+                    "isRunning=\(isRunning) isSystemSuspended=\(isSystemSuspended)"
+                )
+                checked += 1
+            }
+        }
+        XCTAssertEqual(checked, 4)
+    }
+
+    func testShouldReloadArtworkOnStartExhaustive8CaseMatrix() {
+        let targetID = UUID()
+        let otherID = UUID()
+        let loadedStates: [(label: String, id: UUID?, matchesTarget: Bool)] = [
+            ("nil", nil, false),
+            ("other", otherID, false),
+            ("matching", targetID, true),
+        ]
+        // Also cover explicit 8-case truth table over (hasLoadedID, matchesTarget, hasInFlightArtworkTask)
+        // plus exact UUID matching semantics.
+        var checked = 0
+        for hasLoadedID in [false, true] {
+            for matchesTarget in [false, true] {
+                for hasInFlightArtworkTask in [false, true] {
+                    let loadedID: UUID? = hasLoadedID ? (matchesTarget ? targetID : otherID) : nil
+                    let expected = (loadedID != targetID) && !hasInFlightArtworkTask
+                    let actual = OnboardingFlow.shouldReloadArtworkOnStart(
+                        loadedArtworkProfileID: loadedID,
+                        targetProfileID: targetID,
+                        hasInFlightArtworkTask: hasInFlightArtworkTask
+                    )
+                    XCTAssertEqual(
+                        actual,
+                        expected,
+                        "hasLoadedID=\(hasLoadedID) matchesTarget=\(matchesTarget) hasInFlightArtworkTask=\(hasInFlightArtworkTask)"
+                    )
+                    checked += 1
+                }
+            }
+        }
+        XCTAssertEqual(checked, 8)
+        for state in loadedStates {
+            for inFlight in [false, true] {
+                XCTAssertEqual(
+                    OnboardingFlow.shouldReloadArtworkOnStart(
+                        loadedArtworkProfileID: state.id,
+                        targetProfileID: targetID,
+                        hasInFlightArtworkTask: inFlight
+                    ),
+                    !state.matchesTarget && !inFlight,
+                    "state=\(state.label) inFlight=\(inFlight)"
+                )
+            }
+        }
+    }
+
     func testShouldAnnounceExhaustive16CaseMatrix() {
         let bools = [false, true]
         var checked = 0

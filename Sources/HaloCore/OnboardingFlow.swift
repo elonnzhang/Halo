@@ -334,6 +334,31 @@ public struct OnboardingFlow: Equatable, Sendable {
         isRunning && !isSystemSuspended
     }
 
+    /// Whether `OnboardingModel` may launch or commit asynchronous background
+    /// work (Studio artwork disk decodes, icon/color warmup, running Dock
+    /// scans, and running-state probes). Returns `false` before `start()`,
+    /// after `stop()`, or while the system is sleeping / locked so `init()`
+    /// performs zero background I/O and stopped sessions never write back
+    /// stale results.
+    public static func shouldStartBackgroundWork(
+        isRunning: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        isRunning && !isSystemSuspended
+    }
+
+    /// Whether `OnboardingModel.start()` needs to start a Studio artwork load
+    /// for `targetProfileID`. Returns `false` when artwork for
+    /// `targetProfileID` is already loaded or an artwork load task is already
+    /// in flight, preventing redundant disk reads and 2048px decodes.
+    public static func shouldReloadArtworkOnStart(
+        loadedArtworkProfileID: UUID?,
+        targetProfileID: UUID,
+        hasInFlightArtworkTask: Bool
+    ) -> Bool {
+        loadedArtworkProfileID != targetProfileID && !hasInFlightArtworkTask
+    }
+
     /// Whether `OnboardingModel` should post a VoiceOver announcement.
     /// Suppresses announcements when stopped, while the system is sleeping /
     /// locked, or while the Welcome Guide host window or app is inactive so

@@ -338,7 +338,11 @@ final class OnboardingModel: ObservableObject {
         }
 
         handlePreferencesDidChange()
-        if artworkTask == nil {
+        if OnboardingFlow.shouldReloadArtworkOnStart(
+            loadedArtworkProfileID: loadedArtworkProfileID,
+            targetProfileID: prefs.activeProfile.id,
+            hasInFlightArtworkTask: artworkTask != nil
+        ) {
             loadArtwork(for: prefs.activeProfile.id)
         }
         warmMissingIconsIfNeeded()
@@ -358,6 +362,7 @@ final class OnboardingModel: ObservableObject {
         artworkTask?.cancel()
         artworkTask = nil
         artworkLoadGeneration &+= 1
+        loadedArtworkProfileID = nil
         iconWarmupTask?.cancel()
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
@@ -1168,9 +1173,13 @@ final class OnboardingModel: ObservableObject {
 
     private func refreshRunningStatesForCurrentSlots() {
         cancelRunningStateRefresh()
-        guard isRunning else { return }
-        guard shouldProcessBackgroundRefresh else {
-            pendingRunningStateRefresh = true
+        guard OnboardingFlow.shouldStartBackgroundWork(
+            isRunning: isRunning,
+            isSystemSuspended: isSystemSuspended
+        ) else {
+            if isRunning && isSystemSuspended {
+                pendingRunningStateRefresh = true
+            }
             return
         }
         var seen = Set<String>()
@@ -1204,13 +1213,17 @@ final class OnboardingModel: ObservableObject {
             }
             guard let self,
                   !Task.isCancelled,
-                  self.isRunning,
                   self.runningStateRefreshGeneration == generation,
                   self.loadedProfileID == targetProfileID
             else { return }
             self.runningStateRefreshTask = nil
-            guard self.shouldProcessBackgroundRefresh else {
-                self.pendingRunningStateRefresh = true
+            guard OnboardingFlow.shouldStartBackgroundWork(
+                isRunning: self.isRunning,
+                isSystemSuspended: self.isSystemSuspended
+            ) else {
+                if self.isRunning && self.isSystemSuspended {
+                    self.pendingRunningStateRefresh = true
+                }
                 return
             }
             self.cachedRunningBundleIDs.subtract(bundleIDs)
@@ -1226,8 +1239,11 @@ final class OnboardingModel: ObservableObject {
 
     private func scheduleRunningDockScan() {
         guard prefs.activeProfile.slotSource == .runningDockApps else { return }
-        guard !isSystemSuspended else {
-            if isRunning {
+        guard OnboardingFlow.shouldStartBackgroundWork(
+            isRunning: isRunning,
+            isSystemSuspended: isSystemSuspended
+        ) else {
+            if isRunning && isSystemSuspended {
                 pendingWheelReload = true
                 pendingWheelReloadNeedsDockScan = true
             }
@@ -1250,8 +1266,11 @@ final class OnboardingModel: ObservableObject {
                   self.runningDockScanGeneration == generation
             else { return }
             self.runningDockScanTask = nil
-            guard !self.isSystemSuspended else {
-                if self.isRunning {
+            guard OnboardingFlow.shouldStartBackgroundWork(
+                isRunning: self.isRunning,
+                isSystemSuspended: self.isSystemSuspended
+            ) else {
+                if self.isRunning && self.isSystemSuspended {
                     self.pendingWheelReload = true
                     self.pendingWheelReloadNeedsDockScan = true
                 }
@@ -1354,8 +1373,11 @@ final class OnboardingModel: ObservableObject {
         artworkTask?.cancel()
         artworkTask = nil
         artworkLoadGeneration &+= 1
-        guard !isSystemSuspended else {
-            if isRunning {
+        guard OnboardingFlow.shouldStartBackgroundWork(
+            isRunning: isRunning,
+            isSystemSuspended: isSystemSuspended
+        ) else {
+            if isRunning && isSystemSuspended {
                 pendingArtworkProfileID = targetProfileID
             }
             return
@@ -1402,11 +1424,15 @@ final class OnboardingModel: ObservableObject {
             guard let self,
                   !Task.isCancelled,
                   self.artworkLoadGeneration == generation,
-                  self.isRunning,
                   self.prefs.activeProfile.id == targetProfileID
             else { return }
-            guard self.shouldProcessBackgroundRefresh else {
-                self.pendingArtworkProfileID = targetProfileID
+            guard OnboardingFlow.shouldStartBackgroundWork(
+                isRunning: self.isRunning,
+                isSystemSuspended: self.isSystemSuspended
+            ) else {
+                if self.isRunning && self.isSystemSuspended {
+                    self.pendingArtworkProfileID = targetProfileID
+                }
                 return
             }
             self.loadedArtworkProfileID = didLoad ? targetProfileID : nil
@@ -1526,9 +1552,7 @@ final class OnboardingModel: ObservableObject {
             }
         }
         warmMissingIconsIfNeeded()
-        if isRunning {
-            refreshRunningStatesForCurrentSlots()
-        }
+        refreshRunningStatesForCurrentSlots()
         if delegate != nil, activeProfile.slotSource == .runningDockApps, triggerDockScan {
             scheduleRunningDockScan()
         }
@@ -1625,8 +1649,11 @@ final class OnboardingModel: ObservableObject {
     }
 
     private func warmMissingIconsIfNeeded() {
-        guard !isSystemSuspended else {
-            if isRunning {
+        guard OnboardingFlow.shouldStartBackgroundWork(
+            isRunning: isRunning,
+            isSystemSuspended: isSystemSuspended
+        ) else {
+            if isRunning && isSystemSuspended {
                 pendingIconWarmup = true
             }
             return
@@ -1716,8 +1743,11 @@ final class OnboardingModel: ObservableObject {
                   self.iconWarmupGeneration == generation
             else { return }
             self.iconWarmupTask = nil
-            guard !self.isSystemSuspended else {
-                if self.isRunning {
+            guard OnboardingFlow.shouldStartBackgroundWork(
+                isRunning: self.isRunning,
+                isSystemSuspended: self.isSystemSuspended
+            ) else {
+                if self.isRunning && self.isSystemSuspended {
                     self.pendingIconWarmup = true
                 }
                 return

@@ -283,6 +283,7 @@ struct ProfileBar<Page: View>: View {
     @State private var deletingID: UUID?
     @State private var draggedID: UUID?
     @State private var dropTargetID: UUID?
+    @State private var isPointerOutsideBarDuringDrag = false
     @State private var isImportingProfile = false
     @State private var importTask: Task<Void, Never>?
     @State private var importTaskID = UUID()
@@ -307,6 +308,24 @@ struct ProfileBar<Page: View>: View {
 
     private var hasActiveModal: Bool {
         activeSheet != nil || deletingID != nil
+    }
+
+    private var shouldClearDragForLifecycle: Bool {
+        WheelDragDropPolicy.shouldClearDragOnLifecycleChange(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    private var shouldWatchExternalDropRelease: Bool {
+        WheelDragDropPolicy.shouldWatchExternalDropRelease(
+            hasActiveDrag: draggedID != nil,
+            isPointerOutsideWheel: isPointerOutsideBarDuringDrag,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
     }
 
     private func cancelInFlightImport() {
@@ -352,7 +371,28 @@ struct ProfileBar<Page: View>: View {
             // If a chip drag was cancelled via Esc or dropped outside the bar,
             // AppKit never calls `performDrop`. Clear stale drag indicators as
             // soon as the pointer moves without the primary button held.
-            if (draggedID != nil || dropTargetID != nil), (NSEvent.pressedMouseButtons & 1) == 0 {
+            if (draggedID != nil || dropTargetID != nil),
+               WheelDragDropPolicy.shouldClearDragOnDropExit(
+                   pressedMouseButtons: NSEvent.pressedMouseButtons
+               ) {
+                clearDragState()
+            }
+        }
+        .task(id: shouldWatchExternalDropRelease) {
+            guard shouldWatchExternalDropRelease else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, shouldWatchExternalDropRelease else { break }
+                if WheelDragDropPolicy.shouldClearDragOnDropExit(
+                    pressedMouseButtons: NSEvent.pressedMouseButtons
+                ) {
+                    clearDragState()
+                    break
+                }
+            }
+        }
+        .compatOnChange(of: shouldClearDragForLifecycle) { shouldClear in
+            if shouldClear {
                 clearDragState()
             }
         }
@@ -466,8 +506,10 @@ struct ProfileBar<Page: View>: View {
         .padding(.horizontal, SettingsLayout.pageInset)
         .contentShape(Rectangle())
         .onDrop(of: [UTType.plainText], delegate: ProfileBarContainerDropDelegate(
+            canAcceptDrop: !shouldClearDragForLifecycle,
             draggedID: $draggedID,
-            dropTargetID: $dropTargetID
+            dropTargetID: $dropTargetID,
+            isPointerOutsideBarDuringDrag: $isPointerOutsideBarDuringDrag
         ))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Profiles"))
@@ -586,6 +628,11 @@ struct ProfileBar<Page: View>: View {
             .contextMenu { pillMenu(profile, isActive: isActive) }
             .help(chipHelp(profile, isActive: isActive))
             .onDrag {
+                guard !shouldClearDragForLifecycle else {
+                    clearDragState()
+                    return NSItemProvider()
+                }
+                isPointerOutsideBarDuringDrag = false
                 draggedID = profile.id
                 return NSItemProvider(object: profile.id.uuidString as NSString)
             }
@@ -593,8 +640,10 @@ struct ProfileBar<Page: View>: View {
                 targetID: profile.id,
                 prefs: prefs,
                 reduceMotion: reduceMotion,
+                canAcceptDrop: !shouldClearDragForLifecycle,
                 draggedID: $draggedID,
-                dropTargetID: $dropTargetID
+                dropTargetID: $dropTargetID,
+                isPointerOutsideBarDuringDrag: $isPointerOutsideBarDuringDrag
             ))
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(profile.name))
@@ -764,6 +813,7 @@ struct ProfileBar<Page: View>: View {
     private func clearDragState() {
         draggedID = nil
         dropTargetID = nil
+        isPointerOutsideBarDuringDrag = false
     }
 
     private func select(_ profile: BindingProfile) {
@@ -1171,28 +1221,47 @@ private struct NewProfileSheet: View {
 /// dragged profile chip outside an individual chip clears `draggedID` and
 /// `dropTargetID` instead of leaving a stuck insertion indicator.
 private struct ProfileBarContainerDropDelegate: DropDelegate {
+    let canAcceptDrop: Bool
     @Binding var draggedID: UUID?
     @Binding var dropTargetID: UUID?
+    @Binding var isPointerOutsideBarDuringDrag: Bool
 
     func validateDrop(info: DropInfo) -> Bool {
-        draggedID != nil
+        canAcceptDrop && draggedID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard canAcceptDrop, draggedID != nil else { return }
+        isPointerOutsideBarDuringDrag = false
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard draggedID != nil else { return DropProposal(operation: .forbidden) }
+        guard canAcceptDrop, draggedID != nil else { return DropProposal(operation: .forbidden) }
+        isPointerOutsideBarDuringDrag = false
         return DropProposal(operation: .move)
     }
 
     func dropExited(info: DropInfo) {
-        if (NSEvent.pressedMouseButtons & 1) == 0 {
+        dropTargetID = nil
+        guard draggedID != nil else {
+            isPointerOutsideBarDuringDrag = false
+            return
+        }
+        if !canAcceptDrop || WheelDragDropPolicy.shouldClearDragOnDropExit(
+            pressedMouseButtons: NSEvent.pressedMouseButtons
+        ) {
             draggedID = nil
             dropTargetID = nil
+            isPointerOutsideBarDuringDrag = false
+        } else {
+            isPointerOutsideBarDuringDrag = true
         }
     }
 
     func performDrop(info: DropInfo) -> Bool {
         draggedID = nil
         dropTargetID = nil
+        isPointerOutsideBarDuringDrag = false
         return false
     }
 }
@@ -1202,33 +1271,55 @@ private struct ProfileChipDropDelegate: DropDelegate {
     let targetID: UUID
     let prefs: AppPreferences
     let reduceMotion: Bool
+    let canAcceptDrop: Bool
     @Binding var draggedID: UUID?
     @Binding var dropTargetID: UUID?
+    @Binding var isPointerOutsideBarDuringDrag: Bool
 
     func validateDrop(info: DropInfo) -> Bool {
-        draggedID != nil
+        canAcceptDrop && draggedID != nil
     }
 
     func dropEntered(info: DropInfo) {
-        guard draggedID != nil else { return }
+        guard canAcceptDrop, draggedID != nil else { return }
+        isPointerOutsideBarDuringDrag = false
         dropTargetID = targetID
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard draggedID != nil else { return DropProposal(operation: .forbidden) }
+        guard canAcceptDrop, draggedID != nil else { return DropProposal(operation: .forbidden) }
+        isPointerOutsideBarDuringDrag = false
+        if dropTargetID != targetID {
+            dropTargetID = targetID
+        }
         return DropProposal(operation: .move)
     }
 
     func dropExited(info: DropInfo) {
         if dropTargetID == targetID { dropTargetID = nil }
+        guard draggedID != nil else {
+            isPointerOutsideBarDuringDrag = false
+            return
+        }
+        if !canAcceptDrop || WheelDragDropPolicy.shouldClearDragOnDropExit(
+            pressedMouseButtons: NSEvent.pressedMouseButtons
+        ) {
+            draggedID = nil
+            dropTargetID = nil
+            isPointerOutsideBarDuringDrag = false
+        } else {
+            isPointerOutsideBarDuringDrag = true
+        }
     }
 
     func performDrop(info: DropInfo) -> Bool {
         defer {
             draggedID = nil
             dropTargetID = nil
+            isPointerOutsideBarDuringDrag = false
         }
-        guard let dragged = draggedID, dragged != targetID,
+        guard canAcceptDrop,
+              let dragged = draggedID, dragged != targetID,
               let targetIndex = prefs.profiles.firstIndex(where: { $0.id == targetID })
         else { return false }
         if reduceMotion {

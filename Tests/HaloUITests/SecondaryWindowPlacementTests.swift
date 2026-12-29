@@ -3165,6 +3165,99 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         )
     }
 
+    // MARK: - SettingsHotkeyCapturePolicy
+
+    func test_settingsHotkeyCapturePolicy_exhaustive8TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    let mask = (isWindowOpen ? 4 : 0)
+                        | (isMiniaturized ? 2 : 0)
+                        | (isSystemSuspended ? 1 : 0)
+                    seenMasks.insert(mask)
+                    let expectedCanStart = isWindowOpen && !isMiniaturized && !isSystemSuspended
+                    let expectedShouldCancel = !expectedCanStart
+                    XCTAssertEqual(
+                        SettingsHotkeyCapturePolicy.canStartCapture(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expectedCanStart,
+                        "canStartCapture mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                    XCTAssertEqual(
+                        SettingsHotkeyCapturePolicy.shouldCancelCapture(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expectedShouldCancel,
+                        "shouldCancelCapture mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 8, "Truth table must cover all 8 combinations")
+    }
+
+    // MARK: - SettingsWindowVisibilityPolicy.shouldRunDiagnosticInsights
+
+    func test_settingsWindowVisibilityPolicy_shouldRunDiagnosticInsights_exhaustive32TruthTable() {
+        // Default arguments (`isMiniaturized: false`, `isSystemSuspended: false`)
+        XCTAssertTrue(
+            SettingsWindowVisibilityPolicy.shouldRunDiagnosticInsights(
+                isSheetVisible: true,
+                isInsightsTabSelected: true,
+                isWindowOpen: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.shouldRunDiagnosticInsights(
+                isSheetVisible: true,
+                isInsightsTabSelected: false,
+                isWindowOpen: true
+            )
+        )
+
+        // Exhaustive 32-combination truth table
+        var seenMasks = Set<Int>()
+        for isSheetVisible in [false, true] {
+            for isInsightsTabSelected in [false, true] {
+                for isWindowOpen in [false, true] {
+                    for isMiniaturized in [false, true] {
+                        for isSystemSuspended in [false, true] {
+                            let mask = (isSheetVisible ? 16 : 0)
+                                | (isInsightsTabSelected ? 8 : 0)
+                                | (isWindowOpen ? 4 : 0)
+                                | (isMiniaturized ? 2 : 0)
+                                | (isSystemSuspended ? 1 : 0)
+                            seenMasks.insert(mask)
+                            let expected = isSheetVisible
+                                && isInsightsTabSelected
+                                && isWindowOpen
+                                && !isMiniaturized
+                                && !isSystemSuspended
+                            XCTAssertEqual(
+                                SettingsWindowVisibilityPolicy.shouldRunDiagnosticInsights(
+                                    isSheetVisible: isSheetVisible,
+                                    isInsightsTabSelected: isInsightsTabSelected,
+                                    isWindowOpen: isWindowOpen,
+                                    isMiniaturized: isMiniaturized,
+                                    isSystemSuspended: isSystemSuspended
+                                ),
+                                expected,
+                                "Mismatch for sheet=\(isSheetVisible) insightsTab=\(isInsightsTabSelected) open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

@@ -20,10 +20,36 @@ struct SettingsForm<Content: View>: View {
 
 struct ControlsSettings: View {
     @ObservedObject var prefs: AppPreferences
+    var isWindowOpen: Bool = true
+    var isWindowMiniaturized: Bool = false
+    var isSystemSuspended: Bool = false
     @ObservedObject private var hotkeyStatus = HotkeyRegistrationStatus.shared
     @Environment(\.controlActiveState) private var controlState
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @State private var capturing = false
+
+    private var canStartCapture: Bool {
+        SettingsHotkeyCapturePolicy.canStartCapture(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    private var shouldCancelCapture: Bool {
+        SettingsHotkeyCapturePolicy.shouldCancelCapture(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    private func cancelCapture() {
+        if capturing {
+            capturing = false
+        }
+        (NSApp.delegate as? AppDelegate)?.resumeTriggersAfterHotkeyCapture()
+    }
 
     var body: some View {
         SettingsForm(section: .controls) {
@@ -88,27 +114,35 @@ struct ControlsSettings: View {
         }
         .background {
             if capturing {
-                HotkeyCaptureView(prefs: prefs) { capturing = false }
+                HotkeyCaptureView(prefs: prefs) { cancelCapture() }
                     .frame(width: 1, height: 1)
             }
         }
         .compatOnChange(of: capturing) { isCapturing in
             guard let delegate = NSApp.delegate as? AppDelegate else { return }
             if isCapturing {
+                guard canStartCapture else {
+                    capturing = false
+                    delegate.resumeTriggersAfterHotkeyCapture()
+                    return
+                }
                 delegate.pauseTriggersForHotkeyCapture()
             } else {
                 delegate.resumeTriggersAfterHotkeyCapture()
             }
         }
+        .compatOnChange(of: shouldCancelCapture) { shouldCancel in
+            if shouldCancel {
+                cancelCapture()
+            }
+        }
         .compatOnChange(of: controlState) { state in
             if state == .inactive {
-                capturing = false
-                (NSApp.delegate as? AppDelegate)?.resumeTriggersAfterHotkeyCapture()
+                cancelCapture()
             }
         }
         .onDisappear {
-            capturing = false
-            (NSApp.delegate as? AppDelegate)?.resumeTriggersAfterHotkeyCapture()
+            cancelCapture()
         }
     }
 
@@ -143,7 +177,7 @@ struct ControlsSettings: View {
                     .accessibilityValue(capturing ? Text("Press chord…") : Text(verbatim: chordLabel))
                     if capturing {
                         Button {
-                            capturing = false
+                            cancelCapture()
                         } label: {
                             Text("Cancel")
                                 .lineLimit(1)
@@ -152,6 +186,7 @@ struct ControlsSettings: View {
                         .compatGlassButtonStyle()
                     } else {
                         Button {
+                            guard canStartCapture else { return }
                             capturing = true
                         } label: {
                             Text("Rebind")
@@ -159,11 +194,12 @@ struct ControlsSettings: View {
                                 .frame(minWidth: 60)
                         }
                         .compatGlassButtonStyle()
+                        .disabled(!canStartCapture)
                     }
                 }
                 .compatGlassEffectContainer(spacing: 10)
                 Button("Reset") {
-                    capturing = false
+                    cancelCapture()
                     prefs.setSummonHotkey(keyCode: 49, modifiers: [.command, .option])
                     (NSApp.delegate as? AppDelegate)?.retryHotkeyRegistrationIfFailed()
                 }

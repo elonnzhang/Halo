@@ -102,6 +102,7 @@ struct DiagnosticViewerSheet: View {
     @State private var isSheetVisible = true
     @State private var isHostWindowOpen = true
     @State private var isHostCanLoadLogs = true
+    @State private var isHostCanRunInsights = true
     @State private var needsInsightsRefreshOnResume = false
     @State private var needsLogRefreshOnResume = false
 
@@ -110,7 +111,9 @@ struct DiagnosticViewerSheet: View {
     }
 
     private var canRunLiveInsights: Bool {
-        isSheetVisible && SettingsWindowVisibilityPolicy.shouldProcessBackgroundRefresh(
+        SettingsWindowVisibilityPolicy.shouldRunDiagnosticInsights(
+            isSheetVisible: isSheetVisible,
+            isInsightsTabSelected: selectedTab == .insights,
             isWindowOpen: isWindowOpen,
             isMiniaturized: isWindowMiniaturized,
             isSystemSuspended: isSystemSuspended
@@ -239,7 +242,12 @@ struct DiagnosticViewerSheet: View {
             isSheetVisible = true
             isHostWindowOpen = isWindowOpen
             isHostCanLoadLogs = canLoadLogs
-            refreshInsights()
+            isHostCanRunInsights = canRunLiveInsights
+            if canRunLiveInsights {
+                refreshInsights()
+            } else if isWindowOpen {
+                needsInsightsRefreshOnResume = true
+            }
             if selectedTab == .log {
                 refreshLogs()
             }
@@ -247,6 +255,7 @@ struct DiagnosticViewerSheet: View {
         .onDisappear {
             isSheetVisible = false
             isHostCanLoadLogs = false
+            isHostCanRunInsights = false
             needsInsightsRefreshOnResume = false
             needsLogRefreshOnResume = false
             pendingLogSearchFocus = false
@@ -265,11 +274,13 @@ struct DiagnosticViewerSheet: View {
         .compatOnChange(of: isWindowOpen) { open in
             isHostWindowOpen = open
             isHostCanLoadLogs = canLoadLogs
+            isHostCanRunInsights = canRunLiveInsights
             if SettingsWindowVisibilityPolicy.shouldTeardownTransientState(
                 wasWindowOpen: !open,
                 isWindowOpen: open
             ) {
                 isHostCanLoadLogs = false
+                isHostCanRunInsights = false
                 needsInsightsRefreshOnResume = false
                 needsLogRefreshOnResume = false
                 cancelInFlightInsightsWork()
@@ -278,14 +289,18 @@ struct DiagnosticViewerSheet: View {
             }
         }
         .compatOnChange(of: canRunLiveInsights) { canRun in
+            isHostCanRunInsights = canRun
             if !canRun {
-                cancelInFlightInsightsWork()
+                let hadInFlightInsights = insightsTask != nil || constellationColorTask != nil
                 if isSheetVisible && isWindowOpen {
-                    needsInsightsRefreshOnResume = true
+                    if report == nil || hadInFlightInsights {
+                        needsInsightsRefreshOnResume = true
+                    }
                 } else {
                     needsInsightsRefreshOnResume = false
                 }
-            } else if needsInsightsRefreshOnResume {
+                cancelInFlightInsightsWork()
+            } else if report == nil || needsInsightsRefreshOnResume {
                 needsInsightsRefreshOnResume = false
                 refreshInsights()
             }
@@ -1217,13 +1232,16 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func refreshInsights(resetNameCache: Bool = false) {
-        guard canRunLiveInsights else {
+        let canRunNow = canRunLiveInsights && isHostCanRunInsights && isWindowCurrentlyOpen
+        guard canRunNow else {
             cancelInFlightInsightsWork()
             if resetNameCache {
                 pendingCacheReset = true
             }
-            if isSheetVisible && isWindowOpen {
+            if isSheetVisible && isWindowCurrentlyOpen {
                 needsInsightsRefreshOnResume = true
+            } else {
+                needsInsightsRefreshOnResume = false
             }
             return
         }
@@ -1365,8 +1383,11 @@ struct DiagnosticViewerSheet: View {
             await MainActor.run {
                 guard !Task.isCancelled, insightsGeneration == generation else { return }
                 insightsTask = nil
-                guard canRunLiveInsights else {
-                    if isSheetVisible && isWindowOpen {
+                guard isSheetVisible,
+                      selectedTab == .insights,
+                      isHostCanRunInsights,
+                      isWindowCurrentlyOpen else {
+                    if isSheetVisible && isWindowCurrentlyOpen {
                         needsInsightsRefreshOnResume = true
                     }
                     return
@@ -1504,7 +1525,10 @@ struct DiagnosticViewerSheet: View {
             selectedConstellationBundleID = nil
         }
 
-        guard extractMissingAsync else { return }
+        guard extractMissingAsync,
+              canRunLiveInsights,
+              isHostCanRunInsights,
+              isWindowCurrentlyOpen else { return }
 
         let missing = nodes.map(\.id).filter { overrides[$0] == nil && extractedColorCache[$0] == nil }
         let coldIcons = nodes.map(\.id).filter {
@@ -1546,8 +1570,11 @@ struct DiagnosticViewerSheet: View {
             await MainActor.run {
                 guard !Task.isCancelled, constellationGeneration == generation else { return }
                 constellationColorTask = nil
-                guard canRunLiveInsights else {
-                    if isSheetVisible && isWindowOpen {
+                guard isSheetVisible,
+                      selectedTab == .insights,
+                      isHostCanRunInsights,
+                      isWindowCurrentlyOpen else {
+                    if isSheetVisible && isWindowCurrentlyOpen {
                         needsInsightsRefreshOnResume = true
                     }
                     return
