@@ -98,6 +98,34 @@ final class ArcWindowKeyboardTests: XCTestCase {
         XCTAssertEqual(visited, [2, 1, 0, 2])
     }
 
+    func test_step_continuesFromHoveredWindowIndex_forwardBackwardAndWrap() {
+        let state = makeState(windowCount: 3)
+
+        // From hovered index 1: +1 -> 2, and clears pointer hover.
+        state.arcHoverWindowIndex = 1
+        XCTAssertTrue(state.stepArcWindowSelection(by: 1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 2)
+        XCTAssertNil(state.arcHoverWindowIndex)
+
+        // From hovered index 1: -1 -> 0, and clears pointer hover.
+        state.arcHoverWindowIndex = 1
+        XCTAssertTrue(state.stepArcWindowSelection(by: -1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertNil(state.arcHoverWindowIndex)
+
+        // From hovered index 2: +1 wraps -> 0, and clears pointer hover.
+        state.arcHoverWindowIndex = 2
+        XCTAssertTrue(state.stepArcWindowSelection(by: 1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertNil(state.arcHoverWindowIndex)
+
+        // From hovered index 0: -1 wraps -> 2, and clears pointer hover.
+        state.arcHoverWindowIndex = 0
+        XCTAssertTrue(state.stepArcWindowSelection(by: -1))
+        XCTAssertEqual(state.arcSelectedWindowIndex, 2)
+        XCTAssertNil(state.arcHoverWindowIndex)
+    }
+
     func test_step_capsAtMaxDisplayedWindows() {
         let maxDisplayed = WindowSwitcher.maxDisplayedWindows
         XCTAssertEqual(maxDisplayed, 5)
@@ -133,6 +161,25 @@ final class ArcWindowKeyboardTests: XCTestCase {
         state.stepArcWindowSelection(by: 1)
         state.arcHoverChip = nil
         XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+    }
+
+    func test_directArcSelectedWindowIndex_clearsChipHoverAndWindowHover() {
+        let state = makeState(windowCount: 3)
+
+        state.arcHoverChip = 2
+        XCTAssertEqual(state.arcHoverChip, 2)
+        state.arcSelectedWindowIndex = 1
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 1)
+
+        state.arcHoverWindowIndex = 0
+        XCTAssertEqual(state.arcHoverWindowIndex, 0)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        state.arcSelectedWindowIndex = 1
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 1)
     }
 
     // MARK: - Lifecycle resets

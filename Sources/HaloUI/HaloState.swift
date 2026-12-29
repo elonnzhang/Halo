@@ -78,11 +78,17 @@ public final class HaloState: ObservableObject {
     }
     /// Keyboard-focused window capsule (`↑`/`↓`), indexing the displayed
     /// windows `0..<min(activeArc.windows.count, WindowSwitcher.maxDisplayedWindows)`.
-    /// `nil` = no capsule focused.
+    /// `nil` = no capsule focused. Mutually exclusive with `arcHoverChip`
+    /// and `arcHoverWindowIndex`.
     @Published public var arcSelectedWindowIndex: Int? {
         didSet {
-            if arcSelectedWindowIndex != nil, arcHoverWindowIndex != nil {
-                arcHoverWindowIndex = nil
+            if arcSelectedWindowIndex != nil {
+                if arcHoverChip != nil {
+                    arcHoverChip = nil
+                }
+                if arcHoverWindowIndex != nil {
+                    arcHoverWindowIndex = nil
+                }
             }
         }
     }
@@ -505,7 +511,7 @@ public final class HaloState: ObservableObject {
         let displayed = Self.displayedArcWindowCount(arc.windows)
         guard displayed >= 2 else { return false }
         let next: Int
-        if let current = arcSelectedWindowIndex, (0..<displayed).contains(current) {
+        if let current = activeArcWindowIndex, (0..<displayed).contains(current) {
             next = ((current + delta) % displayed + displayed) % displayed
         } else {
             next = delta >= 0 ? 0 : displayed - 1

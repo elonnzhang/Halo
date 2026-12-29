@@ -1088,13 +1088,23 @@ public final class GridState: ObservableObject {
 
     // MARK: - Viewport geometry
 
+    /// Top padding applied to `HoneycombGridView.topChrome`, shared with
+    /// `viewportTopSafeInset(profilePillCount:menuBarInset:)` so auto-hidden
+    /// menu bars and full-screen Spaces (`menuBarInset == 0`) never let the
+    /// search bar protrude below the lens safe inset.
+    nonisolated public static func topChromeTopPadding(menuBarInset: CGFloat) -> CGFloat {
+        let safeMenuBarInset: CGFloat = menuBarInset.isFinite ? max(0, menuBarInset) : 0
+        return max(18, safeMenuBarInset + 10)
+    }
+
     /// Height reserved above the honeycomb viewport: the ProfileTabBar row
     /// (when more than one profile exists) or the search pill, plus the menu
     /// bar band the full-screen ALL panel covers. Matches the inset used by
     /// `HoneycombGridView` and `HaloGridWindow` hover hit-testing.
     nonisolated public static func viewportTopSafeInset(profilePillCount: Int, menuBarInset: CGFloat) -> CGFloat {
-        let safeMenuBarInset: CGFloat = menuBarInset.isFinite ? max(0, menuBarInset) : 0
-        return (profilePillCount > 1 ? 86 : 52) + safeMenuBarInset
+        let topPadding = topChromeTopPadding(menuBarInset: menuBarInset)
+        let chromeContentHeight: CGFloat = profilePillCount > 1 ? 78 : 42
+        return topPadding + chromeContentHeight
     }
 
     /// Cursor offset from the honeycomb viewport centre in SwiftUI view

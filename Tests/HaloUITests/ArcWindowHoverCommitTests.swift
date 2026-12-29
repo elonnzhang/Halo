@@ -32,6 +32,17 @@ final class ArcWindowHoverCommitTests: XCTestCase {
 
     // MARK: - 1. ArcWindowShelfLayout capsule rects & hit-testing
 
+    func test_arcWindowCapsule_resolvedWidth_validatesFinitePositiveAndRejectsInvalid() {
+        XCTAssertEqual(ArcWindowCapsule.resolvedWidth(200), 200)
+        XCTAssertEqual(ArcWindowCapsule.resolvedWidth(148), 148)
+        XCTAssertNil(ArcWindowCapsule.resolvedWidth(nil))
+        XCTAssertNil(ArcWindowCapsule.resolvedWidth(0))
+        XCTAssertNil(ArcWindowCapsule.resolvedWidth(-10))
+        XCTAssertNil(ArcWindowCapsule.resolvedWidth(.nan))
+        XCTAssertNil(ArcWindowCapsule.resolvedWidth(.infinity))
+        XCTAssertNil(ArcWindowCapsule.resolvedWidth(-.infinity))
+    }
+
     func test_arcWindowShelfLayout_capsuleRectsAndHitTest_matchAllQuadrantsAndClampedBounds() {
         let layout = RadialGeometry.liveRingLayout(slotCount: 8)
         let canvasDiameter = layout.totalDiameter
@@ -80,6 +91,11 @@ final class ArcWindowHoverCommitTests: XCTestCase {
 
                     for (index, rect) in rects.enumerated() {
                         XCTAssertEqual(rect.width, shelf.size.width, accuracy: 0.001, context)
+                        XCTAssertEqual(
+                            ArcWindowCapsule.resolvedWidth(shelf.size.width),
+                            rect.width,
+                            "\(context) capsule=\(index)"
+                        )
                         XCTAssertEqual(rect.height, ArcWindowShelfLayout.capsuleHeight, accuracy: 0.001, context)
                         let hit = ArcWindowShelfLayout.windowIndex(
                             forCenteredPoint: CGPoint(x: rect.midX, y: rect.midY),

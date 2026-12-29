@@ -188,8 +188,10 @@ final class RadialViewInteractionGuardTests: XCTestCase {
         XCTAssertTrue(state.inputOwnsSelection)
 
         state.showArc(makeArc(slot: 2))
+
+        // 1. Valid hovered chip (with `arcSelectedWindowIndex == nil`).
         state.arcHoverChip = 1
-        state.arcSelectedWindowIndex = 0
+        XCTAssertNil(state.arcSelectedWindowIndex)
 
         for invalidChip in [-1, 4, 99] {
             RadialView.handleGestureChanged(
@@ -198,22 +200,26 @@ final class RadialViewInteractionGuardTests: XCTestCase {
                 sectorIndex: { 6 }
             )
             XCTAssertEqual(state.arcHoverChip, 1)
-            XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+            XCTAssertNil(state.arcSelectedWindowIndex)
             XCTAssertTrue(state.inputOwnsSelection)
             XCTAssertEqual(state.phase, .hovering(2))
         }
 
-        // Also verify when no chip was hovered yet: out-of-bounds must leave `arcHoverChip` nil.
-        state.arcHoverChip = nil
-        RadialView.handleGestureChanged(
-            on: state,
-            arcChipIndex: { _ in 4 },
-            sectorIndex: { 5 }
-        )
+        // 2. Keyboard-selected window (which clears `arcHoverChip` under 3-way mutual exclusion).
+        state.arcSelectedWindowIndex = 0
         XCTAssertNil(state.arcHoverChip)
-        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
-        XCTAssertTrue(state.inputOwnsSelection)
-        XCTAssertEqual(state.phase, .hovering(2))
+
+        for invalidChip in [-1, 4, 99] {
+            RadialView.handleGestureChanged(
+                on: state,
+                arcChipIndex: { _ in invalidChip },
+                sectorIndex: { 5 }
+            )
+            XCTAssertNil(state.arcHoverChip)
+            XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+            XCTAssertTrue(state.inputOwnsSelection)
+            XCTAssertEqual(state.phase, .hovering(2))
+        }
     }
 
     func test_gestureEnded_commitsFromIdleAndHovering_andHonorsInteractiveFlag() {

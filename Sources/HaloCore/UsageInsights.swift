@@ -95,6 +95,38 @@ public struct UsageInsightsReport: Sendable, Equatable {
         !slots.isEmpty && slots.allSatisfy { $0.source == .pinned }
     }
 
+    /// Effective `(mfu, mru)` auto-slot quota after accounting for pinned slots.
+    /// Preserves full-wheel `(mfuQuota, mruQuota)` when no slots are pinned,
+    /// returns `(0, 0)` when all slots are pinned or auto-ranking is inactive
+    /// (Open Dock Apps / Spatial Memory Mode), and sums to `slotCount - pinnedCount`
+    /// when partially pinned — matching actual filled MFU/MRU slots and allocating
+    /// any remaining empty auto-slot capacity MFU-first up to `mfuQuota`.
+    public var effectiveAutoQuotas: (mfu: Int, mru: Int) {
+        guard !allSlotsPinned, mfuQuota + mruQuota > 0 else { return (0, 0) }
+        let pinnedCount = slots.filter { $0.source == .pinned }.count
+        guard pinnedCount > 0 else { return (mfuQuota, mruQuota) }
+        let autoCapacity = max(0, slotCount - pinnedCount)
+        guard autoCapacity > 0 else { return (0, 0) }
+        switch frequencyProfile {
+        case .mfuOnly:
+            return (autoCapacity, 0)
+        case .mruOnly:
+            return (0, autoCapacity)
+        case .balanced:
+            let actualMFU = slots.filter { $0.source == .mfu }.count
+            let actualMRU = slots.filter { $0.source == .mru }.count
+            let filled = actualMFU + actualMRU
+            if filled >= autoCapacity {
+                let mfu = min(actualMFU, autoCapacity)
+                return (mfu, autoCapacity - mfu)
+            }
+            let remainingEmpty = autoCapacity - filled
+            let extraMFU = min(remainingEmpty, max(0, mfuQuota - actualMFU))
+            let extraMRU = remainingEmpty - extraMFU
+            return (actualMFU + extraMFU, actualMRU + extraMRU)
+        }
+    }
+
     public init(
         slotCount: Int,
         frequencyProfile: FrequencyProfile,

@@ -4,34 +4,152 @@ import CoreGraphics
 
 final class GridChromeInsetTests: XCTestCase {
     private let pillCounts = [0, 1, 2, 5]
-    private let menuBarInsets: [CGFloat] = [0, 24, 38]
+    private let menuBarInsets: [CGFloat] = [0, 4, 8, 24, 38]
 
     func testViewportTopSafeInsetMatrixForPillCountAndMenuBarInset() {
+        let expectedTopPadding: [CGFloat: CGFloat] = [
+            0: 18,
+            4: 18,
+            8: 18,
+            24: 34,
+            38: 48,
+        ]
         for pillCount in pillCounts {
-            let expectedBase: CGFloat = pillCount > 1 ? 86 : 52
+            let expectedContentHeight: CGFloat = pillCount > 1 ? 78 : 42
             for menuBarInset in menuBarInsets {
+                let topPadding = GridState.topChromeTopPadding(menuBarInset: menuBarInset)
+                XCTAssertEqual(
+                    topPadding,
+                    expectedTopPadding[menuBarInset] ?? max(18, menuBarInset + 10),
+                    accuracy: 0.001,
+                    "menuBarInset=\(menuBarInset)"
+                )
                 let inset = GridState.viewportTopSafeInset(
                     profilePillCount: pillCount,
                     menuBarInset: menuBarInset
                 )
                 XCTAssertEqual(
                     inset,
-                    expectedBase + menuBarInset,
+                    topPadding + expectedContentHeight,
                     accuracy: 0.001,
                     "pillCount=\(pillCount) menuBarInset=\(menuBarInset)"
                 )
             }
         }
+        // Spot-check exact contract values for auto-hidden, standard, and notched menu bars.
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 2, menuBarInset: 0), 96, accuracy: 0.001)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: 0), 60, accuracy: 0.001)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 2, menuBarInset: 24), 112, accuracy: 0.001)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: 24), 76, accuracy: 0.001)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 2, menuBarInset: 38), 126, accuracy: 0.001)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: 38), 90, accuracy: 0.001)
     }
 
-    func testViewportTopSafeInsetClampsNegativeMenuBarInsetToZero() {
-        for pillCount in pillCounts {
-            let expectedBase: CGFloat = pillCount > 1 ? 86 : 52
+    func testViewportTopSafeInsetClampsNegativeAndNonFiniteMenuBarInsetToZero() {
+        let invalidInsets: [CGFloat] = [-12, -0.5, .nan, .infinity, -.infinity]
+        for badInset in invalidInsets {
             XCTAssertEqual(
-                GridState.viewportTopSafeInset(profilePillCount: pillCount, menuBarInset: -12),
-                expectedBase,
+                GridState.topChromeTopPadding(menuBarInset: badInset),
+                18,
                 accuracy: 0.001,
-                "pillCount=\(pillCount)"
+                "badInset=\(badInset)"
+            )
+            for pillCount in pillCounts {
+                let expected: CGFloat = pillCount > 1 ? 96 : 60
+                XCTAssertEqual(
+                    GridState.viewportTopSafeInset(profilePillCount: pillCount, menuBarInset: badInset),
+                    expected,
+                    accuracy: 0.001,
+                    "pillCount=\(pillCount) badInset=\(badInset)"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func testViewportTopSafeInsetStrictlyClearsRenderedTopChromeAcrossAutoHideAndNotch() throws {
+        // Rendered topChrome height below topPadding:
+        // - multi-profile: scaled ProfileTabBar + 10pt spacing + active searchPill ≈ 75pt
+        // - single-profile: active searchPill ≈ 32pt
+        let allInsets: [CGFloat] = [0, 1, 4, 8, 12, 24, 38, 44]
+        for menuBarInset in allInsets {
+            let topPadding = GridState.topChromeTopPadding(menuBarInset: menuBarInset)
+            let multiInset = GridState.viewportTopSafeInset(profilePillCount: 3, menuBarInset: menuBarInset)
+            let singleInset = GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: menuBarInset)
+
+            XCTAssertGreaterThanOrEqual(
+                multiInset,
+                topPadding + 75,
+                "multi-profile safe inset must clear rendered topChrome at menuBarInset=\(menuBarInset)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                singleInset,
+                topPadding + 32,
+                "single-profile safe inset must clear rendered topChrome at menuBarInset=\(menuBarInset)"
+            )
+        }
+
+        // Regression check for auto-hidden menu bar / fullscreen Space (`menuBarInset == 0`):
+        // even when zoomed icons extend underneath the search pill's bottom edge,
+        // `lens.hitTest` must return `nil` along the bottom edge of `searchPill`.
+        let viewSize = CGSize(width: 1280, height: 360)
+        let ids = (0..<61).map { "com.example.app\($0)" }
+        let autoHidePadding = GridState.topChromeTopPadding(menuBarInset: 0) // 18pt
+
+        for (label, pillCount, renderedChromeHeight) in [
+            ("multi-profile-autohide", 3, CGFloat(75)),
+            ("single-profile-autohide", 1, CGFloat(32)),
+        ] {
+            let topSafeInset = GridState.viewportTopSafeInset(profilePillCount: pillCount, menuBarInset: 0)
+            let searchPillBottomY = autoHidePadding + renderedChromeHeight
+            XCTAssertLessThan(searchPillBottomY, topSafeInset, label)
+
+            let gridState = GridState()
+            let lens = gridState.lens
+            lens.reduceMotionOverride = true
+            let metrics = HoneycombLensGeometry.Metrics(
+                iconSize: HoneycombLensGeometry.baseIconSize,
+                spacing: HoneycombLensGeometry.baseSpacing,
+                maxTilt: 0,
+                topInset: topSafeInset
+            )
+            let effectiveHeight = max(1, viewSize.height - topSafeInset)
+            let centre = CGPoint(x: viewSize.width / 2, y: topSafeInset + effectiveHeight / 2)
+            let availHalfH = max(1, effectiveHeight / 2 - 16)
+            let bezelBand = min(56, availHalfH * 0.25)
+            let innerHalfH = max(1, availHalfH - bezelBand)
+            let zoomFactor: CGFloat = 1.65
+            let anchorY = (innerHalfH + 8) / (zoomFactor - 1)
+            lens.sync(ids: ids, metrics: metrics)
+            lens.zoomBy(factor: zoomFactor, anchorOffset: CGSize(width: 0, height: anchorY))
+
+            // Find an icon whose geometric hit circle genuinely covers `y == searchPillBottomY`.
+            var covering: HoneycombLensGeometry.Placement?
+            for cell in lens.displayCells {
+                let p = HoneycombLensGeometry.place(
+                    cell: cell,
+                    at: lens.at,
+                    viewSize: viewSize,
+                    metrics: metrics,
+                    zoom: lens.zoom,
+                    centre: centre
+                )
+                let hitRadius = p.size * 0.54
+                if p.opacity > 0.15,
+                   abs(searchPillBottomY - p.center.y) <= hitRadius {
+                    covering = p
+                    break
+                }
+            }
+
+            let target = try XCTUnwrap(
+                covering,
+                "\(label): expected at least one zoomed icon to reach searchPill bottom edge y=\(searchPillBottomY)"
+            )
+            let pointOnSearchPillBottom = CGPoint(x: target.center.x, y: searchPillBottomY)
+            XCTAssertNil(
+                lens.hitTest(viewPoint: pointOnSearchPillBottom, viewSize: viewSize, topSafeInset: topSafeInset),
+                "\(label): lens.hitTest must return nil along searchPill bottom edge y=\(searchPillBottomY) when menuBarInset == 0"
             )
         }
     }

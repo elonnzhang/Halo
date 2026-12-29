@@ -570,7 +570,7 @@ public struct HoneycombGridView: View {
             }
             searchBarRow(viewportWidth: viewportWidth)
         }
-        .padding(.top, max(18, gridState.menuBarInset + 10))
+        .padding(.top, GridState.topChromeTopPadding(menuBarInset: gridState.menuBarInset))
         .frame(maxWidth: .infinity, alignment: .top)
         .allowsHitTesting(canInteract)
     }

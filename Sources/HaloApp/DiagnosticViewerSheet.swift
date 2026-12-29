@@ -1001,7 +1001,8 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func quotaSummary(for report: UsageInsightsReport) -> String {
-        let autoSlots = report.mfuQuota + report.mruQuota
+        let quotas = report.effectiveAutoQuotas
+        let autoSlots = quotas.mfu + quotas.mru
         guard !report.allSlotsPinned, autoSlots > 0 else {
             return NSLocalizedString("All slots pinned", comment: "Insights quota summary")
         }
@@ -1009,18 +1010,18 @@ struct DiagnosticViewerSheet: View {
         case .balanced:
             return String(
                 format: NSLocalizedString("%d MFU · %d MRU auto slots", comment: "Insights balanced quota"),
-                report.mfuQuota,
-                report.mruQuota
+                quotas.mfu,
+                quotas.mru
             )
         case .mfuOnly:
             return String(
                 format: NSLocalizedString("%d MFU auto slots", comment: "Insights MFU quota"),
-                report.mfuQuota
+                quotas.mfu
             )
         case .mruOnly:
             return String(
                 format: NSLocalizedString("%d MRU auto slots", comment: "Insights MRU quota"),
-                report.mruQuota
+                quotas.mru
             )
         }
     }

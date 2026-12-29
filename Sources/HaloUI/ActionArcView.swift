@@ -195,7 +195,8 @@ public struct ActionArcView: View {
                 ArcWindowCapsule(
                     window: window,
                     chrome: chrome,
-                    isSelected: selectedWindowIndex == index
+                    isSelected: selectedWindowIndex == index,
+                    width: shelf.size.width
                 ) {
                     select?(window.id, bundleID)
                 }
@@ -1152,15 +1153,22 @@ struct ArcWindowCapsule: View {
         )
     }
 
+    internal static func resolvedWidth(_ width: CGFloat?) -> CGFloat? {
+        guard let width, width.isFinite, width > 0 else { return nil }
+        return width
+    }
+
     let window: AppWindowSummary
     let chrome: ArcChipChrome
     let isSelected: Bool
+    var width: CGFloat? = nil
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let shape = Capsule(style: .circular)
+        let resolvedWidth = Self.resolvedWidth(width)
         let style = Self.chromeStyle(
             highContrast: chrome.highContrast,
             reduceTransparency: chrome.reduceTransparency,
@@ -1180,6 +1188,7 @@ struct ArcWindowCapsule: View {
         .foregroundStyle(isSelected ? chrome.labelActive : chrome.labelIdle)
         .opacity(style.foregroundOpacity)
         .padding(.horizontal, 9)
+        .frame(maxWidth: resolvedWidth != nil ? .infinity : nil, alignment: .leading)
         .frame(height: ArcWindowShelfLayout.capsuleHeight)
 
         Button(action: action) {
@@ -1228,6 +1237,7 @@ struct ArcWindowCapsule: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .frame(width: resolvedWidth)
         .scaleEffect(isSelected && !reduceMotion ? 1.04 : 1.0)
         .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isSelected)
         .help(Text(verbatim: window.title))

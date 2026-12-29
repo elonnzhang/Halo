@@ -213,7 +213,12 @@ final class GridStateTests: XCTestCase {
             for pillCount in [1, 3] {
                 let inset = GridState.viewportTopSafeInset(profilePillCount: pillCount, menuBarInset: menuBarInset)
                 // Same inset HoneycombGridView and HaloGridWindow hover hit-testing use.
-                XCTAssertEqual(inset, (pillCount > 1 ? 86 : 52) + menuBarInset, "inset=\(menuBarInset) pills=\(pillCount)")
+                let expectedTopPadding = GridState.topChromeTopPadding(menuBarInset: menuBarInset)
+                XCTAssertEqual(
+                    inset,
+                    expectedTopPadding + (pillCount > 1 ? 78 : 42),
+                    "inset=\(menuBarInset) pills=\(pillCount)"
+                )
 
                 // The visual viewport centre (y-down) maps to a zero zoom anchor.
                 let centreYDown = inset + (panel.height - inset) / 2
@@ -660,15 +665,26 @@ final class GridStateTests: XCTestCase {
     func test_viewportTopSafeInset_guardsNonFiniteNegativeAndExtremeInputs() {
         let nonFiniteInsets: [CGFloat] = [.nan, .infinity, -.infinity]
         for inset in nonFiniteInsets {
-            XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: inset), 52)
-            XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 3, menuBarInset: inset), 86)
+            XCTAssertEqual(GridState.topChromeTopPadding(menuBarInset: inset), 18)
+            XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: inset), 60)
+            XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 3, menuBarInset: inset), 96)
         }
 
-        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: Int.min, menuBarInset: -100), 52)
-        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 0, menuBarInset: -0.5), 52)
-        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: 0), 52)
-        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 2, menuBarInset: 24), 110)
-        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: Int.max, menuBarInset: 38), 124)
+        XCTAssertEqual(GridState.topChromeTopPadding(menuBarInset: -100), 18)
+        XCTAssertEqual(GridState.topChromeTopPadding(menuBarInset: -0.5), 18)
+        XCTAssertEqual(GridState.topChromeTopPadding(menuBarInset: 0), 18)
+        XCTAssertEqual(GridState.topChromeTopPadding(menuBarInset: 8), 18)
+        XCTAssertEqual(GridState.topChromeTopPadding(menuBarInset: 24), 34)
+        XCTAssertEqual(GridState.topChromeTopPadding(menuBarInset: 38), 48)
+
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: Int.min, menuBarInset: -100), 60)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 0, menuBarInset: -0.5), 60)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: 0), 60)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 2, menuBarInset: 0), 96)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: 24), 76)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 2, menuBarInset: 24), 112)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: 1, menuBarInset: 38), 90)
+        XCTAssertEqual(GridState.viewportTopSafeInset(profilePillCount: Int.max, menuBarInset: 38), 126)
     }
 
     func test_cursorOffsetFromViewportCenter_guardsNonFiniteAndDegenerateInputs() {

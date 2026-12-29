@@ -977,6 +977,195 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertFalse(emptySlotsReport.allSlotsPinned)
     }
 
+    func test_effectiveAutoQuotas_accountsForPinnedSlotsAcrossProfilesAndSparseUsage() {
+        let records = makeSampleRecords()
+
+        // 1. Unpinned (full & sparse): preserves full-wheel (mfuQuota, mruQuota).
+        let unpinnedFull = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(unpinnedFull.effectiveAutoQuotas.mfu, 5)
+        XCTAssertEqual(unpinnedFull.effectiveAutoQuotas.mru, 3)
+
+        let unpinnedSparse = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: Array(records.prefix(2)),
+            now: now
+        )
+        XCTAssertEqual(unpinnedSparse.effectiveAutoQuotas.mfu, 5)
+        XCTAssertEqual(unpinnedSparse.effectiveAutoQuotas.mru, 3)
+
+        let unpinnedEmpty = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [],
+            records: [],
+            now: now
+        )
+        XCTAssertEqual(unpinnedEmpty.effectiveAutoQuotas.mfu, 5)
+        XCTAssertEqual(unpinnedEmpty.effectiveAutoQuotas.mru, 3)
+
+        // 2. Partially pinned Balanced: sum always equals `slotCount - pinnedCount`.
+        // 2a. 1 pinned top MFU (app0) -> 4 MFU + 3 MRU = 7 auto slots (stored quotas stay 5/3).
+        let pinnedOneTopMFU = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app0", nil, nil, nil, nil, nil, nil, nil],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(pinnedOneTopMFU.mfuQuota, 5)
+        XCTAssertEqual(pinnedOneTopMFU.mruQuota, 3)
+        XCTAssertEqual(pinnedOneTopMFU.effectiveAutoQuotas.mfu, 4)
+        XCTAssertEqual(pinnedOneTopMFU.effectiveAutoQuotas.mru, 3)
+        XCTAssertEqual(pinnedOneTopMFU.effectiveAutoQuotas.mfu + pinnedOneTopMFU.effectiveAutoQuotas.mru, 7)
+
+        // 2b. 6 pinned (all 5 MFU apps + app5) with full history -> 2 remaining slots are MRU -> (0, 2).
+        let pinnedSixMFU = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [
+                "com.example.app0",
+                "com.example.app1",
+                "com.example.app2",
+                "com.example.app3",
+                "com.example.app4",
+                "com.example.app5",
+                nil,
+                nil,
+            ],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(pinnedSixMFU.effectiveAutoQuotas.mfu, 0)
+        XCTAssertEqual(pinnedSixMFU.effectiveAutoQuotas.mru, 2)
+        XCTAssertEqual(pinnedSixMFU.effectiveAutoQuotas.mfu + pinnedSixMFU.effectiveAutoQuotas.mru, 2)
+
+        // 2c. 6 pinned leaving 1 MFU (app4) + 1 MRU (app7) -> (1, 1).
+        let pinnedSixMixed = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [
+                "com.example.app0",
+                "com.example.app1",
+                "com.example.app2",
+                "com.example.app3",
+                "com.example.app9",
+                "com.example.app8",
+                nil,
+                nil,
+            ],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(pinnedSixMixed.effectiveAutoQuotas.mfu, 1)
+        XCTAssertEqual(pinnedSixMixed.effectiveAutoQuotas.mru, 1)
+        XCTAssertEqual(pinnedSixMixed.effectiveAutoQuotas.mfu + pinnedSixMixed.effectiveAutoQuotas.mru, 2)
+
+        // 2d. 6 pinned with 0 usage -> allocates empty capacity MFU-first up to mfuQuota -> (2, 0).
+        let pinnedSixNoUsage = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: [
+                "com.example.p0",
+                "com.example.p1",
+                "com.example.p2",
+                "com.example.p3",
+                "com.example.p4",
+                "com.example.p5",
+                nil,
+                nil,
+            ],
+            records: [],
+            now: now
+        )
+        XCTAssertEqual(pinnedSixNoUsage.effectiveAutoQuotas.mfu, 2)
+        XCTAssertEqual(pinnedSixNoUsage.effectiveAutoQuotas.mru, 0)
+        XCTAssertEqual(pinnedSixNoUsage.effectiveAutoQuotas.mfu + pinnedSixNoUsage.effectiveAutoQuotas.mru, 2)
+
+        // 2e. 1 pinned with 0 usage -> 7 empty auto slots allocated MFU-first up to mfuQuota (5) -> (5, 2).
+        let pinnedOneNoUsage = UsageInsights.analyze(
+            slotCount: 8,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.p0", nil, nil, nil, nil, nil, nil, nil],
+            records: [],
+            now: now
+        )
+        XCTAssertEqual(pinnedOneNoUsage.effectiveAutoQuotas.mfu, 5)
+        XCTAssertEqual(pinnedOneNoUsage.effectiveAutoQuotas.mru, 2)
+        XCTAssertEqual(pinnedOneNoUsage.effectiveAutoQuotas.mfu + pinnedOneNoUsage.effectiveAutoQuotas.mru, 7)
+
+        // 3. Partially pinned MFU-only / MRU-only: 4 slots with 3 pinned -> (1, 0) / (0, 1).
+        let mfuPartiallyPinned = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["com.example.app0", "com.example.app1", "com.example.app2", nil],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(mfuPartiallyPinned.effectiveAutoQuotas.mfu, 1)
+        XCTAssertEqual(mfuPartiallyPinned.effectiveAutoQuotas.mru, 0)
+
+        let mruPartiallyPinned = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mruOnly,
+            pinnedBundleIDs: ["com.example.app0", "com.example.app1", "com.example.app2", nil],
+            records: records,
+            now: now
+        )
+        XCTAssertEqual(mruPartiallyPinned.effectiveAutoQuotas.mfu, 0)
+        XCTAssertEqual(mruPartiallyPinned.effectiveAutoQuotas.mru, 1)
+
+        // 4. All pinned -> (0, 0) across every profile.
+        for profile in FrequencyProfile.allCases {
+            let allPinned = UsageInsights.analyze(
+                slotCount: 4,
+                frequencyProfile: profile,
+                pinnedBundleIDs: [
+                    "com.example.app0",
+                    "com.example.app1",
+                    "com.example.app2",
+                    "com.example.app3",
+                ],
+                records: records,
+                now: now
+            )
+            XCTAssertEqual(allPinned.effectiveAutoQuotas.mfu, 0, "profile=\(profile)")
+            XCTAssertEqual(allPinned.effectiveAutoQuotas.mru, 0, "profile=\(profile)")
+        }
+
+        // 5. Open Dock Apps -> (0, 0) even with partial pins and active usage.
+        let openDock = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app0", nil, nil, nil],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.example.app1", "com.example.app2"]
+        )
+        XCTAssertEqual(openDock.effectiveAutoQuotas.mfu, 0)
+        XCTAssertEqual(openDock.effectiveAutoQuotas.mru, 0)
+
+        // 6. Spatial Memory Mode -> (0, 0) even with partial pins and active usage.
+        let spatial = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            pinnedBundleIDs: ["com.example.app0", nil, nil, nil],
+            records: records,
+            now: now,
+            spatialMemoryMode: true
+        )
+        XCTAssertEqual(spatial.effectiveAutoQuotas.mfu, 0)
+        XCTAssertEqual(spatial.effectiveAutoQuotas.mru, 0)
+    }
+
     func test_parser_readTailAndRegularLogFileExists_rejectSymlinkedParentAndLeaf() throws {
         let baseDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("halo-parser-parent-safety-\(UUID().uuidString)", isDirectory: true)
