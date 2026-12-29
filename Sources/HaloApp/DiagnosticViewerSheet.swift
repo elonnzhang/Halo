@@ -149,6 +149,41 @@ struct DiagnosticViewerSheet: View {
         isExportingSnapshot || exportLogHandle != nil || exportSnapshotTask != nil
     }
 
+    private var canPerformDiagnosticForegroundSideEffectLive: Bool {
+        SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isPresentingSavePanel: isPresentingSavePanel
+        )
+    }
+
+    private var canPerformDiagnosticForegroundSideEffectForUI: Bool {
+        SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+            isWindowOpen: isWindowOpen && isHostWindowOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasActiveModalWindow: false,
+            isPresentingSavePanel: isPresentingSavePanel
+        )
+    }
+
+    private var canInitiateDiagnosticLogExportForUI: Bool {
+        SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+            isWindowOpen: isWindowOpen && isHostWindowOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasActiveModalWindow: false,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isExportBusy: isExportBusy,
+            isConfirmingReset: confirmingClearUsage
+        )
+    }
+
     private func cancelInFlightExports() {
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportLogTaskID)
         let logHandle = exportLogHandle
@@ -387,7 +422,7 @@ struct DiagnosticViewerSheet: View {
                             .labelStyle(.iconOnly)
                     }
                     .compatGlassButtonStyle()
-                    .disabled(isExportBusy || confirmingClearUsage)
+                    .disabled(!canInitiateDiagnosticLogExportForUI)
                     .help(Text("Export Debug Snapshot…"))
                     .accessibilityLabel(Text("Export Debug Snapshot…"))
 
@@ -1116,6 +1151,7 @@ struct DiagnosticViewerSheet: View {
             Text("·").foregroundStyle(.tertiary)
 
             Button {
+                guard canPerformDiagnosticForegroundSideEffectLive else { return }
                 let exists = DiagnosticLogParser.regularLogFileExists(at: logFileURL)
                 logFileExists = exists
                 if exists {
@@ -1134,7 +1170,7 @@ struct DiagnosticViewerSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!logFileExists)
+            .disabled(!logFileExists || !canPerformDiagnosticForegroundSideEffectForUI)
             .help("Reveal in Finder")
             .accessibilityLabel(
                 Text(verbatim: "\(NSLocalizedString("Reveal in Finder", comment: "")), \(logFileURL.lastPathComponent)")
@@ -1158,14 +1194,14 @@ struct DiagnosticViewerSheet: View {
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
-                .disabled(filtered.isEmpty)
+                .disabled(filtered.isEmpty || !canPerformDiagnosticForegroundSideEffectForUI)
 
                 Button("Export…") {
                     exportFullLog()
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
-                .disabled(isExportBusy || confirmingClearUsage)
+                .disabled(!canInitiateDiagnosticLogExportForUI)
             }
             .compatGlassEffectContainer(spacing: 8)
         }
@@ -1655,6 +1691,7 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func copyFilteredLogs(_ entries: [DiagnosticLogEntry]) {
+        guard !entries.isEmpty, canPerformDiagnosticForegroundSideEffectLive else { return }
         let payload = entries.map(\.rawLine).joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(payload, forType: .string)
@@ -1669,7 +1706,16 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func exportFullLog() {
-        guard isWindowCurrentlyOpen, !isExportBusy, !confirmingClearUsage else { return }
+        guard SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isExportBusy: isExportBusy,
+            isConfirmingReset: confirmingClearUsage
+        ) else { return }
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
         let taskID = UUID()
         guard let handle = SettingsDiagnostics.runExport(

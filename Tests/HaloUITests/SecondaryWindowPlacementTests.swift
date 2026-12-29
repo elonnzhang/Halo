@@ -3354,6 +3354,241 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
     }
 
+    // MARK: - SettingsWindowVisibilityPolicy Diagnostic Log Export & Foreground Side Effects
+
+    func test_settingsWindowVisibilityPolicy_canInitiateDiagnosticLogExport_exhaustive256TruthTableAndDefaults() {
+        // Default arguments (`isSheetVisible: true`, `isPresentingSavePanel: false`,
+        // `isExportBusy: false`, `isConfirmingReset: false`)
+        XCTAssertTrue(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: false,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: true,
+                isMiniaturized: true,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: true,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: true,
+                isSheetVisible: false,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false,
+                isPresentingSavePanel: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false,
+                isExportBusy: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false,
+                isConfirmingReset: true
+            )
+        )
+
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isSheetVisible in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        for hasActiveModalWindow in [false, true] {
+                            for isPresentingSavePanel in [false, true] {
+                                for isExportBusy in [false, true] {
+                                    for isConfirmingReset in [false, true] {
+                                        let mask = (isWindowOpen ? 128 : 0)
+                                            | (isSheetVisible ? 64 : 0)
+                                            | (isMiniaturized ? 32 : 0)
+                                            | (isSystemSuspended ? 16 : 0)
+                                            | (hasActiveModalWindow ? 8 : 0)
+                                            | (isPresentingSavePanel ? 4 : 0)
+                                            | (isExportBusy ? 2 : 0)
+                                            | (isConfirmingReset ? 1 : 0)
+                                        seenMasks.insert(mask)
+                                        let expected = isWindowOpen
+                                            && isSheetVisible
+                                            && !isMiniaturized
+                                            && !isSystemSuspended
+                                            && !hasActiveModalWindow
+                                            && !isPresentingSavePanel
+                                            && !isExportBusy
+                                            && !isConfirmingReset
+                                        XCTAssertEqual(
+                                            SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+                                                isWindowOpen: isWindowOpen,
+                                                isSheetVisible: isSheetVisible,
+                                                isMiniaturized: isMiniaturized,
+                                                isSystemSuspended: isSystemSuspended,
+                                                hasActiveModalWindow: hasActiveModalWindow,
+                                                isPresentingSavePanel: isPresentingSavePanel,
+                                                isExportBusy: isExportBusy,
+                                                isConfirmingReset: isConfirmingReset
+                                            ),
+                                            expected,
+                                            "Mismatch for open=\(isWindowOpen) sheet=\(isSheetVisible) min=\(isMiniaturized) susp=\(isSystemSuspended) modal=\(hasActiveModalWindow) savePanel=\(isPresentingSavePanel) busy=\(isExportBusy) reset=\(isConfirmingReset)"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 256, "Truth table must cover all 256 combinations")
+    }
+
+    func test_settingsWindowVisibilityPolicy_canPerformDiagnosticForegroundSideEffect_exhaustive64TruthTableAndDefaults() {
+        // Default arguments (`isSheetVisible: true`, `isPresentingSavePanel: false`)
+        XCTAssertTrue(
+            SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: false,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: true,
+                isSheetVisible: false,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: true,
+                isMiniaturized: true,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: true,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: true
+            )
+        )
+        XCTAssertFalse(
+            SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: true,
+                isMiniaturized: false,
+                isSystemSuspended: false,
+                hasActiveModalWindow: false,
+                isPresentingSavePanel: true
+            )
+        )
+
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isSheetVisible in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        for hasActiveModalWindow in [false, true] {
+                            for isPresentingSavePanel in [false, true] {
+                                let mask = (isWindowOpen ? 32 : 0)
+                                    | (isSheetVisible ? 16 : 0)
+                                    | (isMiniaturized ? 8 : 0)
+                                    | (isSystemSuspended ? 4 : 0)
+                                    | (hasActiveModalWindow ? 2 : 0)
+                                    | (isPresentingSavePanel ? 1 : 0)
+                                seenMasks.insert(mask)
+                                let expected = isWindowOpen
+                                    && isSheetVisible
+                                    && !isMiniaturized
+                                    && !isSystemSuspended
+                                    && !hasActiveModalWindow
+                                    && !isPresentingSavePanel
+                                XCTAssertEqual(
+                                    SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                                        isWindowOpen: isWindowOpen,
+                                        isSheetVisible: isSheetVisible,
+                                        isMiniaturized: isMiniaturized,
+                                        isSystemSuspended: isSystemSuspended,
+                                        hasActiveModalWindow: hasActiveModalWindow,
+                                        isPresentingSavePanel: isPresentingSavePanel
+                                    ),
+                                    expected,
+                                    "Mismatch for open=\(isWindowOpen) sheet=\(isSheetVisible) min=\(isMiniaturized) susp=\(isSystemSuspended) modal=\(hasActiveModalWindow) savePanel=\(isPresentingSavePanel)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 64, "Truth table must cover all 64 combinations")
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

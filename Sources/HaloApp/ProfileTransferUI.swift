@@ -110,10 +110,15 @@ enum ProfileTransferUI {
 
     nonisolated static func readBoundedImportFile(
         at url: URL,
-        maxBytes: Int = maxImportFileBytes
+        maxBytes: Int = maxImportFileBytes,
+        isCancelled: () -> Bool = { false }
     ) throws -> Data {
         do {
-            return try ProfileTransfer.readBoundedImportFile(at: url, maxBytes: maxBytes)
+            return try ProfileTransfer.readBoundedImportFile(
+                at: url,
+                maxBytes: maxBytes,
+                isCancelled: isCancelled
+            )
         } catch let error as ProfileTransferImportFileError {
             throw ImportFileError(error)
         }
@@ -296,7 +301,7 @@ enum ProfileTransferUI {
         let worker = Task.detached(priority: .userInitiated) { () -> Result<(preview: ProfileImportPreview, installedLookup: [String: Bool]), Error>? in
             if Task.isCancelled { return nil }
             do {
-                let data = try readBoundedImportFile(at: url)
+                let data = try readBoundedImportFile(at: url, isCancelled: { Task.isCancelled })
                 if Task.isCancelled { return nil }
                 let document = try ProfileTransfer.decode(data)
                 if Task.isCancelled { return nil }
@@ -322,6 +327,8 @@ enum ProfileTransferUI {
                 )
                 if Task.isCancelled { return nil }
                 return .success((preview, installedLookup))
+            } catch is CancellationError {
+                return nil
             } catch {
                 if Task.isCancelled { return nil }
                 return .failure(error)
@@ -357,6 +364,7 @@ enum ProfileTransferUI {
                 installedLookup: payload.installedLookup
             )
         case .failure(let error):
+            if error is CancellationError { return nil }
             presentErrorAlert(
                 title: NSLocalizedString("Could not import profile", comment: ""),
                 message: localizedMessage(for: error)

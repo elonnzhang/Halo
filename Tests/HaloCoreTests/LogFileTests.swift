@@ -1217,4 +1217,72 @@ final class LogFileTests: XCTestCase {
         let invalidUTF8: [UInt8] = [0xFF, 0xFE, 0x00]
         XCTAssertEqual(runLookup(firstSize: invalidUTF8.count, bytes: invalidUTF8), "Unknown")
     }
+
+    func test_retryOnEINTR_retriesUntilSuccessOrNonEINTRError() {
+        // Retries multiple EINTRs then returns success.
+        var successAttempts = 0
+        let (okRC, okErr) = DiagnosticLog.retryOnEINTR {
+            successAttempts += 1
+            if successAttempts < 4 {
+                return (-1, EINTR)
+            }
+            return (42, 0)
+        }
+        XCTAssertEqual(successAttempts, 4)
+        XCTAssertEqual(okRC, 42)
+        XCTAssertEqual(okErr, 0)
+
+        // Retries EINTR then stops on a real error (EEXIST).
+        var existAttempts = 0
+        let (existRC, existErr) = DiagnosticLog.retryOnEINTR {
+            existAttempts += 1
+            if existAttempts <= 2 {
+                return (-1, EINTR)
+            }
+            return (-1, EEXIST)
+        }
+        XCTAssertEqual(existAttempts, 3)
+        XCTAssertEqual(existRC, -1)
+        XCTAssertEqual(existErr, EEXIST)
+
+        // Retries EINTR then stops on EACCES.
+        var accessAttempts = 0
+        let (accessRC, accessErr) = DiagnosticLog.retryOnEINTR {
+            accessAttempts += 1
+            if accessAttempts == 1 {
+                return (-1, EINTR)
+            }
+            return (-1, EACCES)
+        }
+        XCTAssertEqual(accessAttempts, 2)
+        XCTAssertEqual(accessRC, -1)
+        XCTAssertEqual(accessErr, EACCES)
+
+        // Returns immediately on non-EINTR success or error.
+        var immediateOKAttempts = 0
+        let (immOKRC, immOKErr) = DiagnosticLog.retryOnEINTR {
+            immediateOKAttempts += 1
+            return (0, 0)
+        }
+        XCTAssertEqual(immediateOKAttempts, 1)
+        XCTAssertEqual(immOKRC, 0)
+        XCTAssertEqual(immOKErr, 0)
+
+        var immediateErrAttempts = 0
+        let (immErrRC, immErrVal) = DiagnosticLog.retryOnEINTR {
+            immediateErrAttempts += 1
+            return (-1, ENOENT)
+        }
+        XCTAssertEqual(immediateErrAttempts, 1)
+        XCTAssertEqual(immErrRC, -1)
+        XCTAssertEqual(immErrVal, ENOENT)
+    }
+
+    func test_isFatalCloseError_treatsSuccessAndEINTRAsNonFatalAndIOErrorsAsFatal() {
+        XCTAssertFalse(DiagnosticLog.isFatalCloseError(rc: 0, errnoValue: 0))
+        XCTAssertFalse(DiagnosticLog.isFatalCloseError(rc: 0, errnoValue: EIO))
+        XCTAssertFalse(DiagnosticLog.isFatalCloseError(rc: -1, errnoValue: EINTR))
+        XCTAssertTrue(DiagnosticLog.isFatalCloseError(rc: -1, errnoValue: EIO))
+        XCTAssertTrue(DiagnosticLog.isFatalCloseError(rc: -1, errnoValue: ENOSPC))
+    }
 }

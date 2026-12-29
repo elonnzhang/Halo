@@ -2887,4 +2887,127 @@ final class ProfileTransferTests: XCTestCase {
             XCTAssertEqual(error as? ProfileTransferImportFileError, .readFailed(EINVAL))
         }
     }
+
+    func test_readBoundedImportFile_directoryURLWithHasDirectoryPathThrowsNonRegularFile() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertTrue(dir.hasDirectoryPath)
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: dir, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .nonRegularFile)
+        }
+
+        // Even a non-existent URL marked as a directory path fails cleanly with .nonRegularFile.
+        let missingDirURL = dir.appendingPathComponent("missing-dir", isDirectory: true)
+        XCTAssertTrue(missingDirURL.hasDirectoryPath)
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: missingDirURL, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .nonRegularFile)
+        }
+    }
+
+    func test_readBoundedImportFile_preCancelledAndMidMultiChunkCancellationThrowCancellationError() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Pre-cancelled fails immediately with CancellationError even before opening.
+        let missingURL = dir.appendingPathComponent("never-opened.haloprofile")
+        XCTAssertThrowsError(
+            try ProfileTransfer.readBoundedImportFile(at: missingURL, maxBytes: 1024, isCancelled: { true })
+        ) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+
+        // Mid-multi-chunk cancellation (> 64 KiB read buffer): allow entry, open,
+        // and first chunk read, then cancel before the second chunk iteration.
+        let multiChunkURL = dir.appendingPathComponent("multi-chunk-cancel.haloprofile")
+        let payload = Data((0..<(192 * 1024)).map { UInt8($0 & 0xFF) })
+        try payload.write(to: multiChunkURL)
+
+        var checks = 0
+        XCTAssertThrowsError(
+            try ProfileTransfer.readBoundedImportFile(
+                at: multiChunkURL,
+                maxBytes: payload.count,
+                isCancelled: {
+                    checks += 1
+                    // 1: entry, 2: open loop, 3: first read chunk, 4: second read chunk -> cancel
+                    return checks >= 4
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        XCTAssertEqual(checks, 4)
+    }
+
+    // MARK: - Bidirectional /private home folding for openFolder export
+
+    func test_normalizedExportFolderPath_bidirectionalPrivateHomeFoldingAndRejections() {
+        // /private path with non-/private home
+        XCTAssertEqual(
+            ProfileTransfer.normalizedExportFolderPath("/private/Users/alice/Projects", homeDirectoryPath: "/Users/alice"),
+            "~/Projects"
+        )
+        // non-/private path with /private home
+        XCTAssertEqual(
+            ProfileTransfer.normalizedExportFolderPath("/Users/alice/Projects", homeDirectoryPath: "/private/Users/alice"),
+            "~/Projects"
+        )
+        // Case-insensitive APFS variant
+        XCTAssertEqual(
+            ProfileTransfer.normalizedExportFolderPath("/private/users/Alice/Projects", homeDirectoryPath: "/Users/alice"),
+            "~/Projects"
+        )
+        XCTAssertEqual(
+            ProfileTransfer.normalizedExportFolderPath("/USERS/ALICE/Projects", homeDirectoryPath: "/private/Users/alice"),
+            "~/Projects"
+        )
+        // Exact home match (all directions)
+        XCTAssertEqual(
+            ProfileTransfer.normalizedExportFolderPath("/private/Users/alice", homeDirectoryPath: "/Users/alice"),
+            "~"
+        )
+        XCTAssertEqual(
+            ProfileTransfer.normalizedExportFolderPath("/Users/alice", homeDirectoryPath: "/private/Users/alice"),
+            "~"
+        )
+        XCTAssertEqual(
+            ProfileTransfer.normalizedExportFolderPath("/PRIVATE/users/Alice/", homeDirectoryPath: "/Users/alice/"),
+            "~"
+        )
+
+        // Sibling prefix must NOT fold and must be rejected
+        XCTAssertNil(
+            ProfileTransfer.normalizedExportFolderPath("/Users/alice2/Projects", homeDirectoryPath: "/Users/alice")
+        )
+        XCTAssertNil(
+            ProfileTransfer.normalizedExportFolderPath("/private/Users/alice2/Projects", homeDirectoryPath: "/Users/alice")
+        )
+        XCTAssertNil(
+            ProfileTransfer.normalizedExportFolderPath("/Users/alice2/Projects", homeDirectoryPath: "/private/Users/alice")
+        )
+
+        // Other users' homes must be rejected
+        XCTAssertNil(
+            ProfileTransfer.normalizedExportFolderPath("/private/Users/bob/Projects", homeDirectoryPath: "/Users/alice")
+        )
+        XCTAssertNil(
+            ProfileTransfer.normalizedExportFolderPath("/Users/bob/Projects", homeDirectoryPath: "/private/Users/alice")
+        )
+
+        // End-to-end check through sanitizedActionsForExport
+        let actions: [String: [HaloAction]] = [
+            "com.apple.finder": [
+                HaloAction(label: "Private Home", kind: .openFolder, payload: "/private/Users/alice/Projects"),
+                HaloAction(label: "Other User", kind: .openFolder, payload: "/private/Users/bob/Projects"),
+                HaloAction(label: "Sibling Prefix", kind: .openFolder, payload: "/Users/alice2/Projects"),
+            ],
+        ]
+        let sanitized = ProfileTransfer.sanitizedActionsForExport(
+            actions,
+            relevantBundleIDs: ["com.apple.finder"],
+            homeDirectoryPath: "/Users/alice"
+        )
+        XCTAssertEqual(sanitized?["com.apple.finder"]?.map(\.payload), ["~/Projects"])
+    }
 }

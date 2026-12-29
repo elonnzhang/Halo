@@ -585,7 +585,7 @@ private struct StudioEditor: View {
                 Button("Revert") { model.set(model.draft.applied) }.disabled(!model.draft.modified)
                 Button("Apply to profile") { model.apply() }
                     .compatGlassProminentButtonStyle().keyboardShortcut("s")
-                    .disabled(!model.draft.modified || model.generating || model.importing)
+                    .disabled(!model.draft.modified || !model.canApplyTheme)
             }
             .compatGlassButtonStyle()
             .disabled(model.saving || model.loading)
@@ -725,11 +725,8 @@ private struct StudioComposer: View {
                 } else if canRunSelectedTarget {
                     Button("Generate preview") { model.generate() }
                         .disabled(
-                            model.loading
-                                || model.saving
+                            !model.canStartGeneration(isTest: false)
                                 || model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                || model.importing
-                                || model.isPresentingModalPanel
                         )
                         .keyboardShortcut(.return, modifiers: .command)
                         .compatGlassProminentButtonStyle()

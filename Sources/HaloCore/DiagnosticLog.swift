@@ -102,6 +102,25 @@ public enum DiagnosticLog {
     /// preventing unbounded memory allocation).
     public static let maxExportFileBytes = 6 * 1024 * 1024
 
+    /// Retries a POSIX syscall wrapper returning `(rc, errno)` while it fails
+    /// with `rc < 0 && err == EINTR`.
+    internal static func retryOnEINTR(_ body: () -> (Int32, Int32)) -> (Int32, Int32) {
+        while true {
+            let (rc, err) = body()
+            if rc < 0 && err == EINTR {
+                continue
+            }
+            return (rc, err)
+        }
+    }
+
+    /// On Darwin/macOS, `close(2)` always closes the descriptor even when
+    /// interrupted by a signal (`EINTR`), so `close` must not be retried and
+    /// `EINTR` is non-fatal.
+    internal static func isFatalCloseError(rc: Int32, errnoValue: Int32) -> Bool {
+        rc != 0 && errnoValue != EINTR
+    }
+
     /// Opens a regular log file via its parent directory descriptor using
     /// `O_DIRECTORY | O_NOFOLLOW` on the parent and `openat(..., O_NOFOLLOW)`
     /// on the leaf, verifying `S_IFDIR` on the parent and `S_IFREG` on the
@@ -127,8 +146,11 @@ public enum DiagnosticLog {
         }
         guard !parentPath.isEmpty, !parentPath.utf8.contains(0) else { return -1 }
 
-        let dirfd = parentPath.withCString { cParent in
-            Darwin.open(cParent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        let (dirfd, _) = parentPath.withCString { cParent in
+            retryOnEINTR {
+                let opened = Darwin.open(cParent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         guard dirfd >= 0 else { return -1 }
 
@@ -140,8 +162,11 @@ public enum DiagnosticLog {
             return -1
         }
 
-        let fd = filename.withCString { cName in
-            Darwin.openat(dirfd, cName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let (fd, _) = filename.withCString { cName in
+            retryOnEINTR {
+                let opened = Darwin.openat(dirfd, cName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         _ = Darwin.close(dirfd)
         guard fd >= 0 else { return -1 }
@@ -352,9 +377,11 @@ public enum DiagnosticLog {
             throw ExportError.writeFailed("Invalid destination directory path")
         }
 
-        let (dirfd, dirOpenErr): (Int32, Int32) = dirPath.withCString { cDir in
-            let opened = Darwin.open(cDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-            return (opened, opened < 0 ? errno : 0)
+        let (dirfd, dirOpenErr) = dirPath.withCString { cDir in
+            retryOnEINTR {
+                let opened = Darwin.open(cDir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         guard dirfd >= 0 else {
             throw ExportError.writeFailed(String(cString: strerror(dirOpenErr)))
@@ -371,14 +398,16 @@ public enum DiagnosticLog {
         }
 
         let tempName = ".\(baseName).\(UUID().uuidString).tmp"
-        let (fd, openErr): (Int32, Int32) = tempName.withCString { cTemp in
-            let opened = Darwin.openat(
-                dirfd,
-                cTemp,
-                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                mode_t(0o600)
-            )
-            return (opened, opened < 0 ? errno : 0)
+        let (fd, openErr) = tempName.withCString { cTemp in
+            retryOnEINTR {
+                let opened = Darwin.openat(
+                    dirfd,
+                    cTemp,
+                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                    mode_t(0o600)
+                )
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         guard fd >= 0 else {
             throw ExportError.writeFailed(String(cString: strerror(openErr)))
@@ -391,8 +420,12 @@ public enum DiagnosticLog {
         }
 
         var writeErr: Int32 = 0
-        if Darwin.fchmod(fd, mode_t(0o600)) != 0 {
-            writeErr = errno
+        let (chmodRC, chmodErr) = retryOnEINTR {
+            let rc = Darwin.fchmod(fd, mode_t(0o600))
+            return (rc, rc < 0 ? errno : 0)
+        }
+        if chmodRC != 0 {
+            writeErr = chmodErr
         }
         if writeErr == 0 {
             data.withUnsafeBytes { rawBuffer in
@@ -417,12 +450,12 @@ public enum DiagnosticLog {
                 }
             }
         }
-        let closeResult = Darwin.close(fd)
-        let closeErr = closeResult == 0 ? Int32(0) : errno
+        let closeRC = Darwin.close(fd)
+        let closeErr = closeRC == 0 ? Int32(0) : errno
         if writeErr != 0 {
             throw ExportError.writeFailed(String(cString: strerror(writeErr)))
         }
-        if closeErr != 0 {
+        if isFatalCloseError(rc: closeRC, errnoValue: closeErr) {
             throw ExportError.writeFailed(String(cString: strerror(closeErr)))
         }
 
@@ -432,10 +465,12 @@ public enum DiagnosticLog {
             let candidateName = attempt == 1 ? "\(baseName).\(ext)" : "\(baseName)-\(attempt).\(ext)"
 
             if !hardLinksUnsupported {
-                let (linkResult, linkErr): (Int32, Int32) = tempName.withCString { cTemp in
+                let (linkResult, linkErr) = tempName.withCString { cTemp in
                     candidateName.withCString { cCandidate in
-                        let rc = Darwin.linkat(dirfd, cTemp, dirfd, cCandidate, 0)
-                        return (rc, rc < 0 ? errno : 0)
+                        retryOnEINTR {
+                            let rc = Darwin.linkat(dirfd, cTemp, dirfd, cCandidate, 0)
+                            return (rc, rc < 0 ? errno : 0)
+                        }
                     }
                 }
                 if linkResult == 0 {
@@ -460,10 +495,12 @@ public enum DiagnosticLog {
             }
 
             if !renameExclUnsupported {
-                let (renameExclResult, renameExclErr): (Int32, Int32) = tempName.withCString { cTemp in
+                let (renameExclResult, renameExclErr) = tempName.withCString { cTemp in
                     candidateName.withCString { cCandidate in
-                        let rc = Darwin.renameatx_np(dirfd, cTemp, dirfd, cCandidate, UInt32(RENAME_EXCL))
-                        return (rc, rc < 0 ? errno : 0)
+                        retryOnEINTR {
+                            let rc = Darwin.renameatx_np(dirfd, cTemp, dirfd, cCandidate, UInt32(RENAME_EXCL))
+                            return (rc, rc < 0 ? errno : 0)
+                        }
                     }
                 }
                 if renameExclResult == 0 {
@@ -481,9 +518,11 @@ public enum DiagnosticLog {
             }
 
             var st = stat()
-            let (statResult, statErr): (Int32, Int32) = candidateName.withCString { cCandidate in
-                let rc = Darwin.fstatat(dirfd, cCandidate, &st, AT_SYMLINK_NOFOLLOW)
-                return (rc, rc < 0 ? errno : 0)
+            let (statResult, statErr) = candidateName.withCString { cCandidate in
+                retryOnEINTR {
+                    let rc = Darwin.fstatat(dirfd, cCandidate, &st, AT_SYMLINK_NOFOLLOW)
+                    return (rc, rc < 0 ? errno : 0)
+                }
             }
             if statResult == 0 {
                 continue
@@ -491,10 +530,12 @@ public enum DiagnosticLog {
             if statErr != ENOENT {
                 throw ExportError.writeFailed(String(cString: strerror(statErr)))
             }
-            let (renameResult, renameErr): (Int32, Int32) = tempName.withCString { cTemp in
+            let (renameResult, renameErr) = tempName.withCString { cTemp in
                 candidateName.withCString { cCandidate in
-                    let rc = Darwin.renameat(dirfd, cTemp, dirfd, cCandidate)
-                    return (rc, rc < 0 ? errno : 0)
+                    retryOnEINTR {
+                        let rc = Darwin.renameat(dirfd, cTemp, dirfd, cCandidate)
+                        return (rc, rc < 0 ? errno : 0)
+                    }
                 }
             }
             if renameResult == 0 {

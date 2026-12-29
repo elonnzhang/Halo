@@ -272,6 +272,261 @@ final class StudioProfileSwitchPolicyTests: XCTestCase {
         )
     }
 
+    // MARK: - canApplyTheme
+
+    func test_canApplyTheme_exhaustive1024CombinationTruthTableAndDefaults() {
+        // Default arguments (`isWindowOpen: true`, `isMiniaturized: false`,
+        // `isSystemSuspended: false`, `isToolSheetPresented: false`)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canApplyTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canApplyTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canApplyTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canApplyTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isSystemSuspended: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canApplyTheme(
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isToolSheetPresented: true
+            )
+        )
+
+        var casesChecked = 0
+        for isLoading in [false, true] {
+            for isSaving in [false, true] {
+                for isGenerating in [false, true] {
+                    for isImporting in [false, true] {
+                        for isPresentingModalPanel in [false, true] {
+                            for hasActiveModalWindow in [false, true] {
+                                for isWindowOpen in [false, true] {
+                                    for isMiniaturized in [false, true] {
+                                        for isSystemSuspended in [false, true] {
+                                            for isToolSheetPresented in [false, true] {
+                                                casesChecked += 1
+                                                let expected = !isLoading
+                                                    && !isSaving
+                                                    && !isGenerating
+                                                    && !isImporting
+                                                    && !isPresentingModalPanel
+                                                    && !hasActiveModalWindow
+                                                    && isWindowOpen
+                                                    && !isMiniaturized
+                                                    && !isSystemSuspended
+                                                    && !isToolSheetPresented
+                                                XCTAssertEqual(
+                                                    StudioWindowLifecyclePolicy.canApplyTheme(
+                                                        isLoading: isLoading,
+                                                        isSaving: isSaving,
+                                                        isGenerating: isGenerating,
+                                                        isImporting: isImporting,
+                                                        isPresentingModalPanel: isPresentingModalPanel,
+                                                        hasActiveModalWindow: hasActiveModalWindow,
+                                                        isWindowOpen: isWindowOpen,
+                                                        isMiniaturized: isMiniaturized,
+                                                        isSystemSuspended: isSystemSuspended,
+                                                        isToolSheetPresented: isToolSheetPresented
+                                                    ),
+                                                    expected,
+                                                    "canApplyTheme mismatch for loading=\(isLoading) saving=\(isSaving) generating=\(isGenerating) importing=\(isImporting) modalPanel=\(isPresentingModalPanel) modalWindow=\(hasActiveModalWindow) open=\(isWindowOpen) min=\(isMiniaturized) susp=\(isSystemSuspended) sheet=\(isToolSheetPresented)"
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 1024)
+    }
+
+    // MARK: - canStartGeneration
+
+    func test_canStartGeneration_exhaustive2048CombinationTruthTableAndDefaults() {
+        // Default arguments (`isWindowOpen: true`, `isMiniaturized: false`,
+        // `isSystemSuspended: false`, `isToolSheetPresented: false`)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canStartGeneration(
+                isTest: false,
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canStartGeneration(
+                isTest: true,
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false
+            )
+        )
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canStartGeneration(
+                isTest: true,
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isToolSheetPresented: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canStartGeneration(
+                isTest: false,
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isToolSheetPresented: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canStartGeneration(
+                isTest: false,
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canStartGeneration(
+                isTest: true,
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isMiniaturized: true,
+                isToolSheetPresented: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canStartGeneration(
+                isTest: true,
+                isLoading: false,
+                isSaving: false,
+                isGenerating: false,
+                isImporting: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: false,
+                isSystemSuspended: true,
+                isToolSheetPresented: true
+            )
+        )
+
+        var casesChecked = 0
+        for isTest in [false, true] {
+            for isLoading in [false, true] {
+                for isSaving in [false, true] {
+                    for isGenerating in [false, true] {
+                        for isImporting in [false, true] {
+                            for isPresentingModalPanel in [false, true] {
+                                for hasActiveModalWindow in [false, true] {
+                                    for isWindowOpen in [false, true] {
+                                        for isMiniaturized in [false, true] {
+                                            for isSystemSuspended in [false, true] {
+                                                for isToolSheetPresented in [false, true] {
+                                                    casesChecked += 1
+                                                    let expected = !isLoading
+                                                        && !isSaving
+                                                        && !isGenerating
+                                                        && !isImporting
+                                                        && !isPresentingModalPanel
+                                                        && !hasActiveModalWindow
+                                                        && isWindowOpen
+                                                        && !isMiniaturized
+                                                        && !isSystemSuspended
+                                                        && (isTest ? isToolSheetPresented : !isToolSheetPresented)
+                                                    XCTAssertEqual(
+                                                        StudioWindowLifecyclePolicy.canStartGeneration(
+                                                            isTest: isTest,
+                                                            isLoading: isLoading,
+                                                            isSaving: isSaving,
+                                                            isGenerating: isGenerating,
+                                                            isImporting: isImporting,
+                                                            isPresentingModalPanel: isPresentingModalPanel,
+                                                            hasActiveModalWindow: hasActiveModalWindow,
+                                                            isWindowOpen: isWindowOpen,
+                                                            isMiniaturized: isMiniaturized,
+                                                            isSystemSuspended: isSystemSuspended,
+                                                            isToolSheetPresented: isToolSheetPresented
+                                                        ),
+                                                        expected,
+                                                        "canStartGeneration mismatch for isTest=\(isTest) loading=\(isLoading) saving=\(isSaving) generating=\(isGenerating) importing=\(isImporting) modalPanel=\(isPresentingModalPanel) modalWindow=\(hasActiveModalWindow) open=\(isWindowOpen) min=\(isMiniaturized) susp=\(isSystemSuspended) sheet=\(isToolSheetPresented)"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 2048)
+    }
+
     // MARK: - shouldPublishApplyMessage(isWindowOpen:)
 
     func test_shouldPublishApplyMessage_truthTable() {

@@ -316,7 +316,7 @@ struct StudioToolSettings: View {
                             .onSubmit { modelFieldFocused = false }
                         Button("Test generation") { model.generate(test: true) }
                             .compatGlassButtonStyle()
-                            .disabled(!tools.canGenerate || model.generating || model.loading || model.saving || model.importing || model.isPresentingModalPanel)
+                            .disabled(!tools.canGenerate || !model.canStartGeneration(isTest: true))
                     }
                 } header: {
                     Text("Theme agent")

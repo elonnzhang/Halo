@@ -628,22 +628,42 @@ public enum ProfileTransfer {
 
     /// Read up to `maxBytes` from a regular local file without blocking on FIFOs
     /// or loading arbitrarily large files into memory. Captures `errno` atomically
-    /// at every POSIX boundary before any Swift bridging or error allocation.
-    public static func readBoundedImportFile(at url: URL, maxBytes: Int) throws -> Data {
+    /// at every POSIX boundary, retries `EINTR`, and checks `isCancelled` before
+    /// opening, before retrying `EINTR`, and on every read chunk iteration.
+    public static func readBoundedImportFile(
+        at url: URL,
+        maxBytes: Int,
+        isCancelled: () -> Bool = { false }
+    ) throws -> Data {
+        if isCancelled() {
+            throw CancellationError()
+        }
         guard maxBytes >= 0, url.isFileURL else {
             throw ProfileTransferImportFileError.readFailed(EINVAL)
+        }
+        guard !url.hasDirectoryPath else {
+            throw ProfileTransferImportFileError.nonRegularFile
         }
         let path = url.path(percentEncoded: false)
         guard !path.isEmpty, !path.utf8.contains(0) else {
             throw ProfileTransferImportFileError.readFailed(EINVAL)
         }
 
-        let (fd, openErr): (Int32, Int32) = path.withCString { cPath in
-            let fd = Darwin.open(cPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-            return (fd, fd < 0 ? errno : 0)
-        }
-        guard fd >= 0 else {
-            throw ProfileTransferImportFileError.readFailed(openErr)
+        let fd: Int32 = try path.withCString { cPath in
+            while true {
+                if isCancelled() {
+                    throw CancellationError()
+                }
+                let descriptor = Darwin.open(cPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+                if descriptor >= 0 {
+                    return descriptor
+                }
+                let openErr = errno
+                if openErr == EINTR {
+                    continue
+                }
+                throw ProfileTransferImportFileError.readFailed(openErr)
+            }
         }
         defer { _ = Darwin.close(fd) }
 
@@ -666,6 +686,9 @@ public enum ProfileTransfer {
         data.reserveCapacity(min(Int(st.st_size), min(maxBytes, 512 * 1024)))
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
+            if isCancelled() {
+                throw CancellationError()
+            }
             let remaining = maxBytes - data.count
             let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
             let (count, readErr): (ssize_t, Int32) = buffer.withUnsafeMutableBytes { raw in
@@ -807,8 +830,7 @@ public enum ProfileTransfer {
         case .openFolder:
             guard let path = normalizedExportFolderPath(
                 payload,
-                homePrefix: homePrefix,
-                lowerHome: lowerHome
+                homeDirectoryPath: home
             ) else {
                 return nil
             }
@@ -890,13 +912,14 @@ public enum ProfileTransfer {
 
     /// Pure-Foundation lexical `.` / `..` normalization for `.openFolder` export
     /// privacy. Resolves traversal segments before folding the current user's
-    /// home prefix to `~` and checking `containsUserHomeSegment`, so paths like
-    /// `/Users/alice/../bob/Secrets` or `~/../bob/Secrets` cannot bypass home
-    /// scrubbing and leak sibling account names into exported profiles.
-    private static func normalizedExportFolderPath(
+    /// home prefix (including bidirectional `/private` aliases and APFS
+    /// case-insensitive variants under `en_US_POSIX`) to `~` and checking
+    /// `containsUserHomeSegment`, so paths like `/Users/alice/../bob/Secrets` or
+    /// `~/../bob/Secrets` cannot bypass home scrubbing and leak sibling account
+    /// names into exported profiles.
+    internal static func normalizedExportFolderPath(
         _ raw: String,
-        homePrefix: String,
-        lowerHome: String
+        homeDirectoryPath: String
     ) -> String? {
         guard !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
             return nil
@@ -938,18 +961,43 @@ public enum ProfileTransfer {
                 }
             }
             resolved = "/" + stack.joined(separator: "/")
-            if !homePrefix.isEmpty {
-                let lower = resolved.lowercased()
-                if lower == lowerHome {
-                    resolved = "~"
-                } else if lower.hasPrefix(lowerHome + "/") {
-                    if let prefixRange = resolved.range(
-                        of: homePrefix + "/",
-                        options: [.anchored, .caseInsensitive]
-                    ) {
-                        resolved = "~/" + resolved[prefixRange.upperBound...]
-                    } else {
-                        resolved = "~" + resolved.dropFirst(homePrefix.count)
+
+            let trimmedHome = homeDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedHomeSegments = normalizePathSlashes(trimmedHome)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if !normalizedHomeSegments.isEmpty {
+                let homePrefix = "/" + normalizedHomeSegments
+                let posixLocale = Locale(identifier: "en_US_POSIX")
+                var homeCandidates = [homePrefix]
+                let privatePrefix = "/private/"
+                if let range = homePrefix.range(
+                    of: privatePrefix,
+                    options: [.anchored, .caseInsensitive],
+                    locale: posixLocale
+                ) {
+                    let stripped = "/" + String(homePrefix[range.upperBound...])
+                    if stripped != "/" {
+                        homeCandidates.append(stripped)
+                    }
+                } else if homePrefix.compare("/private", options: .caseInsensitive, locale: posixLocale) != .orderedSame {
+                    homeCandidates.append("/private" + homePrefix)
+                }
+
+                for candidate in homeCandidates {
+                    guard let matchRange = resolved.range(
+                        of: candidate,
+                        options: [.anchored, .caseInsensitive],
+                        locale: posixLocale
+                    ) else {
+                        continue
+                    }
+                    let remainder = resolved[matchRange.upperBound...]
+                    if remainder.isEmpty {
+                        resolved = "~"
+                        break
+                    } else if remainder.first == "/" {
+                        resolved = "~" + String(remainder)
+                        break
                     }
                 }
             }

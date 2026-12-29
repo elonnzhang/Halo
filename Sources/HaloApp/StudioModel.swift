@@ -1619,8 +1619,34 @@ final class StudioModel: ObservableObject {
             && prefs.profiles.contains(where: { $0.id == targetProfile })
     }
 
+    var canApplyTheme: Bool {
+        StudioWindowLifecyclePolicy.canApplyTheme(
+            isLoading: loading,
+            isSaving: saving,
+            isGenerating: generating,
+            isImporting: importing,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: false,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        )
+    }
+
     func apply() {
-        guard !loading, !saving, !generating, !importing, !isPresentingModalPanel else { return }
+        guard StudioWindowLifecyclePolicy.canApplyTheme(
+            isLoading: loading,
+            isSaving: saving,
+            isGenerating: generating,
+            isImporting: importing,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        ) else { return }
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
         settleAndInvalidateActiveWidgetDrag()
@@ -1993,8 +2019,36 @@ final class StudioModel: ObservableObject {
         message = NSLocalizedString("Generation cancelled.", comment: "")
     }
 
+    func canStartGeneration(isTest: Bool) -> Bool {
+        StudioWindowLifecyclePolicy.canStartGeneration(
+            isTest: isTest,
+            isLoading: loading,
+            isSaving: saving,
+            isGenerating: generating,
+            isImporting: importing,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: false,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        )
+    }
+
     func generate(test: Bool = false) {
-        guard !generating, !loading, !saving, !importing, !isPresentingModalPanel else { return }
+        guard StudioWindowLifecyclePolicy.canStartGeneration(
+            isTest: test,
+            isLoading: loading,
+            isSaving: saving,
+            isGenerating: generating,
+            isImporting: importing,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        ) else { return }
         let target: Target = test ? .theme : self.target
         let layer: StudioTheme.Layer = target == .picture ? .background : .wheel
         guard target == .theme || !draft.locks.contains(layer) else {

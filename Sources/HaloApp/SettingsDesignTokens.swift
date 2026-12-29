@@ -613,7 +613,12 @@ enum SettingsDiagnostics {
         toastCenter: SettingsToastCenter = .shared,
         onCleanup: (@MainActor () -> Void)? = nil
     ) -> Task<Void, Never>? {
-        guard toastCenter.isHostVisible else { return nil }
+        guard SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+            isWindowOpen: toastCenter.isHostVisible,
+            isMiniaturized: toastCenter.isHostMiniaturized,
+            isSystemSuspended: toastCenter.isHostSystemSuspended,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else { return nil }
         let startEpoch = toastCenter.hostSessionEpoch
         let registrationID = UUID()
         guard let handle = startExport(

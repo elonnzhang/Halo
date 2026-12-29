@@ -518,6 +518,57 @@ public enum StudioWindowLifecyclePolicy {
             )
     }
 
+    public static func canApplyTheme(
+        isLoading: Bool,
+        isSaving: Bool,
+        isGenerating: Bool,
+        isImporting: Bool,
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
+        isToolSheetPresented: Bool = false
+    ) -> Bool {
+        !isLoading
+            && !isSaving
+            && !isGenerating
+            && !isImporting
+            && canPresentModalPanel(
+                isPresentingModalPanel: isPresentingModalPanel,
+                hasActiveModalWindow: hasActiveModalWindow,
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isToolSheetPresented: isToolSheetPresented
+            )
+    }
+
+    public static func canStartGeneration(
+        isTest: Bool,
+        isLoading: Bool,
+        isSaving: Bool,
+        isGenerating: Bool,
+        isImporting: Bool,
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
+        isToolSheetPresented: Bool = false
+    ) -> Bool {
+        !isLoading
+            && !isSaving
+            && !isGenerating
+            && !isImporting
+            && !isPresentingModalPanel
+            && !hasActiveModalWindow
+            && isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+            && (isTest ? isToolSheetPresented : !isToolSheetPresented)
+    }
+
     public static func shouldApplyToolFilePickerResult(
         isWindowOpen: Bool,
         isToolSheetPresented: Bool,
@@ -966,6 +1017,42 @@ public enum SettingsWindowVisibilityPolicy {
         isSystemSuspended: Bool = false
     ) -> Bool {
         isWindowOpen && isSheetVisible && !isMiniaturized && !isSystemSuspended
+    }
+
+    public static func canInitiateDiagnosticLogExport(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool = true,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasActiveModalWindow: Bool,
+        isPresentingSavePanel: Bool = false,
+        isExportBusy: Bool = false,
+        isConfirmingReset: Bool = false
+    ) -> Bool {
+        isWindowOpen
+            && isSheetVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasActiveModalWindow
+            && !isPresentingSavePanel
+            && !isExportBusy
+            && !isConfirmingReset
+    }
+
+    public static func canPerformDiagnosticForegroundSideEffect(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool = true,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasActiveModalWindow: Bool,
+        isPresentingSavePanel: Bool = false
+    ) -> Bool {
+        isWindowOpen
+            && isSheetVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasActiveModalWindow
+            && !isPresentingSavePanel
     }
 
     public static func shouldApplyWindowScopedSideEffect(
