@@ -527,6 +527,102 @@ final class StudioProfileSwitchPolicyTests: XCTestCase {
         XCTAssertEqual(casesChecked, 2048)
     }
 
+    // MARK: - canEditDraft
+
+    func test_canEditDraft_exhaustive256CombinationTruthTableAndDefaults() {
+        // Default arguments (`hasActiveModalWindow: false`, `isWindowOpen: true`,
+        // `isMiniaturized: false`, `isSystemSuspended: false`, `isToolSheetPresented: false`)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canEditDraft(
+                isLoading: false,
+                isSaving: false,
+                isPresentingModalPanel: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canEditDraft(
+                isLoading: false,
+                isSaving: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canEditDraft(
+                isLoading: false,
+                isSaving: false,
+                isPresentingModalPanel: false,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canEditDraft(
+                isLoading: false,
+                isSaving: false,
+                isPresentingModalPanel: false,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canEditDraft(
+                isLoading: false,
+                isSaving: false,
+                isPresentingModalPanel: false,
+                isSystemSuspended: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canEditDraft(
+                isLoading: false,
+                isSaving: false,
+                isPresentingModalPanel: false,
+                isToolSheetPresented: true
+            )
+        )
+
+        var casesChecked = 0
+        for isLoading in [false, true] {
+            for isSaving in [false, true] {
+                for isPresentingModalPanel in [false, true] {
+                    for hasActiveModalWindow in [false, true] {
+                        for isWindowOpen in [false, true] {
+                            for isMiniaturized in [false, true] {
+                                for isSystemSuspended in [false, true] {
+                                    for isToolSheetPresented in [false, true] {
+                                        casesChecked += 1
+                                        let expected = !isLoading
+                                            && !isSaving
+                                            && !isPresentingModalPanel
+                                            && !hasActiveModalWindow
+                                            && isWindowOpen
+                                            && !isMiniaturized
+                                            && !isSystemSuspended
+                                            && !isToolSheetPresented
+                                        XCTAssertEqual(
+                                            StudioWindowLifecyclePolicy.canEditDraft(
+                                                isLoading: isLoading,
+                                                isSaving: isSaving,
+                                                isPresentingModalPanel: isPresentingModalPanel,
+                                                hasActiveModalWindow: hasActiveModalWindow,
+                                                isWindowOpen: isWindowOpen,
+                                                isMiniaturized: isMiniaturized,
+                                                isSystemSuspended: isSystemSuspended,
+                                                isToolSheetPresented: isToolSheetPresented
+                                            ),
+                                            expected,
+                                            "canEditDraft mismatch for loading=\(isLoading) saving=\(isSaving) modalPanel=\(isPresentingModalPanel) modalWindow=\(hasActiveModalWindow) open=\(isWindowOpen) min=\(isMiniaturized) susp=\(isSystemSuspended) sheet=\(isToolSheetPresented)"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 256)
+    }
+
     // MARK: - shouldPublishApplyMessage(isWindowOpen:)
 
     func test_shouldPublishApplyMessage_truthTable() {

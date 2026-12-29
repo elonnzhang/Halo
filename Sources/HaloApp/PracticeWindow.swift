@@ -700,6 +700,14 @@ final class PracticeArenaModel: ObservableObject {
         )
     }
 
+    var canPerformUnavailableAction: Bool {
+        PracticeSession.allowsUnavailableAction(
+            isUnavailable: unavailableReason != nil,
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset
+        )
+    }
+
     private var isRoundClockPaused: Bool {
         PracticeSession.shouldPauseRoundClock(
             isMiniaturized: isMiniaturized,
@@ -1837,6 +1845,7 @@ final class PracticeArenaModel: ObservableObject {
     }
 
     func openAppsSettings() {
+        guard canHandleWindowCommand else { return }
         SettingsFocusCoordinator.shared.requestFocus(.apps)
         (NSApp?.delegate as? AppDelegate)?.openSettings()
     }
@@ -2580,33 +2589,43 @@ private struct PracticeUnavailableBanner: View {
 
     @ViewBuilder
     private var unavailableActionButtons: some View {
+        let canPerformUnavailableAction = model.canPerformUnavailableAction
+
         Button("Try Guided Mode") {
+            guard model.canPerformUnavailableAction else { return }
             model.start(mode: .guided)
         }
         .compatGlassProminentButtonStyle()
         .controlSize(.small)
+        .disabled(!canPerformUnavailableAction)
 
         if model.mode == .colorMemory && model.canPlaySpeedDrill {
             Button("Try Speed Drill") {
+                guard model.canPerformUnavailableAction else { return }
                 model.start(mode: .speedDrill)
             }
             .compatGlassButtonStyle()
             .controlSize(.small)
+            .disabled(!canPerformUnavailableAction)
         }
 
         Button("Open Apps & Profiles…") {
+            guard model.canPerformUnavailableAction else { return }
             model.openAppsSettings()
         }
         .compatGlassButtonStyle()
         .controlSize(.small)
+        .disabled(!canPerformUnavailableAction)
     }
 
     private var refreshButton: some View {
         Button("Refresh") {
+            guard model.canPerformUnavailableAction else { return }
             model.playAgain()
         }
         .compatGlassButtonStyle()
         .controlSize(.small)
+        .disabled(!model.canPerformUnavailableAction)
         .help(Text(verbatim: "\(NSLocalizedString("Refresh", comment: "")) (⌘R)"))
     }
 

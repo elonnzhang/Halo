@@ -573,16 +573,17 @@ private struct StudioEditor: View {
                 Button { model.history(redo: false) } label: {
                     Label("Undo", systemImage: "arrow.uturn.backward").labelStyle(.iconOnly)
                 }
-                .disabled(!model.draft.canUndo)
+                .disabled(!model.draft.canUndo || !model.canEditDraft)
                 .help("Undo")
-                .keyboardShortcut(composerFocused ? nil : KeyboardShortcut("z", modifiers: .command))
+                .keyboardShortcut((composerFocused || !model.canEditDraft) ? nil : KeyboardShortcut("z", modifiers: .command))
                 Button { model.history(redo: true) } label: {
                     Label("Redo", systemImage: "arrow.uturn.forward").labelStyle(.iconOnly)
                 }
-                .disabled(!model.draft.canRedo)
+                .disabled(!model.draft.canRedo || !model.canEditDraft)
                 .help("Redo")
-                .keyboardShortcut(composerFocused ? nil : KeyboardShortcut("z", modifiers: [.command, .shift]))
-                Button("Revert") { model.set(model.draft.applied) }.disabled(!model.draft.modified)
+                .keyboardShortcut((composerFocused || !model.canEditDraft) ? nil : KeyboardShortcut("z", modifiers: [.command, .shift]))
+                Button("Revert") { model.set(model.draft.applied) }
+                    .disabled(!model.draft.modified || !model.canEditDraft)
                 Button("Apply to profile") { model.apply() }
                     .compatGlassProminentButtonStyle().keyboardShortcut("s")
                     .disabled(!model.draft.modified || !model.canApplyTheme)

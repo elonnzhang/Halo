@@ -794,6 +794,19 @@ public struct PracticeSession: Equatable, Sendable {
         showsSummary && !isPaused && !isConfirmingReset
     }
 
+    /// Whether Practice Arena's unavailable-banner actions (`Try Guided Mode`,
+    /// `Try Speed Drill`, `Open Apps & Profiles…`, and `Refresh`) may run.
+    /// Blocked whenever the mode is not currently unavailable, the window is
+    /// paused (Dock-miniaturized or system-suspended), or a reset-confirmation
+    /// dialog is active.
+    public static func allowsUnavailableAction(
+        isUnavailable: Bool,
+        isPaused: Bool,
+        isConfirmingReset: Bool
+    ) -> Bool {
+        isUnavailable && !isPaused && !isConfirmingReset
+    }
+
     /// Whether Practice Arena's window-level commands (`⌘1`/`⌘2`/`⌘3` mode
     /// switches, `⌘[`/`⌘]` profile cycling, `⌘R` restart, `Esc` window close,
     /// wheel key handling, and header mode/profile selectors) may run. Blocked

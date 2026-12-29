@@ -3027,4 +3027,106 @@ final class ProfileTransferTests: XCTestCase {
         )
         XCTAssertEqual(sanitized?["com.apple.finder"]?.map(\.payload), ["~/Projects"])
     }
+
+    // MARK: - Batch 294 / Wave-132: Bidirectional /private home redaction & POSIX case folding in openURL export
+
+    func test_exportHomeCandidates_normalizesBidirectionalAliasesAndRejectsRootOrPrivate() {
+        XCTAssertEqual(
+            ProfileTransfer.exportHomeCandidates(for: "/Users/alice"),
+            ["/Users/alice", "/private/Users/alice"]
+        )
+        XCTAssertEqual(
+            ProfileTransfer.exportHomeCandidates(for: "/Users/alice/"),
+            ["/Users/alice", "/private/Users/alice"]
+        )
+        XCTAssertEqual(
+            ProfileTransfer.exportHomeCandidates(for: "/private/Users/alice"),
+            ["/private/Users/alice", "/Users/alice"]
+        )
+        XCTAssertEqual(
+            ProfileTransfer.exportHomeCandidates(for: "/private/Volumes/Work/alice/"),
+            ["/private/Volumes/Work/alice", "/Volumes/Work/alice"]
+        )
+        XCTAssertEqual(
+            ProfileTransfer.exportHomeCandidates(for: "/PRIVATE/Users/bob/../alice/./"),
+            ["/PRIVATE/Users/alice", "/Users/alice"]
+        )
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: ""), [])
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: "   "), [])
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: "/"), [])
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: "/private"), [])
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: "/PRIVATE/"), [])
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: "/private/."), [])
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: "Users/alice"), [])
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: "~/alice"), [])
+        XCTAssertEqual(ProfileTransfer.exportHomeCandidates(for: "relative"), [])
+    }
+
+    func test_sanitizedActionsForExport_openURL_bidirectionalPrivateAliasesAndPosixCaseInsensitive() throws {
+        let bundle = "com.apple.Safari"
+
+        let strippedCases: [(home: String, action: HaloAction)] = [
+            // /private/Users/alice home vs non-/private URLs
+            ("/private/Users/alice", HaloAction(label: "Plain HTTP", kind: .openURL, payload: "https://example.com/Users/alice/docs")),
+            ("/private/Users/alice", HaloAction(label: "Single-encoded", kind: .openURL, payload: "https://example.com/open?path=%2FUsers%2Falice%2Fdocs")),
+            ("/private/Users/alice", HaloAction(label: "Double-encoded", kind: .openURL, payload: "https://example.com/open?path=%252FUsers%252Falice%252Fdocs")),
+            ("/private/Users/alice", HaloAction(label: "Mixed-case I/i", kind: .openURL, payload: "HTTPS://EXAMPLE.COM/USERS/ALICE/DOCS")),
+            ("/private/Users/alice", HaloAction(label: "Lowercase i vs upper I", kind: .openURL, payload: "https://example.com/users/alIce/docs")),
+            ("/private/Users/alice", HaloAction(label: "Custom scheme query", kind: .openURL, payload: "obsidian://open?path=%2FUsers%2Falice%2Fnotes")),
+            ("/private/Users/alice", HaloAction(label: "Custom scheme double-encoded", kind: .openURL, payload: "obsidian://open?path=%252FUsers%252Falice%252Fnotes")),
+
+            // /private/Volumes/Work/alice home vs non-/private URLs
+            ("/private/Volumes/Work/alice", HaloAction(label: "Custom volume plain", kind: .openURL, payload: "https://example.com/Volumes/Work/alice/docs")),
+            ("/private/Volumes/Work/alice", HaloAction(label: "Custom volume single-encoded", kind: .openURL, payload: "https://example.com/open?path=%2FVolumes%2FWork%2Falice%2Fdocs")),
+            ("/private/Volumes/Work/alice", HaloAction(label: "Custom volume double-encoded", kind: .openURL, payload: "https://example.com/open?path=%252FVolumes%252FWork%252Falice%252Fdocs")),
+            ("/private/Volumes/Work/alice", HaloAction(label: "Custom volume mixed-case I/i", kind: .openURL, payload: "https://example.com/VOLUMES/WORK/ALICE/DOCS")),
+            ("/private/Volumes/Work/alice", HaloAction(label: "Custom volume obsidian query", kind: .openURL, payload: "obsidian://open?path=%2FVolumes%2FWork%2Falice%2Fnotes")),
+            ("/private/Volumes/Work/alice", HaloAction(label: "Custom volume obsidian double-encoded", kind: .openURL, payload: "obsidian://open?path=%252FVolumes%252FWork%252Falice%252Fnotes")),
+            ("/private/Volumes/Work/alice", HaloAction(label: "Custom volume raw obsidian query", kind: .openURL, payload: "obsidian://open?path=/Volumes/Work/alice/notes")),
+
+            // Reverse direction: non-/private home vs /private URLs
+            ("/Users/alice", HaloAction(label: "Private Users plain", kind: .openURL, payload: "https://example.com/private/Users/alice/docs")),
+            ("/Users/alice", HaloAction(label: "Private Users mixed-case I/i", kind: .openURL, payload: "https://example.com/PRIVATE/USERS/ALICE/docs")),
+            ("/Users/alice", HaloAction(label: "Private Users single-encoded", kind: .openURL, payload: "obsidian://open?path=%2Fprivate%2FUsers%2Falice%2Fnotes")),
+            ("/Users/alice", HaloAction(label: "Private Users double-encoded", kind: .openURL, payload: "obsidian://open?path=%252Fprivate%252FUsers%252Falice%252Fnotes")),
+            ("/Volumes/Work/alice", HaloAction(label: "Private Volume plain", kind: .openURL, payload: "https://example.com/private/Volumes/Work/alice/docs")),
+            ("/Volumes/Work/alice", HaloAction(label: "Private Volume mixed-case I/i", kind: .openURL, payload: "https://example.com/PRIVATE/VOLUMES/WORK/ALICE/docs")),
+            ("/Volumes/Work/alice", HaloAction(label: "Private Volume single-encoded", kind: .openURL, payload: "obsidian://open?path=%2Fprivate%2FVolumes%2FWork%2Falice%2Fnotes")),
+            ("/Volumes/Work/alice", HaloAction(label: "Private Volume double-encoded", kind: .openURL, payload: "obsidian://open?path=%252Fprivate%252FVolumes%252FWork%252Falice%252Fnotes")),
+        ]
+
+        for entry in strippedCases {
+            let sanitized = ProfileTransfer.sanitizedActionsForExport(
+                [bundle: [entry.action]],
+                relevantBundleIDs: [bundle],
+                homeDirectoryPath: entry.home
+            )
+            XCTAssertNil(
+                sanitized,
+                "sensitive URL '\(entry.action.label)' (\(entry.action.payload)) must be stripped for home \(entry.home)"
+            )
+        }
+
+        let preservedCases: [(home: String, action: HaloAction)] = [
+            ("/private/Users/alice", HaloAction(label: "Sibling prefix Users", kind: .openURL, payload: "https://example.com/Users/alice2/docs")),
+            ("/private/Users/alice", HaloAction(label: "Sibling prefix Users mixed case", kind: .openURL, payload: "https://example.com/USERS/ALICE2/docs")),
+            ("/private/Users/elon", HaloAction(label: "Sibling GitHub username", kind: .openURL, payload: "https://example.com/users/elonnzhang")),
+            ("/private/Volumes/Work/alice", HaloAction(label: "Sibling prefix Volumes", kind: .openURL, payload: "https://example.com/Volumes/Work/alice2/docs")),
+            ("/private/Volumes/Work/alice", HaloAction(label: "Sibling prefix Volumes mixed case", kind: .openURL, payload: "https://example.com/VOLUMES/WORK/ALICE2/docs")),
+            ("/Volumes/Work/alice", HaloAction(label: "Sibling prefix private Volumes", kind: .openURL, payload: "https://example.com/private/Volumes/Work/alice2/docs")),
+            ("/Users/alice", HaloAction(label: "Unrelated public URL", kind: .openURL, payload: "https://example.com/Users/alice2/docs")),
+        ]
+
+        for entry in preservedCases {
+            let sanitized = try XCTUnwrap(
+                ProfileTransfer.sanitizedActionsForExport(
+                    [bundle: [entry.action]],
+                    relevantBundleIDs: [bundle],
+                    homeDirectoryPath: entry.home
+                ),
+                "sibling-prefix URL '\(entry.action.label)' (\(entry.action.payload)) must survive export for home \(entry.home)"
+            )
+            XCTAssertEqual(sanitized[bundle], [entry.action])
+        }
+    }
 }

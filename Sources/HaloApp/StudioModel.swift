@@ -1291,8 +1291,34 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    var canEditDraft: Bool {
+        StudioWindowLifecyclePolicy.canEditDraft(
+            isLoading: loading,
+            isSaving: saving,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: false,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        )
+    }
+
+    private var canEditDraftLive: Bool {
+        StudioWindowLifecyclePolicy.canEditDraft(
+            isLoading: loading,
+            isSaving: saving,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        )
+    }
+
     func set(_ next: StudioTheme, gesture: String? = nil) {
-        guard !loading, !saving else { return }
+        guard canEditDraftLive else { return }
         if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
             settleAndInvalidateActiveWidgetDrag()
         }
@@ -1325,7 +1351,8 @@ final class StudioModel: ObservableObject {
         for targetProfileID: UUID,
         sessionToken: UInt64
     ) {
-        guard StudioWidgetDragPolicy.shouldAcceptMove(
+        guard canEditDraftLive,
+        StudioWidgetDragPolicy.shouldAcceptMove(
             targetProfileID: targetProfileID,
             currentProfileID: profileID,
             isProfileLoaded: loadedProfiles.contains(targetProfileID),
@@ -1420,7 +1447,7 @@ final class StudioModel: ObservableObject {
     }
 
     func edit(gesture: String? = nil, _ body: (inout StudioTheme) -> Void) {
-        guard !loading, !saving else { return }
+        guard canEditDraftLive else { return }
         if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
             settleAndInvalidateActiveWidgetDrag()
         }
@@ -1431,7 +1458,7 @@ final class StudioModel: ObservableObject {
 
     func binding<Value>(_ key: WritableKeyPath<StudioTheme, Value>, gesture: String? = nil) -> Binding<Value> {
         Binding(get: { self.theme[keyPath: key] }, set: { value in
-            guard !self.loading, !self.saving else { return }
+            guard self.canEditDraftLive else { return }
             if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
                 self.settleAndInvalidateActiveWidgetDrag()
             }
@@ -1442,7 +1469,7 @@ final class StudioModel: ObservableObject {
     }
 
     func history(redo: Bool) {
-        guard !loading, !saving, (redo ? draft.canRedo : draft.canUndo) else { return }
+        guard canEditDraftLive, (redo ? draft.canRedo : draft.canUndo) else { return }
         settleAndInvalidateActiveWidgetDrag(updateArtwork: false)
         cancelInFlightOperations(clearMessage: true)
         if redo { draft.redo() } else { draft.undo() }
@@ -1453,7 +1480,7 @@ final class StudioModel: ObservableObject {
     }
 
     func toggleLock(_ layer: StudioTheme.Layer) {
-        guard !loading, !saving, loadedProfiles.contains(profileID) else { return }
+        guard canEditDraftLive, loadedProfiles.contains(profileID) else { return }
         cancelInFlightOperations(clearMessage: true)
         if !draft.locks.insert(layer).inserted { draft.locks.remove(layer) }
         drafts[profileID] = draft

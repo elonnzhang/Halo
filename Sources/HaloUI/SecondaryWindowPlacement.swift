@@ -544,6 +544,28 @@ public enum StudioWindowLifecyclePolicy {
             )
     }
 
+    public static func canEditDraft(
+        isLoading: Bool,
+        isSaving: Bool,
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool = false,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
+        isToolSheetPresented: Bool = false
+    ) -> Bool {
+        !isLoading
+            && !isSaving
+            && canPresentModalPanel(
+                isPresentingModalPanel: isPresentingModalPanel,
+                hasActiveModalWindow: hasActiveModalWindow,
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isToolSheetPresented: isToolSheetPresented
+            )
+    }
+
     public static func canStartGeneration(
         isTest: Bool,
         isLoading: Bool,

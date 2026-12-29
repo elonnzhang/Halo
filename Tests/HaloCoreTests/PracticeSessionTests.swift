@@ -2007,4 +2007,28 @@ final class PracticeSessionTests: XCTestCase {
         }
         XCTAssertEqual(combinationsChecked, 4)
     }
+
+    // MARK: - Batch 294 / Wave-132: Unavailable-banner action policy
+
+    func test_allowsUnavailableAction_coversAllCombinations() {
+        var combinationsChecked = 0
+        for isUnavailable in [false, true] {
+            for isPaused in [false, true] {
+                for isConfirmingReset in [false, true] {
+                    combinationsChecked += 1
+                    let expected = isUnavailable && !isPaused && !isConfirmingReset
+                    XCTAssertEqual(
+                        PracticeSession.allowsUnavailableAction(
+                            isUnavailable: isUnavailable,
+                            isPaused: isPaused,
+                            isConfirmingReset: isConfirmingReset
+                        ),
+                        expected,
+                        "isUnavailable=\(isUnavailable) isPaused=\(isPaused) isConfirmingReset=\(isConfirmingReset)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 8)
+    }
 }

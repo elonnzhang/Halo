@@ -812,15 +812,61 @@ public enum ProfileTransfer {
         return out.isEmpty ? nil : out
     }
 
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    /// Normalizes an absolute local home directory path and produces both its
+    /// canonical form and bidirectional `/private` alias (when valid). Shared
+    /// by `.openFolder` home folding and `.openURL` export redaction so the two
+    /// paths stay in lockstep. Rejects empty/relative paths, `"/"`, and
+    /// `"/private"`.
+    internal static func exportHomeCandidates(for homeDirectoryPath: String) -> [String] {
+        let trimmed = homeDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return [] }
+
+        var stack: [Substring] = []
+        for segment in normalizePathSlashes(trimmed).split(separator: "/") {
+            if segment.isEmpty || segment == "." {
+                continue
+            }
+            if segment == ".." {
+                if !stack.isEmpty {
+                    stack.removeLast()
+                }
+            } else {
+                stack.append(segment)
+            }
+        }
+        guard !stack.isEmpty else { return [] }
+
+        let homePrefix = "/" + stack.joined(separator: "/")
+        if homePrefix.compare("/private", options: .caseInsensitive, locale: posixLocale) == .orderedSame {
+            return []
+        }
+
+        var candidates = [homePrefix]
+        let privatePrefix = "/private/"
+        if let range = homePrefix.range(
+            of: privatePrefix,
+            options: [.anchored, .caseInsensitive],
+            locale: posixLocale
+        ) {
+            let stripped = "/" + String(homePrefix[range.upperBound...])
+            if stripped != "/",
+               stripped.compare("/private", options: .caseInsensitive, locale: posixLocale) != .orderedSame {
+                candidates.append(stripped)
+            }
+        } else {
+            candidates.append("/private" + homePrefix)
+        }
+        return candidates
+    }
+
     private static func sanitizedForExport(_ action: HaloAction, home: String) -> HaloAction? {
         let label = action.label.trimmingCharacters(in: .whitespacesAndNewlines)
         let payload = action.payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty, !payload.isEmpty else { return nil }
         var copy = action
         copy.label = label
-        let normalizedHome = normalizePathSlashes(home).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let homePrefix = normalizedHome.isEmpty ? "" : "/" + normalizedHome
-        let lowerHome = homePrefix.lowercased()
         switch action.kind {
         case .appleScript:
             return nil
@@ -836,13 +882,13 @@ public enum ProfileTransfer {
             // Inspect raw and iteratively percent-decoded forms (catches single- and
             // multi-encoded deep links like `obsidian://open?path=%252FUsers%252F<name>%252FNotes`
             // and `vscode://open?target=file%253A%252F%252F%252FUsers%252F<name>%252Frepo`).
-            let optionalLowerHome = lowerHome.isEmpty ? nil : lowerHome
+            let homeCandidates = exportHomeCandidates(for: home)
             for candidate in percentDecodingCandidates(for: payload) {
-                if candidate.lowercased().contains("file://") {
+                if candidate.range(of: "file://", options: .caseInsensitive, locale: posixLocale) != nil {
                     return nil
                 }
-                let normalized = normalizePathSlashes(candidate).lowercased()
-                if containsSensitiveUserPathInURL(normalized, lowerHome: optionalLowerHome) {
+                let normalized = normalizePathSlashes(candidate)
+                if containsSensitiveUserPathInURL(normalized, homeCandidates: homeCandidates) {
                     return nil
                 }
             }
@@ -959,43 +1005,22 @@ public enum ProfileTransfer {
             }
             resolved = "/" + stack.joined(separator: "/")
 
-            let trimmedHome = homeDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            let normalizedHomeSegments = normalizePathSlashes(trimmedHome)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if !normalizedHomeSegments.isEmpty {
-                let homePrefix = "/" + normalizedHomeSegments
-                let posixLocale = Locale(identifier: "en_US_POSIX")
-                var homeCandidates = [homePrefix]
-                let privatePrefix = "/private/"
-                if let range = homePrefix.range(
-                    of: privatePrefix,
+            let homeCandidates = exportHomeCandidates(for: homeDirectoryPath)
+            for candidate in homeCandidates {
+                guard let matchRange = resolved.range(
+                    of: candidate,
                     options: [.anchored, .caseInsensitive],
                     locale: posixLocale
-                ) {
-                    let stripped = "/" + String(homePrefix[range.upperBound...])
-                    if stripped != "/" {
-                        homeCandidates.append(stripped)
-                    }
-                } else if homePrefix.compare("/private", options: .caseInsensitive, locale: posixLocale) != .orderedSame {
-                    homeCandidates.append("/private" + homePrefix)
+                ) else {
+                    continue
                 }
-
-                for candidate in homeCandidates {
-                    guard let matchRange = resolved.range(
-                        of: candidate,
-                        options: [.anchored, .caseInsensitive],
-                        locale: posixLocale
-                    ) else {
-                        continue
-                    }
-                    let remainder = resolved[matchRange.upperBound...]
-                    if remainder.isEmpty {
-                        resolved = "~"
-                        break
-                    } else if remainder.first == "/" {
-                        resolved = "~" + String(remainder)
-                        break
-                    }
+                let remainder = resolved[matchRange.upperBound...]
+                if remainder.isEmpty {
+                    resolved = "~"
+                    break
+                } else if remainder.first == "/" {
+                    resolved = "~" + String(remainder)
+                    break
                 }
             }
         } else {
@@ -1025,46 +1050,58 @@ public enum ProfileTransfer {
 
     private static func containsSensitiveUserPathInURL(
         _ normalized: String,
-        lowerHome: String?
+        homeCandidates: [String]
     ) -> Bool {
-        let lower = normalized.lowercased()
-        if ActionExecutor.hasBlockedURLScheme(lower) {
+        if ActionExecutor.hasBlockedURLScheme(normalized) {
             return true
         }
-        if let lowerHome, !lowerHome.isEmpty,
-           containsHomePathSegment(in: lower, lowerHome: lowerHome) {
+        if !homeCandidates.isEmpty,
+           containsHomePathSegment(in: normalized, homeCandidates: homeCandidates) {
             return true
         }
-        if lower.contains("/private/users") || lower.contains("file://") {
+        if normalized.range(of: "/private/users", options: .caseInsensitive, locale: posixLocale) != nil
+            || normalized.range(of: "file://", options: .caseInsensitive, locale: posixLocale) != nil {
             return true
         }
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
-            if let suffixStart = lower.firstIndex(where: { $0 == "?" || $0 == "#" }) {
-                let queryOrFragment = String(lower[suffixStart...])
+        let isHTTP = normalized.range(of: "http://", options: [.anchored, .caseInsensitive], locale: posixLocale) != nil
+            || normalized.range(of: "https://", options: [.anchored, .caseInsensitive], locale: posixLocale) != nil
+        if isHTTP {
+            if let suffixStart = normalized.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+                let queryOrFragment = String(normalized[suffixStart...])
                 if containsUserHomeSegment(queryOrFragment) {
                     return true
                 }
             }
             return false
         }
-        return containsUserHomeSegment(lower)
+        return containsUserHomeSegment(normalized)
     }
 
-    private static func containsHomePathSegment(in lower: String, lowerHome: String) -> Bool {
-        var target = lowerHome.lowercased()
-        while target.hasSuffix("/") {
-            target.removeLast()
-        }
-        guard !target.isEmpty else { return false }
-
-        var searchStart = lower.startIndex
-        while searchStart < lower.endIndex,
-              let range = lower.range(of: target, range: searchStart..<lower.endIndex) {
-            if range.upperBound == lower.endIndex
-                || isHomePathBoundaryDelimiter(lower[range.upperBound]) {
-                return true
+    private static func containsHomePathSegment(
+        in value: String,
+        homeCandidates: [String]
+    ) -> Bool {
+        for rawCandidate in homeCandidates {
+            var target = rawCandidate
+            while target.hasSuffix("/") {
+                target.removeLast()
             }
-            searchStart = lower.index(after: range.lowerBound)
+            guard !target.isEmpty else { continue }
+
+            var searchStart = value.startIndex
+            while searchStart < value.endIndex,
+                  let range = value.range(
+                      of: target,
+                      options: .caseInsensitive,
+                      range: searchStart..<value.endIndex,
+                      locale: posixLocale
+                  ) {
+                if range.upperBound == value.endIndex
+                    || isHomePathBoundaryDelimiter(value[range.upperBound]) {
+                    return true
+                }
+                searchStart = value.index(after: range.lowerBound)
+            }
         }
         return false
     }
@@ -1079,13 +1116,10 @@ public enum ProfileTransfer {
     }
 
     private static func containsUserHomeSegment(_ value: String) -> Bool {
-        let lower = value.lowercased()
-        return lower == "/users"
-            || lower.hasPrefix("/users/")
-            || lower.contains("/users/")
-            || lower == "/private/users"
-            || lower.hasPrefix("/private/users/")
-            || lower.contains("/private/users/")
+        value.compare("/users", options: .caseInsensitive, locale: posixLocale) == .orderedSame
+            || value.range(of: "/users/", options: .caseInsensitive, locale: posixLocale) != nil
+            || value.compare("/private/users", options: .caseInsensitive, locale: posixLocale) == .orderedSame
+            || value.range(of: "/private/users/", options: .caseInsensitive, locale: posixLocale) != nil
     }
 
     static func canonicalFirstKeys<Value>(in map: [String: Value]) -> [String] {

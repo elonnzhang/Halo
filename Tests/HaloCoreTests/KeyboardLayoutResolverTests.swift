@@ -1217,6 +1217,10 @@ final class KeyboardLayoutResolverTests: XCTestCase {
             KeyboardLayoutResolver.gridZoomAction(characters: "0", charactersIgnoringModifiers: "0", keyCode: 29, hasShift: false),
             .reset
         )
+        // German ⌘⇧+ produces `*` (`charactersIgnoringModifiers: "+"`) and MUST NOT zoom in
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "*", charactersIgnoringModifiers: "+", keyCode: 30, hasShift: true)
+        )
         // German ⌘⇧0 produces `=` and MUST NOT zoom in or reset
         XCTAssertNil(
             KeyboardLayoutResolver.gridZoomAction(characters: "=", charactersIgnoringModifiers: "0", keyCode: 29, hasShift: true)
@@ -1278,11 +1282,14 @@ final class KeyboardLayoutResolverTests: XCTestCase {
         )
 
         // Dvorak - QWERTY ⌘: Command layer restores QWERTY `characters` while
-        // `charactersIgnoringModifiers` retains Dvorak. `⌘]` (keyCode 30) and
-        // `⌘'` (keyCode 41) must NOT falsely zoom, while `⌘=` (keyCode 24) and
-        // `⌘-` (keyCode 27) follow the QWERTY Command layer.
+        // `charactersIgnoringModifiers` retains Dvorak. `⌘]` / `⌘⇧]` (keyCode 30)
+        // and `⌘'` (keyCode 41) must NOT falsely zoom, while `⌘=` / `⌘⇧=` (keyCode 24)
+        // and `⌘-` (keyCode 27) follow the QWERTY Command layer.
         XCTAssertNil(
             KeyboardLayoutResolver.gridZoomAction(characters: "]", charactersIgnoringModifiers: "=", keyCode: 30, hasShift: false)
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(characters: "}", charactersIgnoringModifiers: "+", keyCode: 30, hasShift: true)
         )
         XCTAssertNil(
             KeyboardLayoutResolver.gridZoomAction(characters: "'", charactersIgnoringModifiers: "-", keyCode: 41, hasShift: false)
@@ -1292,8 +1299,21 @@ final class KeyboardLayoutResolverTests: XCTestCase {
             .zoomIn
         )
         XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "+", charactersIgnoringModifiers: "}", keyCode: 24, hasShift: true),
+            .zoomIn
+        )
+        XCTAssertEqual(
             KeyboardLayoutResolver.gridZoomAction(characters: "-", charactersIgnoringModifiers: "[", keyCode: 27, hasShift: false),
             .zoomOut
+        )
+        // Nil / empty `characters` still fall back to `charactersIgnoringModifiers: "+"`
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: nil, charactersIgnoringModifiers: "+", keyCode: 30, hasShift: true),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(characters: "", charactersIgnoringModifiers: "+", keyCode: 30, hasShift: true),
+            .zoomIn
         )
 
         // JIS: + is Shift+; (keyCode 41), - is keyCode 27, 0 is keyCode 29

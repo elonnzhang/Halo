@@ -227,12 +227,15 @@ public enum KeyboardLayoutResolver {
     ///
     /// - Numpad keyCodes (`69` → `.zoomIn`, `78` → `.zoomOut` when `!hasShift`,
     ///   `82` → `.reset` when `!hasShift`) resolve directly.
-    /// - Layout characters resolve next: `"+"` in either `characters` or
-    ///   `charactersIgnoringModifiers` (any Shift state) → `.zoomIn`; unshifted
-    ///   `"="` / `"-"` / `"0"` prefer non-empty `characters` (falling back to
-    ///   `charactersIgnoringModifiers` only when `characters` is nil or empty)
-    ///   so `Dvorak - QWERTY ⌘` `⌘]` / `⌘'` never misroute and German QWERTZ
-    ///   `⌘⇧0` (`=`) never zooms or resets.
+    /// - Layout characters resolve next: `"+"` in non-empty `characters` (any
+    ///   Shift state) → `.zoomIn`, or `charactersIgnoringModifiers == "+"` only
+    ///   when `characters` is nil, empty, or `"="` (preserving US QWERTY `⌘⇧=`
+    ///   where AppKit reports `"="` + `"+"`, without overriding conflicting
+    ///   Command-layer characters like `Dvorak - QWERTY ⌘` `⌘⇧]` (`"}"`) or
+    ///   German QWERTZ `⌘⇧+` (`"*"`)); unshifted `"="` / `"-"` / `"0"` prefer
+    ///   non-empty `characters` (falling back to `charactersIgnoringModifiers`
+    ///   only when `characters` is nil or empty) so `Dvorak - QWERTY ⌘` `⌘]` /
+    ///   `⌘'` never misroute and German QWERTZ `⌘⇧0` (`=`) never zooms or resets.
     /// - When the active layout produces non-ASCII or empty characters (such as
     ///   Cyrillic, Pinyin IME, or French AZERTY's unshifted `à` on keyCode `29`),
     ///   falls back to ANSI hardware keyCodes (`24` → `.zoomIn`, `27` → `.zoomOut`
@@ -250,12 +253,12 @@ public enum KeyboardLayoutResolver {
         default: break
         }
 
-        if characters == "+" || charactersIgnoringModifiers == "+" {
+        let primary = characters.flatMap { $0.isEmpty ? nil : $0 }
+        if primary == "+" || ((primary == nil || primary == "=") && charactersIgnoringModifiers == "+") {
             return .zoomIn
         }
 
-        let primary = characters
-        let effective = (primary?.isEmpty == false) ? primary : charactersIgnoringModifiers
+        let effective = primary ?? charactersIgnoringModifiers
         if !hasShift {
             switch effective {
             case "=": return .zoomIn
