@@ -343,18 +343,27 @@ public final class HaloState: ObservableObject {
 
     /// Apply an asynchronously-read fullscreen state to the arc. Ignored
     /// when the arc has since closed, the app is no longer running, the arc
-    /// re-anchored to a different slot or app, or the value is unchanged.
+    /// session / slot / app no longer matches, or the value is unchanged.
+    /// When `sessionID` is provided, matching uses `arc.sessionID == sessionID`
+    /// instead of `slotIndex` so multi-step live slot relocations (`0 → 2 → 3`)
+    /// succeed while stale fetches from an earlier presentation on the same
+    /// slot/bundle are rejected.
     public func updateActiveArcFullscreen(
         _ isFullscreen: Bool,
         forBundleID bundleID: String,
-        slotIndex: Int
+        slotIndex: Int,
+        sessionID: UUID? = nil
     ) {
         guard let arc = activeArc,
               arc.isAppRunning,
               arc.bundleID == bundleID,
-              arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex,
               arc.appIsFullscreen != isFullscreen
         else { return }
+        if let sessionID {
+            guard arc.sessionID == sessionID else { return }
+        } else {
+            guard arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex else { return }
+        }
         // `ActiveArc.appIsFullscreen` is a `let`; rebuild the snapshot and
         // preserve its presentation `sessionID` and mutable fields.
         var updated = ActiveArc(
@@ -414,19 +423,28 @@ public final class HaloState: ObservableObject {
 
     /// Attach asynchronously-fetched window capsules to the arc. Ignored
     /// when the arc has since closed, the app is no longer running, or the
-    /// arc re-anchored to a different slot or app, so a slow fetch can never
-    /// decorate a stale or non-running arc.
+    /// arc session / slot / app no longer matches, so a slow fetch can never
+    /// decorate a stale or non-running arc. When `sessionID` is provided,
+    /// matching uses `arc.sessionID == sessionID` instead of `slotIndex` so
+    /// multi-step live slot relocations (`0 → 2 → 3`) succeed while stale
+    /// fetches from an earlier presentation on the same slot/bundle are
+    /// rejected.
     public func updateActiveArcWindows(
         _ windows: [AppWindowSummary],
         forBundleID bundleID: String,
-        slotIndex: Int
+        slotIndex: Int,
+        sessionID: UUID? = nil
     ) {
         guard let arc = activeArc,
               arc.isAppRunning,
               arc.bundleID == bundleID,
-              arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex,
               arc.windows != windows
         else { return }
+        if let sessionID {
+            guard arc.sessionID == sessionID else { return }
+        } else {
+            guard arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex else { return }
+        }
         let previousWindows = arc.windows
         let previousDisplayed = Self.displayedArcWindowCount(previousWindows)
         let selectedWindowID: Int?
@@ -760,5 +778,14 @@ public struct RippleSignal: Equatable {
     public init(color: IdentityColor, startedAt: Date = Date()) {
         self.color = color
         self.startedAt = startedAt
+    }
+}
+
+extension ActiveArc {
+    /// Resolves an Action Arc's initial `isAppRunning` state strictly from a
+    /// live, non-self target process identifier so stale `.running` slot state
+    /// or Halo's own process never misclassifies a non-running target.
+    public static func resolveInitialRunningState(liveProcessIdentifier: pid_t?) -> Bool {
+        liveProcessIdentifier != nil
     }
 }

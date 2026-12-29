@@ -768,6 +768,35 @@ public enum LauncherArcCommitPolicy {
     }
 }
 
+public enum LauncherArcTeardownTrigger: Equatable, Sendable, CaseIterable {
+    case cancel
+    case layerOneCommitFallthrough
+    case wheelResummon
+    case profileMenuAction
+    case appTermination
+    case profileSwitch
+    case gridModeTransition
+    case localWindowDismiss
+    case externalClickDismiss
+}
+
+public enum LauncherArcTeardownAction: Equatable, Sendable {
+    case cancelFetchesAndHideArc
+    case hideStateOnly
+}
+
+public enum LauncherArcTeardownPolicy {
+    /// Every launcher dismissal, resummon, fallthrough commit, or shutdown
+    /// transition must cancel in-flight Action Arc AX metadata fetches via
+    /// `ActionArcController.hideArc()` whenever the controller is live.
+    public static func action(
+        for trigger: LauncherArcTeardownTrigger,
+        hasArcController: Bool
+    ) -> LauncherArcTeardownAction {
+        hasArcController ? .cancelFetchesAndHideArc : .hideStateOnly
+    }
+}
+
 /// Pure stable-ID slot lookup policy for wheel actions starting from a
 /// hovered/committed slot ID (`currentHoverSlot`).
 ///

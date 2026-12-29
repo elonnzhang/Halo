@@ -951,6 +951,57 @@ public enum RadialGeometry {
     /// preference change simply produces a new key.
     @MainActor private static var liveRingLayoutCache: [LiveRingLayoutKey: RadialRingLayout] = [:]
 
+    /// Computes the vertical inset (top padding when `placeBelow == false`,
+    /// bottom padding when `placeBelow == true`) for `ProfileTabBar`, clamping
+    /// the strip inside `visibleBounds` so short displays, elevated
+    /// `panelScale`, or dense 3-ring canvases never push the pills off-screen.
+    public static func profileTabStripVerticalPadding(
+        canvasDiameter: CGFloat,
+        placeBelow: Bool,
+        visibleBounds: CGRect?,
+        basePadding: CGFloat = 38,
+        edgeMargin: CGFloat = 8,
+        stripHeight: CGFloat = 36
+    ) -> CGFloat {
+        let fallbackPadding: CGFloat = basePadding.isFinite ? max(0, basePadding) : 38
+        guard canvasDiameter.isFinite, canvasDiameter > 0,
+              basePadding.isFinite, basePadding >= 0,
+              edgeMargin.isFinite, edgeMargin >= 0,
+              stripHeight.isFinite, stripHeight >= 0,
+              let visibleBounds,
+              !visibleBounds.isNull,
+              !visibleBounds.isInfinite,
+              visibleBounds.origin.x.isFinite,
+              visibleBounds.origin.y.isFinite,
+              visibleBounds.size.width.isFinite,
+              visibleBounds.size.height.isFinite,
+              visibleBounds.size.width > 0,
+              visibleBounds.size.height > 0,
+              visibleBounds.minY.isFinite,
+              visibleBounds.maxY.isFinite
+        else { return fallbackPadding }
+
+        let canvasHalf = canvasDiameter / 2
+        let visibleTop = min(canvasDiameter, max(0, visibleBounds.minY + canvasHalf))
+        let visibleBottom = min(canvasDiameter, max(visibleTop, visibleBounds.maxY + canvasHalf))
+        let maxCanvasPadding = max(0, canvasDiameter - stripHeight)
+
+        if !placeBelow {
+            let minTopPadding = visibleTop + edgeMargin
+            let maxTopPadding = max(minTopPadding, visibleBottom - stripHeight - edgeMargin)
+            let desired = max(basePadding, minTopPadding)
+            let clamped = min(desired, min(maxTopPadding, maxCanvasPadding))
+            return clamped.isFinite ? max(0, clamped) : fallbackPadding
+        } else {
+            let visibleBottomInset = max(0, canvasDiameter - visibleBottom)
+            let minBottomPadding = visibleBottomInset + edgeMargin
+            let maxBottomPadding = max(minBottomPadding, canvasDiameter - visibleTop - stripHeight - edgeMargin)
+            let desired = max(basePadding, minBottomPadding)
+            let clamped = min(desired, min(maxBottomPadding, maxCanvasPadding))
+            return clamped.isFinite ? max(0, clamped) : fallbackPadding
+        }
+    }
+
     /// Resolves the outer corridor threshold for `isInProfileStripCorridor`.
     /// When a single-ring wheel sits inside a larger multi-ring session
     /// envelope, `ProfileTabBar` is anchored outside the envelope disc rather
@@ -971,15 +1022,74 @@ public enum RadialGeometry {
         return max(safeWheel, safeEnvelope)
     }
 
+    /// Viewport-aware overload of `profileStripCorridorRadius`: when tight
+    /// vertical room (e.g. a 3-ring wheel or elevated `panelScale` on a short
+    /// display) clamps `ProfileTabBar` inward past `visibleOuterRadius`,
+    /// tightens the corridor down to the strip's inner edge without invading
+    /// `deadzoneRadius`. Falls back to the unclamped base radius whenever
+    /// `visibleBounds` is nil/degenerate or any required dimension is invalid.
+    public static func profileStripCorridorRadius(
+        wheelVisibleOuterRadius: CGFloat,
+        envelopeVisibleOuterRadius: CGFloat,
+        canvasDiameter: CGFloat,
+        edgeAnchor: SummonEdgeAnchor,
+        visibleBounds: CGRect?,
+        deadzoneRadius: CGFloat,
+        basePadding: CGFloat = 38,
+        edgeMargin: CGFloat = 8,
+        stripHeight: CGFloat = 36
+    ) -> CGFloat {
+        let base = profileStripCorridorRadius(
+            wheelVisibleOuterRadius: wheelVisibleOuterRadius,
+            envelopeVisibleOuterRadius: envelopeVisibleOuterRadius
+        )
+        guard let visibleBounds,
+              !visibleBounds.isNull,
+              !visibleBounds.isInfinite,
+              visibleBounds.origin.x.isFinite,
+              visibleBounds.origin.y.isFinite,
+              visibleBounds.size.width.isFinite,
+              visibleBounds.size.height.isFinite,
+              visibleBounds.size.width > 0,
+              visibleBounds.size.height > 0,
+              visibleBounds.minY.isFinite,
+              visibleBounds.maxY.isFinite,
+              canvasDiameter.isFinite, canvasDiameter > 0,
+              basePadding.isFinite, basePadding >= 0,
+              edgeMargin.isFinite, edgeMargin >= 0,
+              stripHeight.isFinite, stripHeight > 0 else {
+            return base
+        }
+        let placeBelow = (edgeAnchor == .top)
+        let padding = profileTabStripVerticalPadding(
+            canvasDiameter: canvasDiameter,
+            placeBelow: placeBelow,
+            visibleBounds: visibleBounds,
+            basePadding: basePadding,
+            edgeMargin: edgeMargin,
+            stripHeight: stripHeight
+        )
+        let stripInnerRadius = canvasDiameter / 2 - padding - stripHeight
+        guard stripInnerRadius.isFinite else { return base }
+        let safeDeadzone: CGFloat = (deadzoneRadius.isFinite && deadzoneRadius > 0) ? deadzoneRadius : 0
+        let tightened = min(base, max(safeDeadzone, stripInnerRadius))
+        return tightened.isFinite ? tightened : base
+    }
+
     /// Returns true when `point` (wheel-center y-up coordinates) sits past the
-    /// visible disc rim on the side occupied by the profile tab strip.
+    /// corridor threshold on the side occupied by the profile tab strip.
+    /// Always returns `false` when fewer than 2 profiles exist or when an
+    /// Action Arc is open (`hasActiveArc == true`), because `ProfileTabBar`
+    /// hides and disables hit-testing while the arc is active.
     public static func isInProfileStripCorridor(
         centeredPoint point: CGPoint,
         edgeAnchor: SummonEdgeAnchor,
         visibleOuterRadius: CGFloat,
-        profileCount: Int
+        profileCount: Int,
+        hasActiveArc: Bool = false
     ) -> Bool {
-        guard profileCount > 1,
+        guard !hasActiveArc,
+              profileCount > 1,
               point.x.isFinite, point.y.isFinite,
               visibleOuterRadius.isFinite else {
             return false

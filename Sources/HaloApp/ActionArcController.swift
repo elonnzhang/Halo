@@ -153,25 +153,36 @@ final class ActionArcController {
         cancelInFlightFetches()
         cancelInFlightWindowRaise()
         state.showArc(arc)
-        guard arc.axGranted, arc.isAppRunning, state.activeArc != nil else { return }
-        startMetadataFetches(for: arc)
+        guard let presented = state.activeArc, presented.axGranted, presented.isAppRunning else { return }
+        startMetadataFetches(for: presented)
     }
 
     private func startMetadataFetches(for arc: ActiveArc) {
         let switcher = windowSwitcher
         let bundleID = arc.bundleID
         let slotIndex = arc.slotIndex
+        let sessionID = arc.sessionID
         if let pid = Self.liveProcessIdentifier(forBundleID: bundleID) {
             fullscreenFetchTask = Task { [weak self] in
                 let isFullscreen = await FullScreenToggler.isFullscreenAsync(forPID: pid)
                 guard !Task.isCancelled, let self else { return }
-                self.state.updateActiveArcFullscreen(isFullscreen, forBundleID: bundleID, slotIndex: slotIndex)
+                self.state.updateActiveArcFullscreen(
+                    isFullscreen,
+                    forBundleID: bundleID,
+                    slotIndex: slotIndex,
+                    sessionID: sessionID
+                )
             }
         }
         windowFetchTask = Task { [weak self] in
             let windows = await switcher.switchableWindows(forBundleID: bundleID)
             guard !Task.isCancelled, let self else { return }
-            self.state.updateActiveArcWindows(windows, forBundleID: bundleID, slotIndex: slotIndex)
+            self.state.updateActiveArcWindows(
+                windows,
+                forBundleID: bundleID,
+                slotIndex: slotIndex,
+                sessionID: sessionID
+            )
         }
     }
 
@@ -246,8 +257,9 @@ final class ActionArcController {
         } else {
             chips.append(contentsOf: customActions.map { ArcChip.custom($0) })
         }
-        let isAppRunning = slot.runState == .running
-            || Self.liveProcessIdentifier(forBundleID: app.bundleID) != nil
+        let isAppRunning = ActiveArc.resolveInitialRunningState(
+            liveProcessIdentifier: Self.liveProcessIdentifier(forBundleID: app.bundleID)
+        )
         // No synchronous AX here: `present` fills in the real fullscreen
         // state asynchronously.
         return ActiveArc(

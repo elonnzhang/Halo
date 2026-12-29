@@ -6,6 +6,33 @@ import SwiftUI
 // keeps the bordered / material look each call site had before. Under macOS
 // Reduce Transparency, glass surfaces switch to opaque adaptive fills.
 
+/// Adaptive surface tokens for `compatGlassBackground` across standard
+/// translucent glass/material, Increase Contrast, and Reduce Transparency.
+public struct CompatGlassSurfaceStyle: Equatable, Sendable {
+    public let usesOpaqueSurface: Bool
+    public let opaqueFillWhite: Double
+    public let opaqueFillOpacity: Double
+    public let highContrastBackingOpacity: Double
+    public let borderOpacity: Double
+    public let borderWidth: CGFloat
+
+    public init(
+        usesOpaqueSurface: Bool,
+        opaqueFillWhite: Double,
+        opaqueFillOpacity: Double,
+        highContrastBackingOpacity: Double,
+        borderOpacity: Double,
+        borderWidth: CGFloat
+    ) {
+        self.usesOpaqueSurface = usesOpaqueSurface
+        self.opaqueFillWhite = opaqueFillWhite
+        self.opaqueFillOpacity = opaqueFillOpacity
+        self.highContrastBackingOpacity = highContrastBackingOpacity
+        self.borderOpacity = borderOpacity
+        self.borderWidth = borderWidth
+    }
+}
+
 public enum CompatGlassPolicy {
     public static func usesOpaqueSurface(reduceTransparency: Bool) -> Bool {
         reduceTransparency
@@ -13,6 +40,51 @@ public enum CompatGlassPolicy {
 
     public static func usesGlassEffectContainer(reduceTransparency: Bool) -> Bool {
         !reduceTransparency
+    }
+
+    public static func surfaceStyle(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> CompatGlassSurfaceStyle {
+        if !reduceTransparency {
+            if !highContrast {
+                return CompatGlassSurfaceStyle(
+                    usesOpaqueSurface: false,
+                    opaqueFillWhite: isDark ? 0.16 : 0.95,
+                    opaqueFillOpacity: 0.0,
+                    highContrastBackingOpacity: 0.0,
+                    borderOpacity: 0.0,
+                    borderWidth: 0.0
+                )
+            }
+            return CompatGlassSurfaceStyle(
+                usesOpaqueSurface: false,
+                opaqueFillWhite: isDark ? 0.16 : 0.95,
+                opaqueFillOpacity: 0.0,
+                highContrastBackingOpacity: isDark ? 0.28 : 0.22,
+                borderOpacity: isDark ? 0.56 : 0.46,
+                borderWidth: 1.5
+            )
+        }
+        if !highContrast {
+            return CompatGlassSurfaceStyle(
+                usesOpaqueSurface: true,
+                opaqueFillWhite: isDark ? 0.16 : 0.95,
+                opaqueFillOpacity: 0.98,
+                highContrastBackingOpacity: 0.0,
+                borderOpacity: isDark ? 0.22 : 0.16,
+                borderWidth: 1.5
+            )
+        }
+        return CompatGlassSurfaceStyle(
+            usesOpaqueSurface: true,
+            opaqueFillWhite: isDark ? 0.11 : 0.99,
+            opaqueFillOpacity: 1.0,
+            highContrastBackingOpacity: 0.0,
+            borderOpacity: isDark ? 0.62 : 0.52,
+            borderWidth: 1.5
+        )
     }
 }
 
@@ -94,29 +166,99 @@ private struct CompatGlassEffectContainerModifier: ViewModifier {
     }
 }
 
+/// Draws an inner-aligned border of exact visible width `style.borderWidth` on
+/// any generic `Shape`. Because `Shape.stroke` centers the stroke on the path
+/// and `.clipShape(shape)` removes the outer half, doubling the stroke width
+/// renders a crisp `style.borderWidth` inner border with zero bleed outside
+/// `shape`.
+private struct CompatGlassInnerBorder<S: Shape>: View {
+    let shape: S
+    let style: CompatGlassSurfaceStyle
+    let isDark: Bool
+
+    var body: some View {
+        if style.borderWidth > 0 && style.borderOpacity > 0 {
+            let borderColor = isDark
+                ? Color.white.opacity(style.borderOpacity)
+                : Color.black.opacity(style.borderOpacity)
+            shape
+                .stroke(borderColor, lineWidth: style.borderWidth * 2)
+                .clipShape(shape)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct CompatGlassFallbackBackgroundModifier<Fallback: ShapeStyle, S: Shape>: ViewModifier {
+    let fallback: Fallback
+    let shape: S
+    let tint: Color?
+    let highContrastOverride: Bool?
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var systemColorSchemeContrast
+
+    private var effectiveHighContrast: Bool {
+        highContrastOverride ?? (systemColorSchemeContrast == .increased)
+    }
+
+    func body(content: Content) -> some View {
+        let isDark = colorScheme == .dark
+        let style = CompatGlassPolicy.surfaceStyle(
+            isDark: isDark,
+            highContrast: effectiveHighContrast,
+            reduceTransparency: false
+        )
+        content
+            .background {
+                ZStack {
+                    shape.fill(fallback).allowsHitTesting(false)
+                    if style.highContrastBackingOpacity > 0 {
+                        let backingColor = isDark
+                            ? Color.black.opacity(style.highContrastBackingOpacity)
+                            : Color.white.opacity(style.highContrastBackingOpacity)
+                        shape.fill(backingColor).allowsHitTesting(false)
+                    }
+                    if let tint {
+                        shape.fill(tint).allowsHitTesting(false)
+                    }
+                }
+            }
+            .overlay {
+                CompatGlassInnerBorder(shape: shape, style: style, isDark: isDark)
+            }
+    }
+}
+
 private struct CompatGlassBackgroundModifier<Fallback: ShapeStyle, S: Shape>: ViewModifier {
     let fallback: Fallback
     let shape: S
     let tint: Color?
     let interactive: Bool
     let reduceTransparencyOverride: Bool?
+    let highContrastOverride: Bool?
 
     @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var systemColorSchemeContrast
 
     private var effectiveReduceTransparency: Bool {
         reduceTransparencyOverride ?? systemReduceTransparency
     }
 
+    private var effectiveHighContrast: Bool {
+        highContrastOverride ?? (systemColorSchemeContrast == .increased)
+    }
+
     func body(content: Content) -> some View {
-        if CompatGlassPolicy.usesOpaqueSurface(reduceTransparency: effectiveReduceTransparency) {
-            let isDark = colorScheme == .dark
-            let opaqueFill = isDark
-                ? Color(.sRGB, white: 0.16, opacity: 0.98)
-                : Color(.sRGB, white: 0.95, opacity: 0.98)
-            let borderColor = isDark
-                ? Color.white.opacity(0.22)
-                : Color.black.opacity(0.16)
+        let isDark = colorScheme == .dark
+        let style = CompatGlassPolicy.surfaceStyle(
+            isDark: isDark,
+            highContrast: effectiveHighContrast,
+            reduceTransparency: effectiveReduceTransparency
+        )
+        if style.usesOpaqueSurface {
+            let opaqueFill = Color(.sRGB, white: style.opaqueFillWhite, opacity: style.opaqueFillOpacity)
             content
                 .background {
                     ZStack {
@@ -127,27 +269,44 @@ private struct CompatGlassBackgroundModifier<Fallback: ShapeStyle, S: Shape>: Vi
                     }
                 }
                 .overlay {
-                    shape
-                        .stroke(borderColor, lineWidth: 1.5)
-                        .clipShape(shape)
-                        .allowsHitTesting(false)
+                    CompatGlassInnerBorder(shape: shape, style: style, isDark: isDark)
                 }
         } else if #available(macOS 26.0, *) {
             // Keep `.glassEffect` tint-free so AppKit off-screen `cacheDisplay`
-            // stays clean inside `GlassEffectContainer`; layer any non-nil
-            // `tint` as a non-hit-testing fill plate between content and glass.
+            // stays clean inside `GlassEffectContainer`; layer any Increase
+            // Contrast backing and non-nil `tint` as non-hit-testing fill
+            // plates between content and glass, and draw the inner border
+            // outside `.glassEffect`.
             content
                 .background {
-                    if let tint {
-                        shape
-                            .fill(tint)
-                            .allowsHitTesting(false)
+                    ZStack {
+                        if style.highContrastBackingOpacity > 0 {
+                            let backingColor = isDark
+                                ? Color.black.opacity(style.highContrastBackingOpacity)
+                                : Color.white.opacity(style.highContrastBackingOpacity)
+                            shape
+                                .fill(backingColor)
+                                .allowsHitTesting(false)
+                        }
+                        if let tint {
+                            shape
+                                .fill(tint)
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
                 .glassEffect(.regular.interactive(interactive), in: shape)
+                .overlay {
+                    CompatGlassInnerBorder(shape: shape, style: style, isDark: isDark)
+                }
         } else {
             content
-                .compatGlassFallbackBackground(fallback, in: shape, tint: tint)
+                .compatGlassFallbackBackground(
+                    fallback,
+                    in: shape,
+                    tint: tint,
+                    highContrastOverride: effectiveHighContrast
+                )
         }
     }
 }
@@ -189,19 +348,21 @@ public extension View {
                 shape: shape,
                 tint: tint,
                 interactive: interactive,
-                reduceTransparencyOverride: nil
+                reduceTransparencyOverride: nil,
+                highContrastOverride: nil
             )
         )
     }
 
-    /// Internal test hook for exercising `compatGlassBackground` with a
-    /// deterministic Reduce Transparency override.
+    /// Internal test hook for exercising `compatGlassBackground` with
+    /// deterministic Reduce Transparency and optional Increase Contrast overrides.
     internal func compatGlassBackground<S: Shape>(
         _ fallback: some ShapeStyle = .regularMaterial,
         in shape: S,
         tint: Color? = nil,
         interactive: Bool = false,
-        reduceTransparencyOverride: Bool
+        reduceTransparencyOverride: Bool,
+        highContrastOverride: Bool? = nil
     ) -> some View {
         modifier(
             CompatGlassBackgroundModifier(
@@ -209,27 +370,29 @@ public extension View {
                 shape: shape,
                 tint: tint,
                 interactive: interactive,
-                reduceTransparencyOverride: reduceTransparencyOverride
+                reduceTransparencyOverride: reduceTransparencyOverride,
+                highContrastOverride: highContrastOverride
             )
         )
     }
 
     /// macOS 13–25 material fallback for `compatGlassBackground`, preserving
-    /// any non-nil `tint` plate without hit-testing interference.
-    @ViewBuilder
+    /// any non-nil `tint` plate, Increase Contrast backing, and crisp
+    /// inner-clipped border without hit-testing interference.
     internal func compatGlassFallbackBackground<S: Shape>(
         _ fallback: some ShapeStyle = .regularMaterial,
         in shape: S,
-        tint: Color? = nil
+        tint: Color? = nil,
+        highContrastOverride: Bool? = nil
     ) -> some View {
-        background {
-            ZStack {
-                shape.fill(fallback).allowsHitTesting(false)
-                if let tint {
-                    shape.fill(tint).allowsHitTesting(false)
-                }
-            }
-        }
+        modifier(
+            CompatGlassFallbackBackgroundModifier(
+                fallback: fallback,
+                shape: shape,
+                tint: tint,
+                highContrastOverride: highContrastOverride
+            )
+        )
     }
 
     /// Groups nearby glass so it samples and morphs together on macOS 26+;

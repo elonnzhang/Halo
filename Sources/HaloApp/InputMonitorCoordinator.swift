@@ -417,7 +417,7 @@ final class InputMonitorCoordinator {
         else { return }
         guard prefs.togglePinInActiveProfile(bundleID: bundleID, preferredSlot: slotID) != .unsupportedSlotSource else { return }
         if state.activeArc != nil {
-            state.hideArc()
+            arc.hideArc()
         }
         LiveCurationFeedback.selectionTick()
         SoundEffectPlayer.shared.play(.slide)
@@ -545,9 +545,14 @@ final class InputMonitorCoordinator {
             edgeAnchor: state.edgeAnchor,
             visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
                 wheelVisibleOuterRadius: wheelLayout.visibleOuterRadius,
-                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius
+                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
+                canvasDiameter: envelopeLayout.totalDiameter,
+                edgeAnchor: state.edgeAnchor,
+                visibleBounds: state.visibleCanvasBounds,
+                deadzoneRadius: wheelLayout.deadzoneRadius
             ),
-            profileCount: state.profilePills.count
+            profileCount: state.profilePills.count,
+            hasActiveArc: state.activeArc != nil
         )
     }
 

@@ -235,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard !self.state.isGridMode else { return }
                 self.cancelPendingLaunchCommit()
                 self.state.scrollAnchor = nil
-                self.hideActiveArc()
+                self.hideActiveArc(for: .gridModeTransition)
                 self.state.phase = .idle
                 self.enterGridMode()
                 SoundEffectPlayer.shared.play(.slide)
@@ -246,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self.state.isGridMode {
                 self.cancelPendingLaunchCommit()
                 self.state.scrollAnchor = nil
-                self.hideActiveArc()
+                self.hideActiveArc(for: .gridModeTransition)
                 self.state.phase = .idle
                 self.leaveGridMode(switchingTo: id)
                 if let name = self.prefs.profiles.first(where: { $0.id == id })?.name {
@@ -511,6 +511,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingSceneLaunch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
+        hideActiveArc(for: .appTermination)
         NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         cancelSlotIconWarmup()
         cancelAllIconWarmupTasks()
@@ -969,7 +970,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding.dismiss()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
-        state.hideArc()
+        hideActiveArc(for: .profileMenuAction)
         return window.dismiss(animated: true, restorePreviousFront: false)
     }
 
@@ -2365,7 +2366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             refreshSlots()
         }
         suppressNextHoldRelease = false
-        state.hideArc()
+        hideActiveArc(for: .wheelResummon)
         input.syncShiftState()
         lastSummonUptime = ProcessInfo.processInfo.systemUptime
         window.summon(at: origin, preservingFrontAppContext: wasGridMode)
@@ -2517,7 +2518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding.dismiss()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
-        arc.hideArc()
+        hideActiveArc(for: .localWindowDismiss)
         if state.isGridMode {
             return grid.dismissForExternalAction()
         }
@@ -2545,7 +2546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboarding.dismiss()
         input?.resetScrollAccumulator()
         state.scrollAnchor = nil
-        arc?.hideArc()
+        hideActiveArc(for: .externalClickDismiss)
         if state.isGridMode {
             preserveDeferredActivationOnGridDismiss = true
             defer { preserveDeferredActivationOnGridDismiss = false }
@@ -2748,7 +2749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             // Drop the arc and let the layer-1 path below handle the slot.
-            state.hideArc()
+            hideActiveArc(for: .layerOneCommitFallthrough)
         }
         guard let i = state.currentHoverSlot,
               let slot = state.slots.first(where: { $0.id == i })
@@ -2867,7 +2868,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sessionSummonModifiers = []
         residualHeldSummonModifiers = []
         state.scrollAnchor = nil
-        state.hideArc()
+        hideActiveArc(for: .cancel)
         let wasGridMode = state.isGridMode
         if wasGridMode {
             grid.cancel()
@@ -3057,14 +3058,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if nextID == GridProfile.id {
             cancelPendingLaunchCommit()
             state.scrollAnchor = nil
-            hideActiveArc()
+            hideActiveArc(for: .gridModeTransition)
             state.phase = .idle
             SoundEffectPlayer.shared.play(.slide)
             enterGridMode()
         } else if state.isGridMode {
             cancelPendingLaunchCommit()
             state.scrollAnchor = nil
-            hideActiveArc()
+            hideActiveArc(for: .gridModeTransition)
             state.phase = .idle
             SoundEffectPlayer.shared.play(.slide)
             leaveGridMode(switchingTo: nextID)
@@ -3081,10 +3082,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func hideActiveArc() {
-        if let arc {
+    private func hideActiveArc(for trigger: LauncherArcTeardownTrigger) {
+        switch LauncherArcTeardownPolicy.action(
+            for: trigger,
+            hasArcController: arc != nil
+        ) {
+        case .cancelFetchesAndHideArc:
             arc.hideArc()
-        } else {
+        case .hideStateOnly:
             state.hideArc()
         }
     }
@@ -3118,7 +3123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cancelPendingLaunchCommit()
             input?.resetScrollAccumulator()
             state.scrollAnchor = nil
-            hideActiveArc()
+            hideActiveArc(for: .profileSwitch)
             if state.phase != .hidden {
                 state.phase = .idle
             }

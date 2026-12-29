@@ -442,43 +442,14 @@ public struct RadialView: View {
         edgeMargin: CGFloat = 8,
         stripHeight: CGFloat = 36
     ) -> CGFloat {
-        let fallbackPadding: CGFloat = basePadding.isFinite ? max(0, basePadding) : 38
-        guard canvasDiameter.isFinite, canvasDiameter > 0,
-              basePadding.isFinite, basePadding >= 0,
-              edgeMargin.isFinite, edgeMargin >= 0,
-              stripHeight.isFinite, stripHeight >= 0,
-              let visibleBounds,
-              !visibleBounds.isNull,
-              !visibleBounds.isInfinite,
-              visibleBounds.origin.x.isFinite,
-              visibleBounds.origin.y.isFinite,
-              visibleBounds.size.width.isFinite,
-              visibleBounds.size.height.isFinite,
-              visibleBounds.size.width > 0,
-              visibleBounds.size.height > 0,
-              visibleBounds.minY.isFinite,
-              visibleBounds.maxY.isFinite
-        else { return fallbackPadding }
-
-        let canvasHalf = canvasDiameter / 2
-        let visibleTop = min(canvasDiameter, max(0, visibleBounds.minY + canvasHalf))
-        let visibleBottom = min(canvasDiameter, max(visibleTop, visibleBounds.maxY + canvasHalf))
-        let maxCanvasPadding = max(0, canvasDiameter - stripHeight)
-
-        if !placeBelow {
-            let minTopPadding = visibleTop + edgeMargin
-            let maxTopPadding = max(minTopPadding, visibleBottom - stripHeight - edgeMargin)
-            let desired = max(basePadding, minTopPadding)
-            let clamped = min(desired, min(maxTopPadding, maxCanvasPadding))
-            return clamped.isFinite ? max(0, clamped) : fallbackPadding
-        } else {
-            let visibleBottomInset = max(0, canvasDiameter - visibleBottom)
-            let minBottomPadding = visibleBottomInset + edgeMargin
-            let maxBottomPadding = max(minBottomPadding, canvasDiameter - visibleTop - stripHeight - edgeMargin)
-            let desired = max(basePadding, minBottomPadding)
-            let clamped = min(desired, min(maxBottomPadding, maxCanvasPadding))
-            return clamped.isFinite ? max(0, clamped) : fallbackPadding
-        }
+        RadialGeometry.profileTabStripVerticalPadding(
+            canvasDiameter: canvasDiameter,
+            placeBelow: placeBelow,
+            visibleBounds: visibleBounds,
+            basePadding: basePadding,
+            edgeMargin: edgeMargin,
+            stripHeight: stripHeight
+        )
     }
 
     nonisolated internal static func clampedHorizontalCenter(
@@ -945,7 +916,7 @@ public struct RadialView: View {
         // this check a user clicking just-below-pill would slip past
         // the strip's empty-space hit-test and hand the event to the
         // wheel's gesture.
-        if practice == nil, idx != nil {
+        if practice == nil, state.activeArc == nil, idx != nil {
             let centered = Self.centeredPoint(
                 forGestureLocation: location,
                 panelScale: scale,
@@ -959,9 +930,14 @@ public struct RadialView: View {
                 edgeAnchor: state.edgeAnchor,
                 visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
                     wheelVisibleOuterRadius: layout.visibleOuterRadius,
-                    envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius
+                    envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
+                    canvasDiameter: envelopeLayout.totalDiameter,
+                    edgeAnchor: state.edgeAnchor,
+                    visibleBounds: state.visibleCanvasBounds,
+                    deadzoneRadius: layout.deadzoneRadius
                 ),
-                profileCount: state.profilePills.count
+                profileCount: state.profilePills.count,
+                hasActiveArc: false
             ) {
                 return nil
             }

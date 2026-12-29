@@ -972,14 +972,19 @@ public final class HaloWindow {
         // sector hover" so the wedge releases before the cursor
         // reaches the pill row. Only kicks in when the strip is
         // actually rendered (≥2 profiles).
-        let inStripCorridor = RadialGeometry.isInProfileStripCorridor(
+        let inStripCorridor = state.activeArc == nil && RadialGeometry.isInProfileStripCorridor(
             centeredPoint: centered,
             edgeAnchor: state.edgeAnchor,
             visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
                 wheelVisibleOuterRadius: layout.visibleOuterRadius,
-                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius
+                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
+                canvasDiameter: envelopeLayout.totalDiameter,
+                edgeAnchor: state.edgeAnchor,
+                visibleBounds: state.visibleCanvasBounds,
+                deadzoneRadius: layout.deadzoneRadius
             ),
-            profileCount: state.profilePills.count
+            profileCount: state.profilePills.count,
+            hasActiveArc: false
         )
 
         let index: Int?
