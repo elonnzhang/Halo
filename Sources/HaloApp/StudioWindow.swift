@@ -459,24 +459,42 @@ private struct StudioEditor: View {
             }
             .help("Preview different slot counts without changing your profile.")
             Spacer(minLength: 0)
-            Toggle(isOn: $composerExpanded) {
+            Toggle(
+                isOn: Binding(
+                    get: { composerExpanded },
+                    set: { next in
+                        guard model.canEditComposer && NSApp?.modalWindow == nil else { return }
+                        composerExpanded = next
+                    }
+                )
+            ) {
                 Label("Design with an agent", systemImage: "sparkles")
             }
             .toggleStyle(.button)
             .fixedSize()
-            .disabled(model.generating)
+            .disabled(!model.canEditComposer)
         }
         .controlSize(.small)
     }
 
     private var slotPicker: some View {
         let countFormat = NSLocalizedString("Actual (%d)", comment: "Profile slot count")
-        return Picker("Preview slots", selection: Binding(get: { model.previewCount }, set: { model.resizePreview($0) })) {
+        return Picker(
+            "Preview slots",
+            selection: Binding(
+                get: { model.previewCount },
+                set: { next in
+                    guard model.canEditDraft && NSApp?.modalWindow == nil else { return }
+                    model.resizePreview(next)
+                }
+            )
+        ) {
             Text(String(format: countFormat, model.actualSlotCount)).tag(0)
             ForEach([4, 6, 8, 10, 12, 18, 36], id: \.self) { count in
                 Text(String(count)).tag(count)
             }
         }
+        .disabled(!model.canEditDraft)
     }
 
     @ViewBuilder
@@ -593,7 +611,9 @@ private struct StudioEditor: View {
                     Button("Export with images…") { model.exportTheme(includeImages: true) }
                         .disabled(!canExportTheme)
                 } label: { Label("Theme files", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
-                    .fixedSize().help("Theme files")
+                    .fixedSize()
+                    .disabled(!model.canImport && !canExportTheme)
+                    .help("Theme files")
                 Button { model.history(redo: false) } label: {
                     Label("Undo", systemImage: "arrow.uturn.backward").labelStyle(.iconOnly)
                 }
@@ -704,13 +724,22 @@ private struct StudioComposer: View {
     }
 
     private var targetPicker: some View {
-        Picker("Generate", selection: $model.target) {
+        Picker(
+            "Generate",
+            selection: Binding(
+                get: { model.target },
+                set: { next in
+                    guard model.canEditComposer && NSApp?.modalWindow == nil else { return }
+                    model.target = next
+                }
+            )
+        ) {
             Text("Theme").tag(StudioModel.Target.theme)
             Text("Background").tag(StudioModel.Target.picture)
             Text("Texture").tag(StudioModel.Target.texture)
         }
         .labelsHidden()
-        .disabled(model.generating)
+        .disabled(!model.canEditComposer)
     }
 
     var body: some View {
@@ -719,7 +748,7 @@ private struct StudioComposer: View {
                 .lineLimit(2...3)
                 .textFieldStyle(.plain)
                 .focused(isPromptFocused)
-                .disabled(model.generating)
+                .disabled(!model.canEditComposer)
             if !canRunSelectedTarget, let reason = tools.unavailableReason(for: model.target) {
                 Text(reason)
                     .font(.caption)
@@ -751,32 +780,33 @@ private struct StudioComposer: View {
     }
 
     private var toolButtons: some View {
-        HStack(spacing: 8) {
+        let canGenerateNow = StudioWindowLifecyclePolicy.canTriggerGenerateShortcut(
+            canStartGeneration: model.canStartGeneration(isTest: false),
+            hasNonEmptyPrompt: !model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        )
+        return HStack(spacing: 8) {
             if model.generating {
                 ProgressView().controlSize(.small)
             }
             HStack(spacing: 8) {
-                Button { model.toolSheet = true } label: {
+                Button { model.openToolSheet() } label: {
                     Label(model.target == .theme ? tools.provider.title : "sd-cli", systemImage: "terminal")
                     Image(systemName: "chevron.down").font(.caption)
                 }
                 .compatGlassButtonStyle()
-                .disabled(model.loading || model.saving || model.generating || model.importing || model.isPresentingModalPanel)
+                .disabled(!model.canOpenToolSheet)
                 .help("Local generation tools")
                 if model.generating {
                     Button("Cancel") { model.cancel() }
                         .compatGlassButtonStyle()
                 } else if canRunSelectedTarget {
                     Button("Generate preview") { model.generate() }
-                        .disabled(
-                            !model.canStartGeneration(isTest: false)
-                                || model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        )
-                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!canGenerateNow)
+                        .keyboardShortcut(canGenerateNow ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .compatGlassProminentButtonStyle()
                 } else {
-                    Button("Set up local tools…") { model.toolSheet = true }
-                        .disabled(model.loading || model.saving || model.generating || model.importing || model.isPresentingModalPanel)
+                    Button("Set up local tools…") { model.openToolSheet() }
+                        .disabled(!model.canOpenToolSheet)
                         .compatGlassProminentButtonStyle()
                 }
             }

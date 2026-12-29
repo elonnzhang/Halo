@@ -130,9 +130,22 @@ struct HoneycombLensView: View {
 
     /// Resolves pill backing, border, and text ink contrast for the inline
     /// micro-label drawn inside `HoneycombLensCanvas`. Preserves exact
-    /// standard defaults when `highContrast == false` and adds a stronger dark
-    /// backing with a crisp white border when `highContrast == true`.
-    internal static func microLabelChromeStyle(highContrast: Bool) -> MicroLabelChromeStyle {
+    /// standard defaults when `highContrast == false && reduceTransparency == false`,
+    /// adds a stronger dark backing with a crisp white border when
+    /// `highContrast == true`, and switches to an opaque high-legibility
+    /// capsule when `reduceTransparency == true`.
+    internal static func microLabelChromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false
+    ) -> MicroLabelChromeStyle {
+        if reduceTransparency {
+            return MicroLabelChromeStyle(
+                backingOpacity: 0.96,
+                borderOpacity: highContrast ? 0.72 : 0.38,
+                borderWidth: highContrast ? 1.25 : 1.0,
+                textOpacity: 1.0
+            )
+        }
         if !highContrast {
             return MicroLabelChromeStyle(
                 backingOpacity: 0.52,
@@ -245,13 +258,17 @@ struct HoneycombLensView: View {
     /// inline Canvas micro-label centered at `(center.x, labelY)`. Sanitizes
     /// non-finite and extreme finite inputs, rounds up measured CoreText sizes
     /// with `ceil` (clamped to `maxTextWidth`) to avoid fractional ULP shrink,
-    /// and centers both rects directly around `(center.x, labelY)` so short or
-    /// tiny labels stay centered inside the pill without false truncation.
+    /// clamps the pill inside `viewportSize` (respecting `topSafeInset` and
+    /// `edgeMargin`) when provided, and centers `textRect` on the final
+    /// `pillRect` so `pillRect.contains(textRect)` always holds.
     internal static func microLabelRects(
         textSize: CGSize,
         center: CGPoint,
         labelY: CGFloat,
-        maxTextWidth: CGFloat = 136
+        maxTextWidth: CGFloat = 136,
+        viewportSize: CGSize? = nil,
+        topSafeInset: CGFloat = 0,
+        edgeMargin: CGFloat = 8
     ) -> (pillRect: CGRect, textRect: CGRect) {
         let safeMaxWidth: CGFloat = maxTextWidth.isFinite ? max(0, maxTextWidth) : 136
         let rawTextW: CGFloat = textSize.width.isFinite ? max(0, textSize.width) : 0
@@ -275,20 +292,43 @@ struct HoneycombLensView: View {
         let validCenterX: CGFloat = (rawPillX.isFinite && (rawPillX + pillW).isFinite) ? safeCenterX : 0
         let validLabelY: CGFloat = (rawPillY.isFinite && (rawPillY + pillH).isFinite) ? safeLabelY : 0
 
-        let pillX = validCenterX - pillW / 2
-        let pillY = validLabelY - pillH / 2
-        let textX = validCenterX - clampedTextW / 2
-        let textY = validLabelY - clampedTextH / 2
+        var pillX = validCenterX - pillW / 2
+        var pillY = validLabelY - pillH / 2
 
+        if let viewportSize,
+           viewportSize.width.isFinite, viewportSize.width > 0,
+           viewportSize.height.isFinite, viewportSize.height > 0 {
+            let safeMargin: CGFloat = edgeMargin.isFinite ? max(0, edgeMargin) : 8
+            let safeTop: CGFloat = topSafeInset.isFinite ? max(0, topSafeInset) : 0
+
+            let doubleMargin = 2 * safeMargin
+            let requiredWidth = pillW + doubleMargin
+            if requiredWidth.isFinite && viewportSize.width >= requiredWidth {
+                let minX = safeMargin
+                let maxX = max(minX, viewportSize.width - safeMargin - pillW)
+                pillX = min(max(pillX, minX), maxX)
+            } else {
+                pillX = (viewportSize.width - pillW) / 2
+            }
+
+            let minY = min(safeTop + safeMargin, max(0, viewportSize.height - pillH))
+            let maxY = max(minY, viewportSize.height - safeMargin - pillH)
+            pillY = min(max(pillY, minY), maxY)
+        }
+
+        let safePillX = pillX.isFinite ? pillX : 0
+        let safePillY = pillY.isFinite ? pillY : 0
         let pillRect = CGRect(
-            x: pillX.isFinite ? pillX : 0,
-            y: pillY.isFinite ? pillY : 0,
+            x: safePillX,
+            y: safePillY,
             width: pillW,
             height: pillH
         )
+        let textX = pillRect.midX - clampedTextW / 2
+        let textY = pillRect.midY - clampedTextH / 2
         let textRect = CGRect(
-            x: textX.isFinite ? textX : 0,
-            y: textY.isFinite ? textY : 0,
+            x: textX.isFinite ? textX : safePillX,
+            y: textY.isFinite ? textY : safePillY,
             width: clampedTextW,
             height: clampedTextH
         )
@@ -504,6 +544,7 @@ struct HoneycombLensView: View {
                         tickActive: tickActive,
                         reduceMotion: reduceMotion,
                         highContrast: isHighContrast,
+                        reduceTransparency: reduceTransparency,
                         activePinnedBundleIDs: activePinnedBundleIDs,
                         onCommit: onCommit
                     )
@@ -768,6 +809,7 @@ private struct HoneycombLensCanvas: View {
     let tickActive: Bool
     let reduceMotion: Bool
     let highContrast: Bool
+    let reduceTransparency: Bool
     let activePinnedBundleIDs: Set<String>
     let onCommit: () -> Void
 
@@ -929,6 +971,7 @@ private struct HoneycombLensCanvas: View {
             drawItem(
                 item,
                 in: &context,
+                canvasSize: size,
                 centre: centre,
                 maxRadius: maxRadius,
                 pitch: pitch,
@@ -945,6 +988,7 @@ private struct HoneycombLensCanvas: View {
             drawItem(
                 item,
                 in: &context,
+                canvasSize: size,
                 centre: centre,
                 maxRadius: maxRadius,
                 pitch: pitch,
@@ -962,6 +1006,7 @@ private struct HoneycombLensCanvas: View {
     private func drawItem(
         _ item: DrawItem,
         in context: inout GraphicsContext,
+        canvasSize: CGSize,
         centre: CGPoint,
         maxRadius: CGFloat,
         pitch: CGFloat,
@@ -1185,7 +1230,10 @@ private struct HoneycombLensCanvas: View {
         }
 
         if labelAlpha > 0.03 {
-            let style = HoneycombLensView.microLabelChromeStyle(highContrast: highContrast)
+            let style = HoneycombLensView.microLabelChromeStyle(
+                highContrast: highContrast,
+                reduceTransparency: reduceTransparency
+            )
             let resolvedText = context.resolve(
                 Text(item.app.name)
                     .font(.system(size: 11, weight: .medium))
@@ -1198,13 +1246,18 @@ private struct HoneycombLensCanvas: View {
                 textSize: textSize,
                 center: drawCenter,
                 labelY: labelY,
-                maxTextWidth: maxLabelTextWidth
+                maxTextWidth: maxLabelTextWidth,
+                viewportSize: canvasSize,
+                topSafeInset: topSafeInset
             )
             var labelCtx = context
             labelCtx.opacity = finalAlpha * labelAlpha
+            let pillFillColor = reduceTransparency
+                ? Color(.sRGB, red: 0.08, green: 0.09, blue: 0.11, opacity: style.backingOpacity)
+                : Color.black.opacity(style.backingOpacity)
             labelCtx.fill(
                 Path(roundedRect: pillRect, cornerRadius: pillRect.height / 2),
-                with: .color(Color.black.opacity(style.backingOpacity))
+                with: .color(pillFillColor)
             )
             if style.borderWidth > 0 && style.borderOpacity > 0 {
                 let strokeRect = pillRect.insetBy(dx: style.borderWidth / 2, dy: style.borderWidth / 2)

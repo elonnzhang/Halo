@@ -130,7 +130,8 @@ extension RadialView {
                         color: Color(studioHex: style?.color ?? theme.color),
                         discDiameter: layout.discDiameter,
                         innerRadius: ring.innerRadius,
-                        outerRadius: ring.outerRadius
+                        outerRadius: ring.outerRadius,
+                        reduceTransparency: isReduceTransparency
                     )
                     .frame(width: layout.discDiameter, height: layout.discDiameter)
                     .opacity(theme.shape == .glass ? 0.45 : 1)
@@ -198,8 +199,12 @@ extension RadialView {
                     iconRadius: HaloUI.Geometry.iconRadius * 2 / HaloUI.Geometry.haloDiameter
                 )
                 if paintSlot {
-                    StudioSectorFill(sector: sector, artwork: state.artwork,
-                                     color: Color(studioHex: style?.color ?? theme.color))
+                    StudioSectorFill(
+                        sector: sector,
+                        artwork: state.artwork,
+                        color: Color(studioHex: style?.color ?? theme.color),
+                        reduceTransparency: isReduceTransparency
+                    )
                         .frame(width: HaloUI.Geometry.haloDiameter, height: HaloUI.Geometry.haloDiameter)
                         .opacity(theme.shape == .glass ? 0.45 : 1)
                         .allowsHitTesting(false)

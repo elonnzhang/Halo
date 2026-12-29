@@ -136,6 +136,20 @@ public struct HoneycombGridView: View {
         return min(360, max(80, available))
     }
 
+    /// Maximum width for the app name inside ALL's bottom `SelectionBadgeOverlay`
+    /// so long display names truncate cleanly instead of overflowing narrow or
+    /// portrait viewports. Reserves outer horizontal margins (32pt) plus badge
+    /// chrome (20pt icon, pin/running indicators, Return keycap, spacings, and
+    /// padding ≈ 136pt), clamping to `[80, 420]`.
+    internal static func selectionBadgeNameMaxWidth(viewportWidth: CGFloat) -> CGFloat {
+        guard viewportWidth.isFinite, viewportWidth > 0 else {
+            return 80
+        }
+        let reservedChrome: CGFloat = 168
+        let available = viewportWidth - reservedChrome
+        return min(420, max(80, available))
+    }
+
     /// Resolves capsule border, foreground ink, container opacity, and backing
     /// plate strength for ALL Launchpad pills. Preserves the default refined
     /// appearance when `highContrast == false && reduceTransparency == false`,
@@ -307,7 +321,7 @@ public struct HoneycombGridView: View {
                 }
 
                 topChrome(viewportWidth: proxy.size.width)
-                bottomChrome
+                bottomChrome(viewportWidth: proxy.size.width)
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
             .contentShape(Rectangle())
@@ -699,7 +713,7 @@ public struct HoneycombGridView: View {
     // MARK: - Bottom chrome (isolated zoom pill + selection capsule)
 
     @ViewBuilder
-    private var bottomChrome: some View {
+    private func bottomChrome(viewportWidth: CGFloat) -> some View {
         let highContrast = isHighContrast
         let reduceTransparency = isReduceTransparency
         let dark = isDark
@@ -715,6 +729,7 @@ public struct HoneycombGridView: View {
                 selection: gridState.selection,
                 runningBundleIDs: gridState.runningBundleIDs,
                 appsRevision: gridState.filteredAppsRevision,
+                viewportWidth: viewportWidth,
                 highContrast: highContrast,
                 reduceTransparency: reduceTransparency,
                 isDark: dark
@@ -814,16 +829,37 @@ private struct GridAtmosphereOverlay: View {
 /// Isolated subview for the bottom selection capsule so hover / selection /
 /// icon-cache updates never re-evaluate `HoneycombGridView.body`, `backdrop`,
 /// or `topChrome` (`ProfileTabBar`).
-private struct SelectionBadgeOverlay: View {
+internal struct SelectionBadgeOverlay: View {
     let gridState: GridState
     @ObservedObject var selection: GridState.SelectionState
     let runningBundleIDs: Set<String>
     let appsRevision: UInt64
+    let viewportWidth: CGFloat
     let highContrast: Bool
     let reduceTransparency: Bool
     let isDark: Bool
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    internal init(
+        gridState: GridState,
+        selection: GridState.SelectionState,
+        runningBundleIDs: Set<String>,
+        appsRevision: UInt64,
+        viewportWidth: CGFloat,
+        highContrast: Bool,
+        reduceTransparency: Bool,
+        isDark: Bool
+    ) {
+        self.gridState = gridState
+        self.selection = selection
+        self.runningBundleIDs = runningBundleIDs
+        self.appsRevision = appsRevision
+        self.viewportWidth = viewportWidth
+        self.highContrast = highContrast
+        self.reduceTransparency = reduceTransparency
+        self.isDark = isDark
+    }
 
     private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
 
@@ -859,10 +895,15 @@ private struct SelectionBadgeOverlay: View {
                             gridState.requestIconDecode(bundleID: selected.bundleID, url: selected.url)
                         }
                 }
-                Text(selected.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.95))
-                    .lineLimit(1)
+                CappedWidthLayout(
+                    maxWidth: HoneycombGridView.selectionBadgeNameMaxWidth(viewportWidth: viewportWidth)
+                ) {
+                    Text(selected.name)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.95))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
 
                 if isPinned {
                     Image(systemName: "pin.fill")

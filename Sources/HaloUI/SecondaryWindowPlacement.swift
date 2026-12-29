@@ -629,6 +629,67 @@ public enum StudioWindowLifecyclePolicy {
             )
     }
 
+    public static func canOpenToolSheet(
+        isLoading: Bool,
+        isSaving: Bool,
+        isGenerating: Bool,
+        isImporting: Bool,
+        isExporting: Bool,
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
+        isToolSheetPresented: Bool = false
+    ) -> Bool {
+        !isLoading
+            && !isSaving
+            && !isGenerating
+            && !isImporting
+            && !isExporting
+            && canPresentModalPanel(
+                isPresentingModalPanel: isPresentingModalPanel,
+                hasActiveModalWindow: hasActiveModalWindow,
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isToolSheetPresented: isToolSheetPresented
+            )
+    }
+
+    public static func canEditComposerControls(
+        isLoading: Bool,
+        isSaving: Bool,
+        isGenerating: Bool,
+        isImporting: Bool,
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
+        isToolSheetPresented: Bool = false
+    ) -> Bool {
+        !isLoading
+            && !isSaving
+            && !isGenerating
+            && !isImporting
+            && canPresentModalPanel(
+                isPresentingModalPanel: isPresentingModalPanel,
+                hasActiveModalWindow: hasActiveModalWindow,
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isToolSheetPresented: isToolSheetPresented
+            )
+    }
+
+    public static func canTriggerGenerateShortcut(
+        canStartGeneration: Bool,
+        hasNonEmptyPrompt: Bool
+    ) -> Bool {
+        canStartGeneration && hasNonEmptyPrompt
+    }
+
     public static func canEditDraft(
         isLoading: Bool,
         isSaving: Bool,

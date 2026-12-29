@@ -2115,6 +2115,57 @@ final class StudioModel: ObservableObject {
         message = NSLocalizedString("Generation cancelled.", comment: "")
     }
 
+    var canOpenToolSheet: Bool {
+        StudioWindowLifecyclePolicy.canOpenToolSheet(
+            isLoading: loading,
+            isSaving: saving,
+            isGenerating: generating,
+            isImporting: importing,
+            isExporting: exporting,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: false,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        )
+    }
+
+    var canEditComposer: Bool {
+        StudioWindowLifecyclePolicy.canEditComposerControls(
+            isLoading: loading,
+            isSaving: saving,
+            isGenerating: generating,
+            isImporting: importing,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: false,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        )
+    }
+
+    func openToolSheet() {
+        guard StudioWindowLifecyclePolicy.canOpenToolSheet(
+            isLoading: loading,
+            isSaving: saving,
+            isGenerating: generating,
+            isImporting: importing,
+            isExporting: exporting,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        ) else { return }
+        settleAndInvalidateActiveWidgetDrag()
+        endNonWidgetGesture()
+        StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
+        toolSheet = true
+    }
+
     func canStartGeneration(isTest: Bool) -> Bool {
         StudioWindowLifecyclePolicy.canStartGeneration(
             isTest: isTest,

@@ -113,6 +113,14 @@ struct StudioSectorFill: View {
     var discDiameter: CGFloat = HaloUI.Geometry.haloDiameter
     var innerRadius: CGFloat = 0
     var outerRadius: CGFloat? = nil
+    var reduceTransparency: Bool = false
+
+    internal static func usesSoftEdgeMask(
+        for shape: StudioTheme.Shape,
+        reduceTransparency: Bool
+    ) -> Bool {
+        !reduceTransparency && (shape == .glass || shape == .classic)
+    }
 
     private var safeDiscDiameter: CGFloat {
         (discDiameter.isFinite && discDiameter > 0) ? discDiameter : 0
@@ -158,7 +166,7 @@ struct StudioSectorFill: View {
             sector.stroke(rim, lineWidth: 0.8)
         }
         .mask {
-            if sector.shape == .glass || sector.shape == .classic {
+            if Self.usesSoftEdgeMask(for: sector.shape, reduceTransparency: reduceTransparency) {
                 // Match `wheelBackground`'s soft-edge fade so `.glass` and textured
                 // `.classic` never extend visually past the feathered glass disc.
                 Circle()
