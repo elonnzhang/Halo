@@ -443,6 +443,37 @@ public enum LauncherActionArcSyncPolicy {
     }
 }
 
+/// Pure live running-state sync policy for an active Layer-2 Action Arc.
+///
+/// Mirrors `ActionArcController.buildArc` (`ActiveArc.resolveInitialRunningState`)
+/// using `NSWorkspaceArcRuntime.primaryArcTarget(forBundleID:)` so live
+/// refreshes exclude Halo's own bundle ID, `.prohibited` helpers, terminated
+/// processes, and transient `.launching`/`.failed` slot states identically.
+public enum LauncherLiveArcRunningPolicy {
+    public static func isTargetRunning(liveArcTargetPID: pid_t?) -> Bool {
+        ActiveArc.resolveInitialRunningState(liveProcessIdentifier: liveArcTargetPID)
+    }
+}
+
+/// Pure commit decision policy when confirming an empty Wheel slot.
+///
+/// Evaluates slot pinnability together with `LauncherSecondaryWindowGate`
+/// before dismissing the Wheel so a blocked Pin Picker never strands focus
+/// without opening Pin Picker or restoring the pre-summon frontmost app.
+public enum LauncherEmptySlotCommitPolicy {
+    public enum Decision: Equatable, Sendable {
+        case openPinPicker
+        case cancelAndRestoreFocus
+    }
+
+    public static func resolve(
+        canPinEmptySlot: Bool,
+        canOpenSecondaryWindow: Bool
+    ) -> Decision {
+        (canPinEmptySlot && canOpenSecondaryWindow) ? .openPinPicker : .cancelAndRestoreFocus
+    }
+}
+
 /// Pure commit-resolution policy for `GridModeController.commitSelection` and
 /// `AppDelegate.commitSelection()`.
 ///

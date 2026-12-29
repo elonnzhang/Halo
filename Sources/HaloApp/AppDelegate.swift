@@ -1618,15 +1618,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if changed { state.slots = updated }
         }
-        if let activeArc = state.activeArc {
-            let isRunning: Bool
-            if let matchingSlot = state.slots.first(where: { $0.app?.bundleID == activeArc.bundleID }) {
-                isRunning = matchingSlot.runState == .running
-            } else {
-                isRunning = NSRunningApplication.haloLiveInstance(forBundleID: activeArc.bundleID) != nil
-            }
-            arc?.syncActiveArcRunningState(isRunning, forBundleID: activeArc.bundleID)
-        }
+        syncActiveArcRunningStateFromLiveTarget()
+    }
+
+    private func syncActiveArcRunningStateFromLiveTarget() {
+        guard let activeArc = state.activeArc else { return }
+        let livePID = NSWorkspaceArcRuntime.primaryArcTarget(forBundleID: activeArc.bundleID)?.processIdentifier
+        let isRunning = LauncherLiveArcRunningPolicy.isTargetRunning(liveArcTargetPID: livePID)
+        arc?.syncActiveArcRunningState(isRunning, forBundleID: activeArc.bundleID)
     }
 
     /// Reset transient `.launching` / `.failed` slot states back to `.running`
@@ -1993,15 +1992,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.slots = nextSlots
         }
         state.reconcileSelectionAndArcAfterSlotUpdate()
-        if let activeArc = state.activeArc {
-            let isRunning: Bool
-            if let matchingSlot = state.slots.first(where: { $0.app?.bundleID == activeArc.bundleID }) {
-                isRunning = matchingSlot.runState == .running
-            } else {
-                isRunning = NSRunningApplication.haloLiveInstance(forBundleID: activeArc.bundleID) != nil
-            }
-            arc?.syncActiveArcRunningState(isRunning, forBundleID: activeArc.bundleID)
-        }
+        syncActiveArcRunningStateFromLiveTarget()
 
         // Pre-warm cold wheel slot icons, uncached OKLCH identity colours, and
         // uncached localized display names off-main so `refreshSlotsBody()` never
@@ -2760,12 +2751,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Committing onto an empty slot → open a Pin picker so the user can
         // adopt this slot for a specific app (no switch happens this turn).
         guard let app = slot.app else {
-            guard prefs.activeProfile.canPinEmptySlot(at: i) else {
+            let canOpenSecondary = LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+                hasModalWindow: NSApp?.modalWindow != nil,
+                isCapturingHotkey: isCapturingHotkey
+            )
+            switch LauncherEmptySlotCommitPolicy.resolve(
+                canPinEmptySlot: prefs.activeProfile.canPinEmptySlot(at: i),
+                canOpenSecondaryWindow: canOpenSecondary
+            ) {
+            case .openPinPicker:
+                let fallbackApp = window.dismiss(animated: true)
+                if !openPinPickerForEmptySlot(i) {
+                    window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+                }
+            case .cancelAndRestoreFocus:
                 cancel()
-                return
             }
-            window.dismiss(animated: true)
-            openPinPickerForEmptySlot(i)
             return
         }
 
@@ -2880,22 +2881,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.dismiss(animated: true, restorePreviousFront: true)
     }
 
-    private func openPinPickerForEmptySlot(_ slot: Int) {
+    @discardableResult
+    private func openPinPickerForEmptySlot(_ slot: Int) -> Bool {
         guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
             hasModalWindow: NSApp?.modalWindow != nil,
             isCapturingHotkey: isCapturingHotkey
-        ) else { return }
+        ) else { return false }
         let targetProfile = prefs.activeProfile
-        guard targetProfile.canPinEmptySlot(at: slot) else { return }
+        guard targetProfile.canPinEmptySlot(at: slot) else { return false }
         if LauncherAccessibilityGuidePolicy.shouldCancelOnLauncherTransition(isPinPickerOpen: true) {
             accessibilityGuide.cancel()
         }
         let targetProfileID = targetProfile.id
         let targetProfileName = prefs.profiles.count > 1 ? targetProfile.name : nil
-        if pinPickerController == nil {
-            pinPickerController = PinPickerWindowController()
-        }
-        pinPickerController?.show(forSlot: slot, profileID: targetProfileID, profileName: targetProfileName) { [weak self] picked in
+        let controller = pinPickerController ?? {
+            let created = PinPickerWindowController()
+            pinPickerController = created
+            return created
+        }()
+        controller.show(forSlot: slot, profileID: targetProfileID, profileName: targetProfileName) { [weak self] picked in
             guard let self = self, let id = picked else { return }
             guard let liveProfile = self.prefs.profiles.first(where: { $0.id == targetProfileID }),
                   liveProfile.canPinEmptySlot(at: slot)
@@ -2903,6 +2907,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.prefs.setPinnedBundleID(id, at: slot, for: targetProfileID)
             self.refreshSlots()
         }
+        return true
     }
 
     private var pinPickerController: PinPickerWindowController?

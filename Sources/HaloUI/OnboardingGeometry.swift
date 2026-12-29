@@ -256,6 +256,64 @@ public enum OnboardingGeometry {
         )
     }
 
+    /// Interactive sub-surface style for onboarding step cards and status/target
+    /// pills (`TriggerCard`, `SummonStep.statusPill`, `AimStep.targetChip`).
+    /// Switches faint translucent fills and hairline borders to opaque adaptive
+    /// bases with crisp borders under Reduce Transparency while preserving
+    /// selected/semantic accent tints.
+    public struct OnboardingSubSurfaceStyle: Equatable, Sendable {
+        public let usesOpaqueBase: Bool
+        public let baseWhite: Double
+        public let baseOpacity: Double
+        public let tintOverlayOpacity: Double
+        public let borderWidth: CGFloat
+        public let borderOpacity: Double
+
+        public init(
+            usesOpaqueBase: Bool,
+            baseWhite: Double,
+            baseOpacity: Double,
+            tintOverlayOpacity: Double,
+            borderWidth: CGFloat,
+            borderOpacity: Double
+        ) {
+            self.usesOpaqueBase = usesOpaqueBase
+            self.baseWhite = baseWhite
+            self.baseOpacity = baseOpacity
+            self.tintOverlayOpacity = tintOverlayOpacity
+            self.borderWidth = borderWidth
+            self.borderOpacity = borderOpacity
+        }
+    }
+
+    public static func onboardingSubSurfaceStyle(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool,
+        isEmphasized: Bool
+    ) -> OnboardingSubSurfaceStyle {
+        if reduceTransparency {
+            return OnboardingSubSurfaceStyle(
+                usesOpaqueBase: true,
+                baseWhite: isDark ? (highContrast ? 0.12 : 0.18) : (highContrast ? 1.0 : 0.94),
+                baseOpacity: highContrast ? 1.0 : (isDark ? 0.96 : 0.98),
+                tintOverlayOpacity: isEmphasized
+                    ? (isDark ? (highContrast ? 0.28 : 0.24) : (highContrast ? 0.18 : 0.16))
+                    : 0.0,
+                borderWidth: highContrast ? 1.5 : (isEmphasized ? 1.25 : 1.0),
+                borderOpacity: isDark ? (highContrast ? 0.68 : 0.32) : (highContrast ? 0.55 : 0.24)
+            )
+        }
+        return OnboardingSubSurfaceStyle(
+            usesOpaqueBase: false,
+            baseWhite: isDark ? 0.0 : 1.0,
+            baseOpacity: 0.0,
+            tintOverlayOpacity: 0.0,
+            borderWidth: highContrast ? 1.5 : (isEmphasized ? 1.0 : 0.75),
+            borderOpacity: highContrast ? (isDark ? 0.62 : 0.50) : 0.0
+        )
+    }
+
     private static func axialToOffset(q: Int, r: Int, spacing: CGFloat) -> CGPoint {
         let x = Double(spacing) * (Double(q) + Double(r) / 2)
         let y = Double(spacing) * (3.0.squareRoot() / 2) * Double(r)

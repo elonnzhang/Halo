@@ -124,7 +124,7 @@ struct OnboardingRootView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
+        let row = HStack(spacing: 12) {
             if !model.flow.isFirst {
                 OnboardingGlassButton(circle: true, fill: Color.primary.opacity(isDark ? 0.10 : 0.06),
                                       stroke: Color.primary.opacity(0.12), action: model.back) {
@@ -157,7 +157,13 @@ struct OnboardingRootView: View {
             )
             .disabled(!model.canHandleUserAction)
         }
-        .compatGlassEffectContainer(spacing: 12)
+        return Group {
+            if reduceTransparency {
+                row
+            } else {
+                row.compatGlassEffectContainer(spacing: 12)
+            }
+        }
         .padding(.horizontal, 26)
         .padding(.bottom, 24)
         .padding(.top, 6)
@@ -788,12 +794,30 @@ private struct TriggerCard: View {
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous)
         let isIncreasedContrast = colorSchemeContrast == .increased
         let isDark = colorScheme == .dark
+        let subSurface = OnboardingGeometry.onboardingSubSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency,
+            isEmphasized: selected
+        )
         let borderColor: Color = {
+            if subSurface.usesOpaqueBase {
+                if isIncreasedContrast {
+                    if selected {
+                        return isDark ? Color.white.opacity(0.82) : Color.black.opacity(0.68)
+                    }
+                    return (isDark ? Color.white : Color.black).opacity(subSurface.borderOpacity)
+                }
+                return selected
+                    ? tint.opacity(0.78)
+                    : (isDark ? Color.white : Color.black).opacity(subSurface.borderOpacity)
+            }
             if isIncreasedContrast {
                 if selected {
                     return isDark ? Color.white.opacity(0.82) : Color.black.opacity(0.68)
@@ -802,9 +826,11 @@ private struct TriggerCard: View {
             }
             return selected ? tint.opacity(0.78) : SettingsLayout.groupStroke
         }()
-        let borderWidth: CGFloat = isIncreasedContrast
-            ? (selected ? 1.5 : 1.25)
-            : (selected ? 1.5 : 0.75)
+        let borderWidth: CGFloat = subSurface.usesOpaqueBase
+            ? subSurface.borderWidth
+            : (isIncreasedContrast
+                ? (selected ? 1.5 : 1.25)
+                : (selected ? 1.5 : 0.75))
 
         Button(action: action) {
             VStack(spacing: 10) {
@@ -832,7 +858,22 @@ private struct TriggerCard: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
             .background {
-                if isIncreasedContrast {
+                if subSurface.usesOpaqueBase {
+                    ZStack {
+                        shape
+                            .fill(Color(.sRGB, white: subSurface.baseWhite, opacity: subSurface.baseOpacity))
+                            .allowsHitTesting(false)
+                        if subSurface.tintOverlayOpacity > 0 {
+                            shape
+                                .fill(tint.opacity(subSurface.tintOverlayOpacity))
+                                .allowsHitTesting(false)
+                        } else if hovering {
+                            shape
+                                .fill((isDark ? Color.white : Color.black).opacity(isDark ? 0.08 : 0.05))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                } else if isIncreasedContrast {
                     ZStack {
                         shape
                             .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.72 : 0.90))
@@ -885,6 +926,7 @@ private struct SummonStep: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -1033,6 +1075,29 @@ private struct SummonStep: View {
         let isDark = colorScheme == .dark
         let accent = done ? SettingsLayout.successInk : tint
         let shape = Capsule(style: .circular)
+        let subSurface = OnboardingGeometry.onboardingSubSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency,
+            isEmphasized: done
+        )
+        let borderColor: Color = {
+            if subSurface.usesOpaqueBase {
+                if isIncreasedContrast {
+                    return (isDark ? Color.white : Color.black).opacity(subSurface.borderOpacity)
+                }
+                return done
+                    ? accent.opacity(0.65)
+                    : accent.opacity(max(subSurface.borderOpacity, 0.48))
+            }
+            return isIncreasedContrast
+                ? (isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.50))
+                : accent.opacity(0.4)
+        }()
+        let borderWidth: CGFloat = subSurface.usesOpaqueBase
+            ? subSurface.borderWidth
+            : (isIncreasedContrast ? 1.5 : 0.7)
+
         return HStack(spacing: 8) {
             Image(systemName: done ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right")
                 .foregroundStyle(isIncreasedContrast && !isDark ? Color.primary : accent)
@@ -1045,7 +1110,18 @@ private struct SummonStep: View {
         .font(.system(size: 12, weight: .medium, design: .rounded))
         .padding(.horizontal, 14).padding(.vertical, 7)
         .background {
-            if isIncreasedContrast {
+            if subSurface.usesOpaqueBase {
+                ZStack {
+                    shape
+                        .fill(Color(.sRGB, white: subSurface.baseWhite, opacity: subSurface.baseOpacity))
+                        .allowsHitTesting(false)
+                    if subSurface.tintOverlayOpacity > 0 {
+                        shape
+                            .fill(accent.opacity(subSurface.tintOverlayOpacity))
+                            .allowsHitTesting(false)
+                    }
+                }
+            } else if isIncreasedContrast {
                 ZStack {
                     shape
                         .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92))
@@ -1062,10 +1138,8 @@ private struct SummonStep: View {
         }
         .overlay(
             shape.strokeBorder(
-                isIncreasedContrast
-                    ? (isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.50))
-                    : accent.opacity(0.4),
-                lineWidth: isIncreasedContrast ? 1.5 : 0.7
+                borderColor,
+                lineWidth: borderWidth
             )
             .allowsHitTesting(false)
         )
@@ -1093,6 +1167,7 @@ private struct AimStep: View {
     @ObservedObject private var wheel: HaloState
     @ObservedObject private var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
@@ -1191,6 +1266,12 @@ private struct AimStep: View {
         let isDark = colorScheme == .dark
         let shape = Capsule(style: .circular)
         let hcBorder: Color = isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.50)
+        let subSurface = OnboardingGeometry.onboardingSubSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency,
+            isEmphasized: true
+        )
 
         if model.flow.isCompleted(.aim) {
             Label("Muscle memory unlocked", systemImage: "sparkles")
@@ -1198,7 +1279,18 @@ private struct AimStep: View {
                 .foregroundStyle(isIncreasedContrast && !isDark ? Color.primary : SettingsLayout.successInk)
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background {
-                    if isIncreasedContrast {
+                    if subSurface.usesOpaqueBase {
+                        ZStack {
+                            shape
+                                .fill(Color(.sRGB, white: subSurface.baseWhite, opacity: subSurface.baseOpacity))
+                                .allowsHitTesting(false)
+                            if subSurface.tintOverlayOpacity > 0 {
+                                shape
+                                    .fill(SettingsLayout.successInk.opacity(subSurface.tintOverlayOpacity))
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    } else if isIncreasedContrast {
                         ZStack {
                             shape
                                 .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92))
@@ -1214,7 +1306,16 @@ private struct AimStep: View {
                     }
                 }
                 .overlay {
-                    if isIncreasedContrast {
+                    if subSurface.usesOpaqueBase {
+                        shape
+                            .strokeBorder(
+                                isIncreasedContrast
+                                    ? (isDark ? Color.white : Color.black).opacity(subSurface.borderOpacity)
+                                    : SettingsLayout.successInk.opacity(0.65),
+                                lineWidth: subSurface.borderWidth
+                            )
+                            .allowsHitTesting(false)
+                    } else if isIncreasedContrast {
                         shape
                             .strokeBorder(hcBorder, lineWidth: 1.5)
                             .allowsHitTesting(false)
@@ -1235,19 +1336,41 @@ private struct AimStep: View {
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(
                             RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous)
-                                .fill(SettingsLayout.controlFill)
+                                .fill(
+                                    subSurface.usesOpaqueBase
+                                        ? Color(.sRGB, white: subSurface.baseWhite, opacity: subSurface.baseOpacity)
+                                        : SettingsLayout.controlFill
+                                )
                                 .allowsHitTesting(false)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: SettingsRadius.micro, style: .continuous)
-                                .strokeBorder(SettingsLayout.groupStroke, lineWidth: isIncreasedContrast ? 1.25 : 0.5)
+                                .strokeBorder(
+                                    subSurface.usesOpaqueBase
+                                        ? (isDark ? Color.white : Color.black).opacity(subSurface.borderOpacity)
+                                        : SettingsLayout.groupStroke,
+                                    lineWidth: subSurface.usesOpaqueBase
+                                        ? max(1.0, subSurface.borderWidth - 0.25)
+                                        : (isIncreasedContrast ? 1.25 : 0.5)
+                                )
                                 .allowsHitTesting(false)
                         )
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 6)
             .background {
-                if isIncreasedContrast {
+                if subSurface.usesOpaqueBase {
+                    ZStack {
+                        shape
+                            .fill(Color(.sRGB, white: subSurface.baseWhite, opacity: subSurface.baseOpacity))
+                            .allowsHitTesting(false)
+                        if subSurface.tintOverlayOpacity > 0 {
+                            shape
+                                .fill(chipTint.opacity(subSurface.tintOverlayOpacity))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                } else if isIncreasedContrast {
                     ZStack {
                         shape
                             .fill((isDark ? Color.black : Color.white).opacity(isDark ? 0.78 : 0.92))
@@ -1264,8 +1387,14 @@ private struct AimStep: View {
             }
             .overlay(
                 shape.strokeBorder(
-                    isIncreasedContrast ? hcBorder : chipTint.opacity(0.5),
-                    lineWidth: isIncreasedContrast ? 1.5 : 0.8
+                    subSurface.usesOpaqueBase
+                        ? (isIncreasedContrast
+                            ? (isDark ? Color.white : Color.black).opacity(subSurface.borderOpacity)
+                            : chipTint.opacity(0.65))
+                        : (isIncreasedContrast ? hcBorder : chipTint.opacity(0.5)),
+                    lineWidth: subSurface.usesOpaqueBase
+                        ? subSurface.borderWidth
+                        : (isIncreasedContrast ? 1.5 : 0.8)
                 )
                 .allowsHitTesting(false)
             )

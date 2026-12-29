@@ -925,6 +925,53 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
         CGRect(x: c.x - 59, y: c.y - 41, width: 118, height: 63)
     }
 
+    /// Exact rendered chip exclusion rects (y-up):
+    /// 1. Chip disc + top-left digit badge
+    /// 2. Horizontally clamped 118pt caption pill matching `ClampedChipLabelLayout`
+    static func chipExclusionRects(
+        center c: CGPoint,
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect?
+    ) -> [CGRect] {
+        let chipRadius = ActionArcGeometry.chipDiameter / 2
+        let badgeReach = max(chipRadius, ceil(ActionArcGeometry.chipDiameter * 0.36 + 6.5))
+        let labelWidth: CGFloat = 118
+        let labelShiftX = ActionArcGeometry.clampedChipLabelOffsetX(
+            chipCenterX: c.x,
+            labelWidth: labelWidth,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
+        )
+        let discAndBadgeRect = CGRect(
+            x: c.x - badgeReach,
+            y: c.y - chipRadius,
+            width: badgeReach + chipRadius,
+            height: badgeReach + chipRadius
+        )
+        let labelRect = CGRect(
+            x: c.x + labelShiftX - labelWidth / 2,
+            y: c.y - 41,
+            width: labelWidth,
+            height: 18
+        )
+        return [discAndBadgeRect, labelRect]
+    }
+
+    /// Viewport-aware bounding footprint of a chip disc, top-left digit badge,
+    /// and horizontally clamped 118pt caption pill (y-up).
+    static func chipFootprint(
+        center c: CGPoint,
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect?
+    ) -> CGRect {
+        let rects = chipExclusionRects(
+            center: c,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
+        )
+        return rects.dropFirst().reduce(rects[0]) { $0.union($1) }
+    }
+
     var frame: CGRect {
         CGRect(
             x: center.x - size.width / 2,
@@ -991,7 +1038,13 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
 
         let footprints = chipCenters
             .filter { $0.x.isFinite && $0.y.isFinite }
-            .map(chipFootprint(center:))
+            .flatMap {
+                chipExclusionRects(
+                    center: $0,
+                    canvasDiameter: canvasDiameter,
+                    visibleBounds: visibleBounds
+                )
+            }
         func isClear(_ rect: CGRect) -> Bool {
             guard safe.insetBy(dx: -0.01, dy: -0.01).contains(rect) else { return false }
             if safeDiscRadius > 0 {
@@ -1159,6 +1212,46 @@ struct ArcWindowCapsule: View {
         let foregroundOpacity: Double
     }
 
+    struct SelectionChromeStyle: Equatable, Sendable {
+        let selectedFillOpacity: Double
+        let selectedBorderOpacity: Double
+        let layersSelectedWashOverBackingPlate: Bool
+    }
+
+    static func selectionChromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool,
+        isDark: Bool,
+        isSelected: Bool
+    ) -> SelectionChromeStyle {
+        guard isSelected else {
+            return SelectionChromeStyle(
+                selectedFillOpacity: 0.0,
+                selectedBorderOpacity: 0.0,
+                layersSelectedWashOverBackingPlate: false
+            )
+        }
+        if reduceTransparency {
+            return SelectionChromeStyle(
+                selectedFillOpacity: isDark ? 0.28 : 0.20,
+                selectedBorderOpacity: highContrast ? 1.0 : 0.92,
+                layersSelectedWashOverBackingPlate: true
+            )
+        }
+        if highContrast {
+            return SelectionChromeStyle(
+                selectedFillOpacity: isDark ? 0.28 : 0.22,
+                selectedBorderOpacity: 1.0,
+                layersSelectedWashOverBackingPlate: true
+            )
+        }
+        return SelectionChromeStyle(
+            selectedFillOpacity: isDark ? 0.24 : 0.18,
+            selectedBorderOpacity: 0.85,
+            layersSelectedWashOverBackingPlate: false
+        )
+    }
+
     static func chromeStyle(
         highContrast: Bool,
         reduceTransparency: Bool = false,
@@ -1207,6 +1300,12 @@ struct ArcWindowCapsule: View {
             isSelected: isSelected,
             isMinimized: window.isMinimized
         )
+        let selectionStyle = Self.selectionChromeStyle(
+            highContrast: chrome.highContrast,
+            reduceTransparency: chrome.reduceTransparency,
+            isDark: chrome.isDark,
+            isSelected: isSelected
+        )
         let label = HStack(spacing: 5) {
             Image(systemName: window.isMinimized ? "minus.rectangle" : "macwindow")
                 .font(.system(size: 10, weight: .semibold))
@@ -1226,13 +1325,12 @@ struct ArcWindowCapsule: View {
         Button(action: action) {
             Group {
                 if !chrome.usesTranslucentMaterial {
-                    let activeTint: Color = Color.accentColor.opacity(chrome.isDark ? 0.28 : 0.20)
                     label
                         .background {
                             ZStack {
                                 shape.fill(chrome.labelPlateFill)
-                                if isSelected {
-                                    shape.fill(activeTint)
+                                if isSelected, selectionStyle.selectedFillOpacity > 0 {
+                                    shape.fill(Color.accentColor.opacity(selectionStyle.selectedFillOpacity))
                                 }
                             }
                             .allowsHitTesting(false)
@@ -1243,26 +1341,48 @@ struct ArcWindowCapsule: View {
                     // `GlassEffectContainer` never frosts over foreground text/icons
                     // (and keep `.glassEffect` tint-free so AppKit offscreen `cacheDisplay`
                     // stays clean). Layer the adaptive tint or High Contrast backing plate
-                    // between `label` and `.glassEffect`.
-                    let subtleTint: Color = isSelected
-                        ? Color.accentColor.opacity(chrome.isDark ? 0.24 : 0.18)
-                        : (chrome.isDark
-                            ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.22)
-                            : Color.white.opacity(0.28))
-                    let backingFill: Color = chrome.highContrast ? chrome.labelPlateFill : subtleTint
+                    // (plus active accent wash when selected) between `label` and `.glassEffect`.
                     label
-                        .background(shape.fill(backingFill).allowsHitTesting(false))
+                        .background {
+                            if chrome.highContrast {
+                                ZStack {
+                                    shape.fill(chrome.labelPlateFill)
+                                    if selectionStyle.layersSelectedWashOverBackingPlate,
+                                       selectionStyle.selectedFillOpacity > 0 {
+                                        shape.fill(Color.accentColor.opacity(selectionStyle.selectedFillOpacity))
+                                    }
+                                }
+                                .allowsHitTesting(false)
+                            } else {
+                                let subtleTint: Color = isSelected
+                                    ? Color.accentColor.opacity(selectionStyle.selectedFillOpacity)
+                                    : (chrome.isDark
+                                        ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.22)
+                                        : Color.white.opacity(0.28))
+                                shape.fill(subtleTint)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                         .glassEffect(.regular.interactive(), in: shape)
                 } else {
                     label
-                        .background(legacyCapsuleBackground(shape: shape))
+                        .background(
+                            legacyCapsuleBackground(
+                                shape: shape,
+                                isSelected: isSelected,
+                                selectedFillOpacity: selectionStyle.selectedFillOpacity
+                            )
+                        )
                 }
             }
             .overlay(
                 shape.strokeBorder(
-                    isSelected ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
+                    isSelected
+                        ? Color.accentColor.opacity(selectionStyle.selectedBorderOpacity)
+                        : chrome.labelPlateStroke,
                     lineWidth: style.borderWidth
                 )
+                .allowsHitTesting(false)
             )
             .shadow(color: isSelected ? Color.accentColor.opacity(0.35) : .clear, radius: 5, x: 0, y: 0)
             .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
@@ -1282,7 +1402,11 @@ struct ArcWindowCapsule: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func legacyCapsuleBackground(shape: Capsule) -> some View {
+    private func legacyCapsuleBackground(
+        shape: Capsule,
+        isSelected: Bool,
+        selectedFillOpacity: Double
+    ) -> some View {
         ZStack {
             VisualEffectBackground(
                 material: .hudWindow,
@@ -1291,6 +1415,9 @@ struct ArcWindowCapsule: View {
             )
             .clipShape(shape)
             shape.fill(chrome.labelPlateFill)
+            if isSelected, selectedFillOpacity > 0 {
+                shape.fill(Color.accentColor.opacity(selectedFillOpacity))
+            }
         }
         .allowsHitTesting(false)
     }

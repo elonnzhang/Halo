@@ -1385,11 +1385,17 @@ extension ActionArcGeometryTests {
                                 XCTAssertGreaterThan(hypot(nearest.x, nearest.y), layout.visibleOuterRadius + 8, context)
                                 XCTAssertGreaterThanOrEqual(shelf.size.width, ArcWindowShelfLayout.capsuleWidthSteps.last!, context)
                                 for (idx, chip) in chips.enumerated() {
-                                    let footprint = ArcWindowShelfLayout.chipFootprint(center: chip)
-                                    XCTAssertFalse(
-                                        Self.shelfOverlaps(rect, footprint),
-                                        "\(context) chip=\(idx)"
+                                    let exclusions = ArcWindowShelfLayout.chipExclusionRects(
+                                        center: chip,
+                                        canvasDiameter: canvas,
+                                        visibleBounds: visible
                                     )
+                                    for exclusion in exclusions {
+                                        XCTAssertFalse(
+                                            Self.shelfOverlaps(rect, exclusion),
+                                            "\(context) chip=\(idx)"
+                                        )
+                                    }
                                 }
                             }
                         }
