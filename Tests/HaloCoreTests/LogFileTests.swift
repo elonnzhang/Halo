@@ -1068,4 +1068,153 @@ final class LogFileTests: XCTestCase {
 
         XCTAssertEqual(try String(contentsOf: fileAsParent, encoding: .utf8), "KEEP_ME\n")
     }
+
+    // MARK: - Batch 283 / Wave-127: Path redaction & hardwareIdentifier hardening
+
+    func test_redactedPath_handlesCaseInsensitivePrivatePrefixAndDuplicateSlashes() {
+        // Case-insensitive APFS home prefix variants.
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/users/Alice/Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice"),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/USERS/ALICE", homeDirectory: "/Users/alice"),
+            "~"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/USERS/ALICE/", homeDirectory: "/Users/alice"),
+            "~"
+        )
+
+        // Optional /private prefix on path or home (both directions).
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/private/Users/alice/Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice"),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/PRIVATE/users/Alice/Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice"),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/private/Users/alice", homeDirectory: "/Users/alice"),
+            "~"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/Users/alice/Library/Logs/Halo/halo.log", homeDirectory: "/private/Users/alice"),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/Users/alice", homeDirectory: "/private/Users/alice"),
+            "~"
+        )
+
+        // Duplicate slashes normalized in both path and home.
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/Users/alice//Library///Logs/Halo/halo.log", homeDirectory: "/Users/alice"),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("//Users///alice//", homeDirectory: "/Users//alice///"),
+            "~"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("//private//Users/Alice//Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice/"),
+            "~/Library/Logs/Halo/halo.log"
+        )
+
+        // Strict directory boundary semantics & safe edge cases.
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/users/alicex/Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice"),
+            "/users/alicex/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/private/Users/alice2/Library/Logs/Halo/halo.log", homeDirectory: "/Users/alice"),
+            "/private/Users/alice2/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/Users/alice/Library/Logs/Halo/halo.log", homeDirectory: "///"),
+            "/Users/alice/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath("/var/log/halo.log", homeDirectory: "/private"),
+            "/var/log/halo.log"
+        )
+    }
+
+    func test_hardwareIdentifier_liveReturnsNonEmptyModel() {
+        let model = DiagnosticLog.hardwareIdentifier()
+        XCTAssertFalse(model.isEmpty)
+        XCTAssertEqual(model, model.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func test_hardwareIdentifier_handlesSysctlFailuresBoundsAndPayloads() {
+        func runLookup(
+            firstStatus: Int32 = 0,
+            firstSize: Int,
+            secondStatus: Int32 = 0,
+            secondSize: Int? = nil,
+            bytes: [UInt8] = []
+        ) -> String {
+            var callCount = 0
+            return DiagnosticLog.hardwareIdentifier { buffer, size in
+                callCount += 1
+                if callCount == 1 {
+                    XCTAssertNil(buffer)
+                    size = firstSize
+                    return firstStatus
+                }
+                if let buffer, !bytes.isEmpty {
+                    let copyCount = min(bytes.count, size)
+                    bytes.withUnsafeBytes { src in
+                        if let srcBase = src.baseAddress {
+                            buffer.copyMemory(from: srcBase, byteCount: copyCount)
+                        }
+                    }
+                }
+                size = secondSize ?? bytes.count
+                return secondStatus
+            }
+        }
+
+        // Failure statuses.
+        XCTAssertEqual(runLookup(firstStatus: -1, firstSize: 16), "Unknown")
+        XCTAssertEqual(
+            runLookup(firstStatus: 0, firstSize: 8, secondStatus: -1, bytes: Array("Mac15,6\0".utf8)),
+            "Unknown"
+        )
+
+        // Zero or oversized (> 256) sizes.
+        XCTAssertEqual(runLookup(firstSize: 0), "Unknown")
+        XCTAssertEqual(runLookup(firstSize: DiagnosticLog.maxHardwareIdentifierBytes + 1), "Unknown")
+        XCTAssertEqual(
+            runLookup(firstSize: 8, secondSize: 0, bytes: Array("Mac15,6\0".utf8)),
+            "Unknown"
+        )
+        XCTAssertEqual(
+            runLookup(firstSize: 8, secondSize: 12, bytes: Array("Mac15,6\0".utf8)),
+            "Unknown"
+        )
+
+        // Valid NUL-terminated UTF-8 and trimmed whitespace.
+        let validBytes = Array("Mac15,6\0".utf8)
+        XCTAssertEqual(runLookup(firstSize: validBytes.count, bytes: validBytes), "Mac15,6")
+
+        let paddedBytes = Array("  MacBookPro18,3 \n\0".utf8)
+        XCTAssertEqual(runLookup(firstSize: paddedBytes.count, bytes: paddedBytes), "MacBookPro18,3")
+
+        // Whitespace-only & NUL-only outputs.
+        let whitespaceBytes = Array(" \t\r\n\0".utf8)
+        XCTAssertEqual(runLookup(firstSize: whitespaceBytes.count, bytes: whitespaceBytes), "Unknown")
+
+        let nulOnlyBytes: [UInt8] = [0, 0, 0]
+        XCTAssertEqual(runLookup(firstSize: nulOnlyBytes.count, bytes: nulOnlyBytes), "Unknown")
+
+        // Embedded NUL truncates cleanly at first NUL byte.
+        let embeddedNulBytes = Array("Mac14,2\0TRAILING_GARBAGE\0".utf8)
+        XCTAssertEqual(runLookup(firstSize: embeddedNulBytes.count, bytes: embeddedNulBytes), "Mac14,2")
+
+        // Invalid UTF-8 bytes fall back to "Unknown".
+        let invalidUTF8: [UInt8] = [0xFF, 0xFE, 0x00]
+        XCTAssertEqual(runLookup(firstSize: invalidUTF8.count, bytes: invalidUTF8), "Unknown")
+    }
 }

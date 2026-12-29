@@ -40,6 +40,99 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
     }
 
+    func test_summonGate_evaluate_modalOrOpenMenuSuppressesSilentlyEvenWhenWhitelisted() {
+        let whitelist: Set<String> = ["com.microsoft.VSCode"]
+        let cases: [(modal: Bool, profileMenu: Bool, gridContextMenu: Bool)] = [
+            (false, false, true),
+            (false, true,  false),
+            (false, true,  true),
+            (true,  false, false),
+            (true,  false, true),
+            (true,  true,  false),
+            (true,  true,  true),
+        ]
+        for c in cases {
+            XCTAssertEqual(
+                LauncherSummonGate.evaluate(
+                    hasModalWindow: c.modal,
+                    isProfileMenuOpen: c.profileMenu,
+                    isGridContextMenuOpen: c.gridContextMenu,
+                    frontmostBundleID: "com.microsoft.VSCode",
+                    selfBundleID: "com.halo.launcher",
+                    whitelist: whitelist
+                ),
+                .suppressSilently,
+                "Expected .suppressSilently for modal=\(c.modal) profileMenu=\(c.profileMenu) gridContextMenu=\(c.gridContextMenu)"
+            )
+        }
+    }
+
+    func test_summonGate_evaluate_trimsFrontmostBundleIDWhenMatchingWhitelist() {
+        let whitelist: Set<String> = ["com.microsoft.VSCode", "com.apple.Terminal"]
+        for padded in [
+            "com.microsoft.VSCode",
+            "  com.microsoft.VSCode  ",
+            "\tcom.microsoft.VSCode\n",
+        ] {
+            XCTAssertEqual(
+                LauncherSummonGate.evaluate(
+                    hasModalWindow: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    frontmostBundleID: padded,
+                    selfBundleID: "com.halo.launcher",
+                    whitelist: whitelist
+                ),
+                .suppressWhitelisted(bundleID: "com.microsoft.VSCode"),
+                "Expected .suppressWhitelisted for padded frontmost \(padded.debugDescription)"
+            )
+        }
+    }
+
+    func test_summonGate_evaluate_selfExclusionIsCaseInsensitiveEvenWhenWhitelisted() {
+        let whitelist: Set<String> = [
+            "com.halo.launcher",
+            "COM.HALO.LAUNCHER",
+            "com.Halo.Launcher",
+        ]
+        for frontmost in [
+            "com.halo.launcher",
+            "COM.HALO.LAUNCHER",
+            "  com.Halo.Launcher \n",
+        ] {
+            XCTAssertEqual(
+                LauncherSummonGate.evaluate(
+                    hasModalWindow: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    frontmostBundleID: frontmost,
+                    selfBundleID: "  com.halo.launcher  ",
+                    whitelist: whitelist
+                ),
+                .allow,
+                "Halo must never suppress itself for frontmost \(frontmost.debugDescription)"
+            )
+        }
+    }
+
+    func test_summonGate_evaluate_allowsNilBlankAndNonWhitelistedFrontmost() {
+        let whitelist: Set<String> = ["com.microsoft.VSCode"]
+        for frontmost: String? in [nil, "", "   ", "\t\n", "com.apple.Safari", "com.microsoft.vscode"] {
+            XCTAssertEqual(
+                LauncherSummonGate.evaluate(
+                    hasModalWindow: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    frontmostBundleID: frontmost,
+                    selfBundleID: "com.halo.launcher",
+                    whitelist: whitelist
+                ),
+                .allow,
+                "Expected .allow for frontmost \(String(describing: frontmost))"
+            )
+        }
+    }
+
     // MARK: - LauncherLocalClickDismissPolicy
 
     func test_localClickDismiss_returnsTrueForSecondaryHaloWindowWhileVisible() {

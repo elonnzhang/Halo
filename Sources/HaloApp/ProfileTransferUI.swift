@@ -80,6 +80,17 @@ enum ProfileTransferUI {
         case fileTooLarge(maxBytes: Int)
         case readFailed(Int32)
 
+        init(_ error: ProfileTransferImportFileError) {
+            switch error {
+            case .nonRegularFile:
+                self = .nonRegularFile
+            case .fileTooLarge(let maxBytes):
+                self = .fileTooLarge(maxBytes: maxBytes)
+            case .readFailed(let code):
+                self = .readFailed(code)
+            }
+        }
+
         var errorDescription: String? {
             switch self {
             case .nonRegularFile:
@@ -101,51 +112,11 @@ enum ProfileTransferUI {
         at url: URL,
         maxBytes: Int = maxImportFileBytes
     ) throws -> Data {
-        guard maxBytes >= 0 else {
-            throw ImportFileError.fileTooLarge(maxBytes: 0)
+        do {
+            return try ProfileTransfer.readBoundedImportFile(at: url, maxBytes: maxBytes)
+        } catch let error as ProfileTransferImportFileError {
+            throw ImportFileError(error)
         }
-        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else {
-            throw ImportFileError.readFailed(errno)
-        }
-        defer { _ = Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0 else {
-            throw ImportFileError.readFailed(errno)
-        }
-        guard (st.st_mode & S_IFMT) == S_IFREG else {
-            throw ImportFileError.nonRegularFile
-        }
-        guard st.st_size >= 0, st.st_size <= Int64(maxBytes) else {
-            throw ImportFileError.fileTooLarge(maxBytes: maxBytes)
-        }
-
-        var data = Data()
-        data.reserveCapacity(min(Int(st.st_size), min(maxBytes, 512 * 1024)))
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let remaining = maxBytes - data.count
-            let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
-            let (count, readErr) = buffer.withUnsafeMutableBytes { raw -> (ssize_t, Int32) in
-                guard let base = raw.baseAddress else { return (-1, EFAULT) }
-                let n = Darwin.read(fd, base, want)
-                return (n, n < 0 ? errno : 0)
-            }
-            if count > 0 {
-                if count > remaining {
-                    throw ImportFileError.fileTooLarge(maxBytes: maxBytes)
-                }
-                data.append(buffer, count: count)
-            } else if count == 0 {
-                break
-            } else if readErr == EINTR {
-                continue
-            } else {
-                throw ImportFileError.readFailed(readErr)
-            }
-        }
-        return data
     }
 
     /// Open a native `NSSavePanel` on `@MainActor` first (avoiding encoding

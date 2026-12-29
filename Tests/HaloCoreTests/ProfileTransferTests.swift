@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import XCTest
 @testable import HaloCore
 
@@ -2746,5 +2747,144 @@ final class ProfileTransferTests: XCTestCase {
 
         gate.releaseExport(token: exportToken)
         XCTAssertFalse(gate.isBusy)
+    }
+
+    // MARK: - Bounded POSIX import file reader
+
+    private func makeTempImportDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-import-read-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func test_readBoundedImportFile_regularFileAndMultiChunkSucceed() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let smallURL = dir.appendingPathComponent("sample.haloprofile")
+        let smallPayload = Data("{\"schemaVersion\":1,\"profiles\":[]}".utf8)
+        try smallPayload.write(to: smallURL)
+        let smallRead = try ProfileTransfer.readBoundedImportFile(at: smallURL, maxBytes: 1024)
+        XCTAssertEqual(smallRead, smallPayload)
+
+        // Multi-chunk read (> 64 KiB read buffer) verifies chunked accumulation.
+        let largeURL = dir.appendingPathComponent("multi-chunk.haloprofile")
+        let largePayload = Data((0..<(96 * 1024)).map { UInt8($0 & 0xFF) })
+        try largePayload.write(to: largeURL)
+        let largeRead = try ProfileTransfer.readBoundedImportFile(at: largeURL, maxBytes: largePayload.count)
+        XCTAssertEqual(largeRead, largePayload)
+    }
+
+    func test_readBoundedImportFile_symlinkedHaloProfileSucceeds() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetURL = dir.appendingPathComponent("dotfiles-target.haloprofile")
+        let payload = Data("{\"schemaVersion\":1,\"profiles\":[{\"name\":\"Linked\"}]}".utf8)
+        try payload.write(to: targetURL)
+
+        let symlinkURL = dir.appendingPathComponent("linked.haloprofile")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: targetURL)
+
+        let read = try ProfileTransfer.readBoundedImportFile(at: symlinkURL, maxBytes: 4096)
+        XCTAssertEqual(read, payload)
+    }
+
+    func test_readBoundedImportFile_missingLongPathThrowsENOENT() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let longFilename = String(repeating: "missing-profile-segment-", count: 4) + ".haloprofile"
+        let missingURL = dir.appendingPathComponent(longFilename)
+        XCTAssertGreaterThan(missingURL.path.utf8.count, 64)
+
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: missingURL, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .readFailed(ENOENT))
+        }
+    }
+
+    func test_readBoundedImportFile_directoryThrowsNonRegularFile() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: dir, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .nonRegularFile)
+        }
+    }
+
+    func test_readBoundedImportFile_fifoDoesNotBlockAndThrowsNonRegularFile() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fifoURL = dir.appendingPathComponent("named-pipe.haloprofile")
+        let rc: Int32 = fifoURL.path.withCString { cPath in
+            Darwin.mkfifo(cPath, S_IRUSR | S_IWUSR)
+        }
+        XCTAssertEqual(rc, 0, "mkfifo failed with errno=\(errno)")
+
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: fifoURL, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .nonRegularFile)
+        }
+    }
+
+    func test_readBoundedImportFile_sizeLimitBoundaryAndOversize() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("boundary.haloprofile")
+        let payload = Data(repeating: 0x61, count: 128)
+        try payload.write(to: fileURL)
+
+        // Exact boundary succeeds.
+        let exact = try ProfileTransfer.readBoundedImportFile(at: fileURL, maxBytes: 128)
+        XCTAssertEqual(exact, payload)
+
+        // One byte smaller rejects with .fileTooLarge(maxBytes:).
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: fileURL, maxBytes: 127)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .fileTooLarge(maxBytes: 127))
+        }
+
+        // Empty file with maxBytes == 0 succeeds; non-empty file with maxBytes == 0 fails.
+        let emptyURL = dir.appendingPathComponent("empty.haloprofile")
+        try Data().write(to: emptyURL)
+        XCTAssertEqual(try ProfileTransfer.readBoundedImportFile(at: emptyURL, maxBytes: 0), Data())
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: fileURL, maxBytes: 0)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .fileTooLarge(maxBytes: 0))
+        }
+    }
+
+    func test_readBoundedImportFile_rejectsNonFileURLNegativeMaxBytesAndEmbeddedNul() throws {
+        let dir = try makeTempImportDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let validURL = dir.appendingPathComponent("valid.haloprofile")
+        try Data("{}".utf8).write(to: validURL)
+
+        let httpsURL = try XCTUnwrap(URL(string: "https://example.com/work.haloprofile"))
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: httpsURL, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .readFailed(EINVAL))
+        }
+
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: validURL, maxBytes: -1)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .readFailed(EINVAL))
+        }
+
+        let nulURL = try XCTUnwrap(URL(string: "file:///tmp/bad%00name.haloprofile"))
+        XCTAssertTrue(nulURL.path(percentEncoded: false).utf8.contains(0))
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: nulURL, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .readFailed(EINVAL))
+        }
+
+        let filePathWithNulURL = URL(fileURLWithPath: "/tmp/bad\0name.haloprofile")
+        XCTAssertTrue(filePathWithNulURL.path(percentEncoded: false).utf8.contains(0))
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: filePathWithNulURL, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .readFailed(EINVAL))
+        }
+
+        let emptyFileURL = try XCTUnwrap(URL(string: "file://"))
+        XCTAssertThrowsError(try ProfileTransfer.readBoundedImportFile(at: emptyFileURL, maxBytes: 1024)) { error in
+            XCTAssertEqual(error as? ProfileTransferImportFileError, .readFailed(EINVAL))
+        }
     }
 }

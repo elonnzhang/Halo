@@ -9,6 +9,12 @@ import HaloCore
 /// ALL Launchpad context menu, summoning the Wheel is suppressed silently
 /// without recording a frontmost-app whitelist suppression event.
 public enum LauncherSummonGate {
+    public enum SummonSuppressionDecision: Equatable, Sendable {
+        case allow
+        case suppressSilently
+        case suppressWhitelisted(bundleID: String)
+    }
+
     public static func shouldSuppressSummon(
         hasModalWindow: Bool,
         isProfileMenuOpen: Bool,
@@ -23,6 +29,48 @@ public enum LauncherSummonGate {
             isProfileMenuOpen: false,
             isGridContextMenuOpen: false
         )
+    }
+
+    /// Unified summon suppression gate evaluated by both the Carbon hotkey and
+    /// double-tap monitors before opening the Wheel.
+    ///
+    /// Order of precedence:
+    /// 1. Modal dialog or open launcher context/profile menu → `.suppressSilently`
+    ///    (never records a whitelist suppression event).
+    /// 2. Nil or whitespace-only frontmost bundle ID → `.allow`.
+    /// 3. Case-insensitive match against Halo's own `selfBundleID` → `.allow`
+    ///    (Halo never suppresses itself even if its bundle ID appears in `whitelist`).
+    /// 4. Trimmed frontmost bundle ID present in `whitelist` → `.suppressWhitelisted`.
+    /// 5. Otherwise → `.allow`.
+    public static func evaluate(
+        hasModalWindow: Bool,
+        isProfileMenuOpen: Bool,
+        isGridContextMenuOpen: Bool,
+        frontmostBundleID: String?,
+        selfBundleID: String?,
+        whitelist: Set<String>
+    ) -> SummonSuppressionDecision {
+        if shouldSuppressSummon(
+            hasModalWindow: hasModalWindow,
+            isProfileMenuOpen: isProfileMenuOpen,
+            isGridContextMenuOpen: isGridContextMenuOpen
+        ) {
+            return .suppressSilently
+        }
+        guard let normalizedFrontmost = frontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !normalizedFrontmost.isEmpty
+        else {
+            return .allow
+        }
+        if let normalizedSelf = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !normalizedSelf.isEmpty,
+           normalizedFrontmost.caseInsensitiveCompare(normalizedSelf) == .orderedSame {
+            return .allow
+        }
+        if whitelist.contains(normalizedFrontmost) {
+            return .suppressWhitelisted(bundleID: normalizedFrontmost)
+        }
+        return .allow
     }
 }
 

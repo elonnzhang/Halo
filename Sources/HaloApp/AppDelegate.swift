@@ -389,21 +389,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Runs once per completed double-tap (second press), not per poll
         // tick, so recording here can't flood the tracker.
         monitor.suppressionGate = { [weak self] in
-            if LauncherSummonGate.shouldSuppressSummon(
-                hasModalWindow: NSApp?.modalWindow != nil,
-                isProfileMenuOpen: self?.state.isProfileMenuOpen ?? false,
-                isGridContextMenuOpen: self?.state.gridState.isContextMenuOpen ?? false
-            ) {
-                return true
+            guard let self else {
+                return LauncherSummonGate.shouldSuppressForModalSession(
+                    hasModalWindow: NSApp?.modalWindow != nil
+                )
             }
-            guard let self = self else { return false }
-            guard let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-                  frontmost != Bundle.main.bundleIdentifier
-            else { return false }
-            guard self.whitelistSet.contains(frontmost) else { return false }
-            SuppressionMonitor.shared.record(bundleID: frontmost, trigger: .doubleTap)
-            HaloLog.summon.debug("suppressed trigger=doubleTap frontmost=\(frontmost)")
-            return true
+            return self.shouldSuppressSummon(trigger: .doubleTap)
         }
         doubleTapMonitor = monitor
         syncDoubleTapMonitorRunningState()
@@ -1101,21 +1092,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // re-installed alongside the new listener. Reads the cached
         // `whitelistSet` instead of decoding prefs JSON on every press.
         hotkey.suppressionGate = { [weak self] in
-            if LauncherSummonGate.shouldSuppressSummon(
-                hasModalWindow: NSApp?.modalWindow != nil,
-                isProfileMenuOpen: self?.state.isProfileMenuOpen ?? false,
-                isGridContextMenuOpen: self?.state.gridState.isContextMenuOpen ?? false
-            ) {
-                return true
+            guard let self else {
+                return LauncherSummonGate.shouldSuppressForModalSession(
+                    hasModalWindow: NSApp?.modalWindow != nil
+                )
             }
-            guard let self = self else { return false }
-            guard let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-                  frontmost != Bundle.main.bundleIdentifier
-            else { return false }
-            guard self.whitelistSet.contains(frontmost) else { return false }
-            SuppressionMonitor.shared.record(bundleID: frontmost, trigger: .hotkey)
-            HaloLog.summon.debug("suppressed trigger=hotkey frontmost=\(frontmost)")
-            return true
+            return self.shouldSuppressSummon(trigger: .hotkey)
         }
         HotkeyRegistrationStatus.shared.failed = !ok
         let chord = "\(summonHotkey.modifiers.symbols)key:\(summonHotkey.keyCode)"
@@ -1123,6 +1105,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             HaloLog.hotkey.info("Registered hotkey \(chord)")
         } else {
             HaloLog.hotkey.error("Failed to register hotkey \(chord)")
+        }
+    }
+
+    private func shouldSuppressSummon(trigger: SuppressionTrigger) -> Bool {
+        switch LauncherSummonGate.evaluate(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isProfileMenuOpen: state.isProfileMenuOpen,
+            isGridContextMenuOpen: state.gridState.isContextMenuOpen,
+            frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+            selfBundleID: Bundle.main.bundleIdentifier,
+            whitelist: whitelistSet
+        ) {
+        case .allow:
+            return false
+        case .suppressSilently:
+            return true
+        case .suppressWhitelisted(let bundleID):
+            SuppressionMonitor.shared.record(bundleID: bundleID, trigger: trigger)
+            HaloLog.summon.debug("suppressed trigger=\(trigger.rawValue) frontmost=\(bundleID)")
+            return true
         }
     }
 

@@ -1,4 +1,12 @@
+import Darwin
 import Foundation
+
+/// Typed errors returned when reading a bounded `.haloprofile` / `.json` file from disk.
+public enum ProfileTransferImportFileError: Error, Equatable, Sendable {
+    case fileTooLarge(maxBytes: Int)
+    case nonRegularFile
+    case readFailed(Int32)
+}
 
 /// Typed errors returned when encoding or decoding a `.haloprofile` document.
 public enum ProfileTransferError: Error, LocalizedError, Equatable, Sendable {
@@ -617,6 +625,71 @@ public struct ProfileTransferGate: Equatable, Sendable {
 /// Pure, UI-free codec and helper namespace for `.haloprofile` export/import.
 public enum ProfileTransfer {
     public static let fileExtension = "haloprofile"
+
+    /// Read up to `maxBytes` from a regular local file without blocking on FIFOs
+    /// or loading arbitrarily large files into memory. Captures `errno` atomically
+    /// at every POSIX boundary before any Swift bridging or error allocation.
+    public static func readBoundedImportFile(at url: URL, maxBytes: Int) throws -> Data {
+        guard maxBytes >= 0, url.isFileURL else {
+            throw ProfileTransferImportFileError.readFailed(EINVAL)
+        }
+        let path = url.path(percentEncoded: false)
+        guard !path.isEmpty, !path.utf8.contains(0) else {
+            throw ProfileTransferImportFileError.readFailed(EINVAL)
+        }
+
+        let (fd, openErr): (Int32, Int32) = path.withCString { cPath in
+            let fd = Darwin.open(cPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+            return (fd, fd < 0 ? errno : 0)
+        }
+        guard fd >= 0 else {
+            throw ProfileTransferImportFileError.readFailed(openErr)
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = Darwin.stat()
+        if Darwin.fstat(fd, &st) != 0 {
+            let statErr = errno
+            throw ProfileTransferImportFileError.readFailed(statErr)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw ProfileTransferImportFileError.nonRegularFile
+        }
+        guard st.st_size >= 0 else {
+            throw ProfileTransferImportFileError.readFailed(EINVAL)
+        }
+        guard st.st_size <= Int64(maxBytes) else {
+            throw ProfileTransferImportFileError.fileTooLarge(maxBytes: maxBytes)
+        }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), min(maxBytes, 512 * 1024)))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            let remaining = maxBytes - data.count
+            let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
+            let (count, readErr): (ssize_t, Int32) = buffer.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return (-1, EFAULT) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
+            }
+            if count > 0 {
+                if count > remaining {
+                    throw ProfileTransferImportFileError.fileTooLarge(maxBytes: maxBytes)
+                }
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if readErr == EINTR {
+                continue
+            } else if readErr == EAGAIN || readErr == EWOULDBLOCK {
+                throw ProfileTransferImportFileError.readFailed(readErr)
+            } else {
+                throw ProfileTransferImportFileError.readFailed(readErr)
+            }
+        }
+        return data
+    }
 
     private struct SchemaHeader: Decodable {
         let schemaVersion: Int

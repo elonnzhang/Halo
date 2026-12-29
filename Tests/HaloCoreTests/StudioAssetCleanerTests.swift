@@ -1524,4 +1524,131 @@ final class StudioAssetCleanerTests: XCTestCase {
             StudioAssetCleaner.privateRegularFileExists(named: validName, in: nulDir)
         )
     }
+
+    // MARK: - Batch 283 / Wave-127: Atomic errno capture across withCString & POSIX boundaries
+
+    func testAtomicErrnoCapture_longPathMissingReturnsMissingAndCreatesPrivateDirectory() throws {
+        try ensureDirs(themes: true, assets: false)
+
+        // 1. Long (> 64 B) missing directory path must report .missing via openDirectoryNoFollow.
+        let longMissingDir = rootDir.appendingPathComponent(
+            "long-missing-directory-" + String(repeating: "a", count: 72),
+            isDirectory: true
+        )
+        XCTAssertGreaterThan(longMissingDir.path.utf8.count, 64)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: "theme.json", in: longMissingDir, maxBytes: 1024),
+            .missing
+        )
+
+        // 2. Long (> 64 B) missing filename inside existing directory must report .missing via openat.
+        let longMissingFilename = "long-missing-theme-" + String(repeating: "b", count: 72) + ".json"
+        XCTAssertGreaterThan(longMissingFilename.utf8.count, 64)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: longMissingFilename, in: themesDir, maxBytes: 1024),
+            .missing
+        )
+
+        // 3. First-time private directory creation on a long nested path creates 0700 directory.
+        let longFreshDir = rootDir.appendingPathComponent(
+            "fresh-private-" + String(repeating: "c", count: 64) + "/nested-" + String(repeating: "d", count: 40),
+            isDirectory: true
+        )
+        try StudioAssetCleaner.ensurePrivateDirectory(longFreshDir)
+        XCTAssertEqual(try posixMode(at: longFreshDir), 0o700)
+
+        // 4. First-time atomic write + atomic overwrite with long (> 64 B) directory & filename.
+        let longWriteDir = rootDir.appendingPathComponent(
+            "atomic-write-dir-" + String(repeating: "e", count: 72),
+            isDirectory: true
+        )
+        let longFileName = "atomic-theme-" + String(repeating: "f", count: 72) + ".json"
+        XCTAssertGreaterThan(longFileName.utf8.count, 64)
+
+        let firstPayload = Data("{\"step\":1,\"note\":\"initial\"}\n".utf8)
+        try StudioAssetCleaner.writePrivateAtomic(firstPayload, filename: longFileName, in: longWriteDir)
+
+        let writtenURL = longWriteDir.appendingPathComponent(longFileName)
+        XCTAssertEqual(try posixMode(at: longWriteDir), 0o700)
+        XCTAssertEqual(try posixMode(at: writtenURL), 0o600)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: longFileName, in: longWriteDir, maxBytes: 1024),
+            .data(firstPayload)
+        )
+
+        let updatedPayload = Data("{\"step\":2,\"note\":\"replaced-atomically\"}\n".utf8)
+        try StudioAssetCleaner.writePrivateAtomic(updatedPayload, filename: longFileName, in: longWriteDir)
+        XCTAssertEqual(try posixMode(at: writtenURL), 0o600)
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(named: longFileName, in: longWriteDir, maxBytes: 1024),
+            .data(updatedPayload)
+        )
+
+        let entries = try FileManager.default.contentsOfDirectory(atPath: longWriteDir.path)
+        XCTAssertEqual(entries, [longFileName])
+    }
+
+    func testWritePrivateAtomicRejectsNonRegularDestinationsWithExactPOSIXErrorCodes() throws {
+        try ensureDirs(themes: true, assets: false)
+
+        // 1. Existing directory at destination -> EISDIR, directory contents intact, no .tmp leftovers.
+        let dirDestName = "dir-dest-" + String(repeating: "g", count: 64) + ".json"
+        let dirDestURL = themesDir.appendingPathComponent(dirDestName, isDirectory: true)
+        try FileManager.default.createDirectory(at: dirDestURL, withIntermediateDirectories: true)
+        let sentinelURL = dirDestURL.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: sentinelURL)
+
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("x".utf8), filename: dirDestName, in: themesDir)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .EISDIR)
+        }
+        XCTAssertTrue(pathExists(sentinelURL))
+
+        // 2. Existing FIFO at destination -> EPERM, FIFO intact, no .tmp leftovers.
+        let fifoDestName = "fifo-dest-" + String(repeating: "h", count: 64) + ".json"
+        let fifoDestURL = themesDir.appendingPathComponent(fifoDestName)
+        XCTAssertEqual(Darwin.mkfifo(fifoDestURL.path, 0o600), 0)
+
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("x".utf8), filename: fifoDestName, in: themesDir)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .EPERM)
+        }
+        XCTAssertTrue(pathExists(fifoDestURL))
+
+        // 3. Existing symlink at long filename -> ELOOP, target untouched.
+        let externalTarget = rootDir.appendingPathComponent("long-symlink-target.json")
+        let originalTarget = Data("secret-target".utf8)
+        try originalTarget.write(to: externalTarget)
+        let longLinkName = "link-dest-" + String(repeating: "i", count: 64) + ".json"
+        let longLinkURL = themesDir.appendingPathComponent(longLinkName)
+        try FileManager.default.createSymbolicLink(at: longLinkURL, withDestinationURL: externalTarget)
+
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("x".utf8), filename: longLinkName, in: themesDir)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .ELOOP)
+        }
+        XCTAssertEqual(try Data(contentsOf: externalTarget), originalTarget)
+
+        // No temporary files remain after rejected writes.
+        let themeEntries = try FileManager.default.contentsOfDirectory(atPath: themesDir.path)
+        XCTAssertFalse(themeEntries.contains { $0.hasSuffix(".tmp") })
+
+        // 4. Existing regular file at long (> 64 B) directory path -> ENOTDIR (preserves exact errno).
+        let fileAsDir = rootDir.appendingPathComponent("not-a-directory-" + String(repeating: "j", count: 72))
+        let sentinelFileData = Data("REGULAR_FILE_SENTINEL".utf8)
+        try sentinelFileData.write(to: fileAsDir)
+
+        XCTAssertThrowsError(try StudioAssetCleaner.ensurePrivateDirectory(fileAsDir)) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .ENOTDIR)
+        }
+        XCTAssertThrowsError(
+            try StudioAssetCleaner.writePrivateAtomic(Data("x".utf8), filename: "theme.json", in: fileAsDir)
+        ) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .ENOTDIR)
+        }
+        XCTAssertEqual(try Data(contentsOf: fileAsDir), sentinelFileData)
+    }
 }

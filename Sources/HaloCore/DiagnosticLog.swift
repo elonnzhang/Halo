@@ -26,24 +26,75 @@ public enum DiagnosticLog {
     }
 
     /// Collapse a leading user home directory prefix to `~` so exported logs
-    /// never leak `/Users/<username>/...` while leaving sibling prefixes such
-    /// as `/Users/alice2` and non-home paths intact.
+    /// never leak `/Users/<username>/...` (including case-insensitive APFS
+    /// variants, `/private` aliases, and repeated slashes) while leaving
+    /// sibling prefixes such as `/Users/alice2` and non-home paths intact.
     public static func redactedPath(
         _ path: String,
         homeDirectory: String = NSHomeDirectory()
     ) -> String {
-        var home = homeDirectory
-        while home.count > 1 && home.hasSuffix("/") {
-            home.removeLast()
+        let normalizedHome = normalizePathForRedaction(homeDirectory)
+        guard !normalizedHome.isEmpty, normalizedHome != "/" else { return path }
+
+        let normalizedPath = normalizePathForRedaction(path)
+        guard !normalizedPath.isEmpty else { return path }
+
+        let posixLocale = Locale(identifier: "en_US_POSIX")
+        var homeCandidates = [normalizedHome]
+        let privatePrefix = "/private/"
+        if let range = normalizedHome.range(
+            of: privatePrefix,
+            options: [.anchored, .caseInsensitive],
+            locale: posixLocale
+        ) {
+            let stripped = "/" + String(normalizedHome[range.upperBound...])
+            if stripped != "/" {
+                homeCandidates.append(stripped)
+            }
+        } else if normalizedHome.hasPrefix("/"),
+                  normalizedHome.caseInsensitiveCompare("/private") != .orderedSame {
+            homeCandidates.append("/private" + normalizedHome)
         }
-        guard !home.isEmpty, home != "/" else { return path }
-        if path == home {
-            return "~"
-        }
-        if path.hasPrefix(home + "/") {
-            return "~" + String(path.dropFirst(home.count))
+
+        for candidate in homeCandidates {
+            guard let matchRange = normalizedPath.range(
+                of: candidate,
+                options: [.anchored, .caseInsensitive],
+                locale: posixLocale
+            ) else {
+                continue
+            }
+            let remainder = normalizedPath[matchRange.upperBound...]
+            if remainder.isEmpty {
+                return "~"
+            }
+            if remainder.first == "/" {
+                return "~" + String(remainder)
+            }
         }
         return path
+    }
+
+    private static func normalizePathForRedaction(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        var normalized = ""
+        normalized.reserveCapacity(raw.count)
+        var previousWasSlash = false
+        for ch in raw {
+            if ch == "/" {
+                if !previousWasSlash {
+                    normalized.append(ch)
+                    previousWasSlash = true
+                }
+            } else {
+                normalized.append(ch)
+                previousWasSlash = false
+            }
+        }
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        return normalized
     }
 
     /// Maximum number of bytes read from any single log file during export
@@ -472,13 +523,39 @@ public enum DiagnosticLog {
         """
     }
 
-    private static func hardwareIdentifier() -> String {
+    internal static let maxHardwareIdentifierBytes = 256
+
+    internal static func hardwareIdentifier() -> String {
+        hardwareIdentifier { buffer, size in
+            Darwin.sysctlbyname("hw.model", buffer, &size, nil, 0)
+        }
+    }
+
+    internal static func hardwareIdentifier(
+        sysctlLookup: (UnsafeMutableRawPointer?, inout Int) -> Int32
+    ) -> String {
         var size = 0
-        sysctlbyname("hw.model", nil, &size, nil, 0)
-        var buf = [CChar](repeating: 0, count: size)
-        sysctlbyname("hw.model", &buf, &size, nil, 0)
-        let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-        return String(decoding: bytes, as: UTF8.self)
+        guard sysctlLookup(nil, &size) == 0,
+              size > 0,
+              size <= maxHardwareIdentifierBytes
+        else {
+            return "Unknown"
+        }
+
+        var buffer = [CChar](repeating: 0, count: size)
+        let status: Int32 = buffer.withUnsafeMutableBytes { raw in
+            sysctlLookup(raw.baseAddress, &size)
+        }
+        guard status == 0, size > 0, size <= buffer.count else {
+            return "Unknown"
+        }
+
+        let bytes = buffer.prefix(size).prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        guard let decoded = String(bytes: bytes, encoding: .utf8) else {
+            return "Unknown"
+        }
+        let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Unknown" : trimmed
     }
 }
 
