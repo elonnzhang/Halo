@@ -88,13 +88,41 @@ public struct ProfileCardModel: Equatable, Sendable {
     }
 
     /// Whether an in-flight Profile Card export task should apply its final
-    /// side effects (clipboard write, confirmation UI, toast, or error alert).
+    /// side effects (confirmed PNG file write, confirmation UI, toast, or error alert).
     public static func shouldApplyExportSideEffect(
         isTaskCancelled: Bool,
         isMatchingTaskID: Bool,
         isWindowOpen: Bool
     ) -> Bool {
         !isTaskCancelled && isMatchingTaskID && isWindowOpen
+    }
+
+    /// Whether a user-initiated Profile Card clipboard copy may start.
+    /// Disallowed when Settings is closed, miniaturized, or system-suspended,
+    /// when the sheet is not visible, or while another export is in flight.
+    public static func canInitiateClipboardCopy(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        isExportBusy: Bool
+    ) -> Bool {
+        isWindowOpen && isSheetVisible && !isMiniaturized && !isSystemSuspended && !isExportBusy
+    }
+
+    /// Whether an in-flight Profile Card clipboard copy task should mutate
+    /// `NSPasteboard` or present completion/error side effects.
+    /// Unlike confirmed file saves, clipboard copies abort if Settings is
+    /// miniaturized or the session suspends so the user's clipboard in another
+    /// app is never overwritten behind their back.
+    public static func shouldApplyClipboardCopySideEffect(
+        isTaskCancelled: Bool,
+        isMatchingTaskID: Bool,
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        !isTaskCancelled && isMatchingTaskID && isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
     public init(

@@ -67,6 +67,14 @@ struct ProfileCardSheet: View {
         isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
     }
 
+    private var isWindowCurrentlyMiniaturized: Bool {
+        isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized
+    }
+
+    private var isWindowCurrentlySystemSuspended: Bool {
+        isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
+    }
+
     private var isWindowPaused: Bool {
         isWindowMiniaturized || isSystemSuspended
     }
@@ -177,7 +185,7 @@ struct ProfileCardSheet: View {
                         }
                     }
                     .compatGlassButtonStyle()
-                    .disabled(isExportBusy)
+                    .disabled(isExportBusy || isWindowPaused)
                     .keyboardShortcut("c", modifiers: .command)
                     .help(Text(verbatim: "\(NSLocalizedString("Copy Image", comment: "")) (⌘C)"))
 
@@ -222,6 +230,7 @@ struct ProfileCardSheet: View {
         }
         .compatOnChange(of: isWindowPaused) { paused in
             if paused {
+                cancelInFlightClipboardCopy()
                 if isSheetVisible && isWindowOpen && inFlightWarmupCount > 0 {
                     needsSnapshotRefreshOnResume = true
                 }
@@ -588,12 +597,16 @@ struct ProfileCardSheet: View {
         return cold
     }
 
-    private func cancelInFlightExports() {
+    private func cancelInFlightClipboardCopy() {
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: copyTaskID)
         copyTask?.cancel()
         copyTask = nil
         copyTaskID = UUID()
         isCopying = false
+    }
+
+    private func cancelInFlightExports() {
+        cancelInFlightClipboardCopy()
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: saveTaskID)
         saveTask?.cancel()
         saveTask = nil
@@ -774,7 +787,13 @@ struct ProfileCardSheet: View {
     }
 
     private func copyCardToClipboard() {
-        guard isWindowCurrentlyOpen, !isExportBusy else { return }
+        guard ProfileCardModel.canInitiateClipboardCopy(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowCurrentlyMiniaturized,
+            isSystemSuspended: isWindowCurrentlySystemSuspended,
+            isExportBusy: isExportBusy
+        ) else { return }
         let snapshot = makeExportSnapshot()
         let needsRunningScan = needsRunningDockScan
         let cold = coldBundleIDs(for: snapshot)
@@ -795,6 +814,13 @@ struct ProfileCardSheet: View {
                 )
                 return
             }
+            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
+                isTaskCancelled: false,
+                isMatchingTaskID: true,
+                isWindowOpen: isWindowCurrentlyOpen,
+                isMiniaturized: isWindowCurrentlyMiniaturized,
+                isSystemSuspended: isWindowCurrentlySystemSuspended
+            ) else { return }
             writeRenderedCardToPasteboard(rendered)
             if isWindowCurrentlyOpen && isSheetVisible {
                 showCopiedConfirmation()
@@ -804,8 +830,8 @@ struct ProfileCardSheet: View {
 
         // Slow path: warm running Dock apps, cold icons, and missing OKLCH
         // colors off-main, then complete the user-initiated copy onto
-        // NSPasteboard while Settings remains open, or cancel cleanly if
-        // Settings closes.
+        // NSPasteboard while Settings remains open and active, or cancel
+        // cleanly if Settings closes, minimizes, or the session suspends.
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
         SettingsToastCenter.shared.unregisterWindowScopedTask(id: copyTaskID)
         copyTask?.cancel()
@@ -820,10 +846,12 @@ struct ProfileCardSheet: View {
                     copyTask = nil
                 }
             }
-            guard ProfileCardModel.shouldApplyExportSideEffect(
+            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: copyTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen
+                isWindowOpen: isWindowCurrentlyOpen,
+                isMiniaturized: isWindowCurrentlyMiniaturized,
+                isSystemSuspended: isWindowCurrentlySystemSuspended
             ),
             SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
                 isWindowOpen: isWindowCurrentlyOpen,
@@ -833,10 +861,12 @@ struct ProfileCardSheet: View {
             ) else { return }
 
             let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
-            guard ProfileCardModel.shouldApplyExportSideEffect(
+            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: copyTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen
+                isWindowOpen: isWindowCurrentlyOpen,
+                isMiniaturized: isWindowCurrentlyMiniaturized,
+                isSystemSuspended: isWindowCurrentlySystemSuspended
             ),
             SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
                 isWindowOpen: isWindowCurrentlyOpen,
@@ -846,10 +876,12 @@ struct ProfileCardSheet: View {
             ) else { return }
 
             guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
-                guard ProfileCardModel.shouldApplyExportSideEffect(
+                guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
                     isTaskCancelled: Task.isCancelled,
                     isMatchingTaskID: copyTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen
+                    isWindowOpen: isWindowCurrentlyOpen,
+                    isMiniaturized: isWindowCurrentlyMiniaturized,
+                    isSystemSuspended: isWindowCurrentlySystemSuspended
                 ),
                 SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
                     isWindowOpen: isWindowCurrentlyOpen,
@@ -865,10 +897,12 @@ struct ProfileCardSheet: View {
                 return
             }
 
-            guard ProfileCardModel.shouldApplyExportSideEffect(
+            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
                 isTaskCancelled: Task.isCancelled,
                 isMatchingTaskID: copyTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen
+                isWindowOpen: isWindowCurrentlyOpen,
+                isMiniaturized: isWindowCurrentlyMiniaturized,
+                isSystemSuspended: isWindowCurrentlySystemSuspended
             ),
             SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
                 isWindowOpen: isWindowCurrentlyOpen,
@@ -917,8 +951,8 @@ struct ProfileCardSheet: View {
                   isPresentingSavePanel: isPresentingSavePanel,
                   hasActiveModalWindow: NSApp?.modalWindow != nil,
                   isSheetVisible: isSheetVisible,
-                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
-                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
+                  isMiniaturized: isWindowCurrentlyMiniaturized,
+                  isSystemSuspended: isWindowCurrentlySystemSuspended
               ) else { return }
         isSaving = true
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch

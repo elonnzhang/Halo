@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Parsed `.halotheme` import payload before image assets are sanitized and
@@ -25,6 +26,105 @@ public enum StudioThemePackage {
     public static let maxStoredThemeBytes = 1024 * 1024
     public static let maxImageBytes = 20 * 1024 * 1024
     public static let maxPackageBytes = 60 * 1024 * 1024
+
+    /// Typed errors returned when validating or reading a bounded local
+    /// Studio import file (`.halotheme` or image) from disk.
+    public enum ImportFileError: Error, Equatable, Sendable {
+        case invalidURL
+        case nonRegularFile
+        case fileTooLarge(maxBytes: Int)
+        case readFailed(Int32)
+    }
+
+    /// Validates that `url` targets a non-directory local file path without
+    /// embedded NUL bytes.
+    public static func validatedLocalExportURL(_ url: URL) -> URL? {
+        guard url.isFileURL, !url.hasDirectoryPath else { return nil }
+        let path = url.path(percentEncoded: false)
+        guard !path.isEmpty, !path.utf8.contains(0) else { return nil }
+        return url
+    }
+
+    /// Reads up to `maxBytes` from a regular local file without blocking on
+    /// FIFOs or loading arbitrarily large files into memory. Captures `errno`
+    /// atomically at every POSIX boundary, retries `EINTR`, and checks
+    /// `isCancelled` before opening, before retrying `EINTR`, and on every read
+    /// chunk iteration.
+    public static func readBoundedImportFile(
+        at url: URL,
+        maxBytes: Int,
+        isCancelled: () -> Bool = { false }
+    ) throws -> Data {
+        if isCancelled() {
+            throw CancellationError()
+        }
+        guard maxBytes >= 0, let safeURL = validatedLocalExportURL(url) else {
+            throw ImportFileError.invalidURL
+        }
+        let path = safeURL.path(percentEncoded: false)
+
+        let fd: Int32 = try path.withCString { cPath in
+            while true {
+                if isCancelled() {
+                    throw CancellationError()
+                }
+                let descriptor = Darwin.open(cPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+                if descriptor >= 0 {
+                    return descriptor
+                }
+                let openErr = errno
+                if openErr == EINTR {
+                    continue
+                }
+                throw ImportFileError.readFailed(openErr)
+            }
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = Darwin.stat()
+        if Darwin.fstat(fd, &st) != 0 {
+            let statErr = errno
+            throw ImportFileError.readFailed(statErr)
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw ImportFileError.nonRegularFile
+        }
+        guard st.st_size >= 0 else {
+            throw ImportFileError.readFailed(EINVAL)
+        }
+        guard st.st_size <= Int64(maxBytes) else {
+            throw ImportFileError.fileTooLarge(maxBytes: maxBytes)
+        }
+
+        var data = Data()
+        data.reserveCapacity(min(Int(st.st_size), min(maxBytes, 512 * 1024)))
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            if isCancelled() {
+                throw CancellationError()
+            }
+            let remaining = maxBytes - data.count
+            let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
+            let (count, readErr): (ssize_t, Int32) = buffer.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return (-1, EFAULT) }
+                let n = Darwin.read(fd, base, want)
+                return (n, n < 0 ? errno : 0)
+            }
+            if count > 0 {
+                if count > remaining {
+                    throw ImportFileError.fileTooLarge(maxBytes: maxBytes)
+                }
+                data.append(buffer, count: count)
+            } else if count == 0 {
+                break
+            } else if readErr == EINTR {
+                continue
+            } else {
+                throw ImportFileError.readFailed(readErr)
+            }
+        }
+        return data
+    }
     // Pre-decode UTF-8 length ceiling for a single base64-encoded image:
     // compact base64 for maxImageBytes plus ~6% margin for line wrapping/padding.
     private static let maxImageBase64UTF8Bytes = ((maxImageBytes + 2) / 3) * 4 + (maxImageBytes / 16)

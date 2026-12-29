@@ -1,5 +1,4 @@
 import AppKit
-import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
 import HaloCore
@@ -46,46 +45,28 @@ extension StudioStorage {
         loadArtwork(for: theme).artwork
     }
 
-    func readImport(_ url: URL, isTheme: Bool) throws -> Data {
-        let limit = (isTheme ? 60 : 20) * 1024 * 1024
-        let error: StudioError = isTheme ? .invalidTheme : .invalidImage
-
-        let fd = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw error }
-        defer { _ = Darwin.close(fd) }
-
-        var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
-              (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_size >= 0,
-              st.st_size <= Int64(limit)
-        else {
-            throw error
+    nonisolated func readImport(_ url: URL, isTheme: Bool) async throws -> Data {
+        try Task.checkCancellation()
+        let limit = isTheme ? StudioThemePackage.maxPackageBytes : StudioThemePackage.maxImageBytes
+        let fallbackError: StudioError = isTheme ? .invalidTheme : .invalidImage
+        let worker = Task.detached(priority: .userInitiated) { () throws -> Data in
+            try StudioThemePackage.readBoundedImportFile(
+                at: url,
+                maxBytes: limit,
+                isCancelled: { Task.isCancelled }
+            )
         }
-
-        var data = Data()
-        data.reserveCapacity(min(Int(st.st_size), min(limit, 512 * 1024)))
-        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
-        while true {
-            let remaining = limit - data.count
-            let want = remaining >= buffer.count ? buffer.count : (remaining + 1)
-            let (count, readErr) = buffer.withUnsafeMutableBytes { raw -> (ssize_t, Int32) in
-                guard let base = raw.baseAddress else { return (-1, EFAULT) }
-                let n = Darwin.read(fd, base, want)
-                return (n, n < 0 ? errno : 0)
+        do {
+            return try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
             }
-            if count > 0 {
-                if count > remaining { throw error }
-                data.append(buffer, count: count)
-            } else if count == 0 {
-                break
-            } else if readErr == EINTR {
-                continue
-            } else {
-                throw error
-            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw fallbackError
         }
-        return data
     }
 }
 

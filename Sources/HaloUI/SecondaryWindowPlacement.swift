@@ -823,6 +823,16 @@ public enum SettingsWindowVisibilityPolicy {
         isWindowOpen && !isMiniaturized && !isSystemSuspended
     }
 
+    public static func canInitiateDoctorCleanup(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        isApplyingCleanup: Bool,
+        isScanning: Bool
+    ) -> Bool {
+        isWindowOpen && !isMiniaturized && !isSystemSuspended && !isApplyingCleanup && !isScanning
+    }
+
     public static func shouldRunImportPreviewMetadataWarmup(
         isWindowOpen: Bool,
         isMiniaturized: Bool,

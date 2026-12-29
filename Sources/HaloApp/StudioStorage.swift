@@ -164,10 +164,21 @@ actor StudioStorage {
         includeImages: Bool,
         to url: URL
     ) async throws {
+        guard let safeURL = StudioThemePackage.validatedLocalExportURL(url) else {
+            throw StudioError.invalidTheme
+        }
+        try Task.checkCancellation()
         let data = try await exportTheme(theme, apps: apps, includeImages: includeImages)
-        try await Task.detached(priority: .userInitiated) {
-            try data.write(to: url, options: [.atomic])
-        }.value
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            try data.write(to: safeURL, options: [.atomic])
+        }
+        try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     func importTheme(_ data: Data, apps: [String?]) throws -> StudioTheme {

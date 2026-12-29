@@ -1715,14 +1715,14 @@ public final class GridState: ObservableObject {
 
     /// Returns bundle URLs for currently running, non-terminated `.regular`
     /// macOS apps (excluding `excludingBundleID`) whose `.app` bundle exists on
-    /// disk. Deduplicated by bundle identifier (keeping first) and sorted
-    /// deterministically by `(bundleID, url.path)`.
+    /// disk. Deduplicated case-insensitively by bundle identifier (keeping first)
+    /// and sorted deterministically by `(bundleID.lowercased(), url.path)`.
     nonisolated internal static func runningRegularAppURLs(
         excludingBundleID: String? = Bundle.main.bundleIdentifier
     ) -> [URL] {
         let fm = FileManager.default
         var seen: Set<String> = []
-        var pairs: [(bundleID: String, url: URL)] = []
+        var pairs: [(normalizedKey: String, url: URL)] = []
 
         for app in NSWorkspace.shared.runningApplications {
             guard let bundleID = normalizedLiveRegularBundleID(
@@ -1737,13 +1737,14 @@ public final class GridState: ObservableObject {
                   url.pathExtension.lowercased() == "app",
                   fm.fileExists(atPath: url.path)
             else { continue }
-            guard seen.insert(bundleID).inserted else { continue }
-            pairs.append((bundleID, url))
+            let normalizedKey = bundleID.lowercased()
+            guard seen.insert(normalizedKey).inserted else { continue }
+            pairs.append((normalizedKey, url))
         }
 
         pairs.sort { lhs, rhs in
-            if lhs.bundleID != rhs.bundleID { return lhs.bundleID < rhs.bundleID }
-            return lhs.url.path < rhs.url.path
+            if lhs.normalizedKey != rhs.normalizedKey { return lhs.normalizedKey < rhs.normalizedKey }
+            return lhs.url.path(percentEncoded: false) < rhs.url.path(percentEncoded: false)
         }
         return pairs.map(\.url)
     }
@@ -1763,7 +1764,7 @@ public final class GridState: ObservableObject {
         var seen: Set<String> = []
         if let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !excluded.isEmpty {
-            seen.insert(excluded)
+            seen.insert(excluded.lowercased())
         }
         var out: [GridApp] = []
 
@@ -1841,16 +1842,16 @@ public final class GridState: ObservableObject {
         seen: inout Set<String>,
         into out: inout [GridApp]
     ) {
-        guard url.pathExtension.lowercased() == "app" else { return }
+        guard url.isFileURL, url.pathExtension.lowercased() == "app" else { return }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
               isDirectory.boolValue,
               let bundle = Bundle(url: url),
               let bid = bundle.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !bid.isEmpty,
-              !seen.contains(bid)
+              !bid.isEmpty
         else { return }
-        seen.insert(bid)
+        let normalizedKey = bid.lowercased()
+        guard seen.insert(normalizedKey).inserted else { return }
         let display = resolvedAppDisplayName(
             localizedInfo: bundle.localizedInfoDictionary,
             info: bundle.infoDictionary,
@@ -1865,7 +1866,8 @@ public final class GridState: ObservableObject {
         seen: inout Set<String>,
         into out: inout [GridApp]
     ) {
-        let urls = (try? FileManager.default.contentsOfDirectory(
+        guard directory.isFileURL else { return }
+        let urls = ((try? FileManager.default.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [
                 .isDirectoryKey,
@@ -1875,7 +1877,13 @@ public final class GridState: ObservableObject {
                 .contentTypeKey,
             ],
             options: [.skipsHiddenFiles]
-        )) ?? []
+        )) ?? []).sorted {
+            $0.path(percentEncoded: false) < $1.path(percentEncoded: false)
+        }
+
+        var subdirectories: [URL] = []
+        // Phase 1: collect all .app bundles at the current directory level first so
+        // top-level bundles always win deduplication over nested copies.
         for url in urls {
             if url.pathExtension.lowercased() == "app" {
                 collectApp(at: url, seen: &seen, into: &out)
@@ -1889,8 +1897,13 @@ public final class GridState: ObservableObject {
                       values.contentType?.conforms(to: .bundle) != true,
                       values.contentType?.conforms(to: .package) != true
                 else { continue }
-                collect(in: url, depth: depth + 1, seen: &seen, into: &out)
+                subdirectories.append(url)
             }
+        }
+
+        // Phase 2: recurse into non-package, non-symlink subdirectories in deterministic order.
+        for subdirectory in subdirectories {
+            collect(in: subdirectory, depth: depth + 1, seen: &seen, into: &out)
         }
     }
 

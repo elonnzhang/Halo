@@ -980,6 +980,16 @@ struct ConfigDoctorSheet: View {
         isHostCanRunDoctorScan && isWindowCurrentlyOpen
     }
 
+    private var canInitiateDoctorCleanup: Bool {
+        SettingsWindowVisibilityPolicy.canInitiateDoctorCleanup(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+            isApplyingCleanup: isApplyingCleanup,
+            isScanning: isScanning
+        )
+    }
+
     private struct CleanupTarget: Identifiable {
         let id = UUID()
         let categories: Set<ConfigDoctorCategory>
@@ -1164,7 +1174,7 @@ struct ConfigDoctorSheet: View {
                 .font(HaloFont.bodyMedium)
             Spacer(minLength: 8)
             Button("Fix all") {
-                guard !isScanning, !isApplyingCleanup, pendingCleanup == nil else { return }
+                guard canInitiateDoctorCleanup, pendingCleanup == nil else { return }
                 pendingCleanup = CleanupTarget(
                     categories: Set(report.nonEmptyCategories),
                     title: NSLocalizedString("Fix all configuration issues?", comment: ""),
@@ -1174,7 +1184,7 @@ struct ConfigDoctorSheet: View {
             }
             .compatGlassProminentButtonStyle()
             .controlSize(.small)
-            .disabled(isScanning || isApplyingCleanup || pendingCleanup != nil)
+            .disabled(!canInitiateDoctorCleanup || pendingCleanup != nil)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
@@ -1224,7 +1234,7 @@ struct ConfigDoctorSheet: View {
                     .background(Capsule().fill(SettingsLayout.controlFill))
                 Spacer(minLength: 8)
                 Button("Fix") {
-                    guard !isScanning, !isApplyingCleanup, pendingCleanup == nil else { return }
+                    guard canInitiateDoctorCleanup, pendingCleanup == nil else { return }
                     pendingCleanup = CleanupTarget(
                         categories: [category],
                         title: String(
@@ -1237,7 +1247,7 @@ struct ConfigDoctorSheet: View {
                 }
                 .compatGlassButtonStyle()
                 .controlSize(.small)
-                .disabled(isScanning || isApplyingCleanup || pendingCleanup != nil)
+                .disabled(!canInitiateDoctorCleanup || pendingCleanup != nil)
                 .accessibilityLabel(Text(verbatim: String(
                     format: NSLocalizedString("Fix %@", comment: "Config Doctor category Fix button accessibility label"),
                     categoryTitle(category)
@@ -1272,6 +1282,7 @@ struct ConfigDoctorSheet: View {
     }
 
     private func cancelInFlightScanForPause() {
+        pendingCleanup = nil
         let hadInFlightScan = scanTask != nil || isScanning
         if hadInFlightScan {
             SettingsToastCenter.shared.unregisterWindowScopedTask(id: scanTaskID)
@@ -1304,7 +1315,7 @@ struct ConfigDoctorSheet: View {
 
     private func performCleanup(_ target: CleanupTarget) {
         let startEpoch = target.sessionEpoch
-        guard !isApplyingCleanup,
+        guard canInitiateDoctorCleanup,
               SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
                   isWindowOpen: isWindowCurrentlyOpen,
                   isTaskCancelled: false,

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 import HaloCore
@@ -1210,5 +1211,218 @@ final class StudioThemePackageTests: XCTestCase {
             try StudioThemePackage.parseImportPackage(oversizedPkg, apps: []),
             "oversized whitespace-padded base64 must be rejected before decoding"
         )
+    }
+
+    // MARK: - Batch 285 / Wave-128: Export URL Validation & Bounded Import File Reader
+
+    private func assertThrowsImportFileError(
+        _ expected: StudioThemePackage.ImportFileError,
+        _ expression: @autoclosure () throws -> some Any,
+        _ message: String = "",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertThrowsError(try expression(), message, file: file, line: line) { error in
+            XCTAssertEqual(error as? StudioThemePackage.ImportFileError, expected, message, file: file, line: line)
+        }
+    }
+
+    private func makeTempDirectory() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-studio-pkg-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func testValidatedLocalExportURLAcceptsValidFilesAndRejectsUnsafeURLs() throws {
+        let validFile = URL(fileURLWithPath: "/tmp/example-theme.halotheme", isDirectory: false)
+        XCTAssertEqual(StudioThemePackage.validatedLocalExportURL(validFile), validFile)
+
+        // Directory URLs (hasDirectoryPath == true)
+        let dirWithFlag = URL(fileURLWithPath: "/tmp/some-dir", isDirectory: true)
+        XCTAssertNil(StudioThemePackage.validatedLocalExportURL(dirWithFlag))
+        let dirWithTrailingSlash = try XCTUnwrap(URL(string: "file:///tmp/some-dir/"))
+        XCTAssertNil(StudioThemePackage.validatedLocalExportURL(dirWithTrailingSlash))
+
+        // Non-file URL
+        let httpsURL = try XCTUnwrap(URL(string: "https://example.com/theme.halotheme"))
+        XCTAssertNil(StudioThemePackage.validatedLocalExportURL(httpsURL))
+
+        // Embedded NUL via percent-encoding (%00) and literal \0
+        let percentEncodedNul = try XCTUnwrap(URL(string: "file:///tmp/evil%00.halotheme"))
+        XCTAssertNil(StudioThemePackage.validatedLocalExportURL(percentEncodedNul))
+        let literalNul = URL(fileURLWithPath: "/tmp/evil\0.halotheme", isDirectory: false)
+        XCTAssertNil(StudioThemePackage.validatedLocalExportURL(literalNul))
+
+        // Empty file:// URL
+        let emptyFileURL = try XCTUnwrap(URL(string: "file://"))
+        XCTAssertNil(StudioThemePackage.validatedLocalExportURL(emptyFileURL))
+    }
+
+    func testReadBoundedImportFileRegularMultiChunkSymlinkAndBoundaries() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Small regular file
+        let smallFile = dir.appendingPathComponent("small.halotheme", isDirectory: false)
+        let smallPayload = Data("hello studio theme".utf8)
+        try smallPayload.write(to: smallFile)
+        XCTAssertEqual(
+            try StudioThemePackage.readBoundedImportFile(at: smallFile, maxBytes: 1024),
+            smallPayload
+        )
+
+        // 2. Multi-chunk (>64 KiB) regular file
+        let multiChunkFile = dir.appendingPathComponent("large.bin", isDirectory: false)
+        let multiChunkPayload = Data((0..<(160 * 1024 + 37)).map { UInt8($0 & 0xFF) })
+        try multiChunkPayload.write(to: multiChunkFile)
+        XCTAssertEqual(
+            try StudioThemePackage.readBoundedImportFile(at: multiChunkFile, maxBytes: multiChunkPayload.count),
+            multiChunkPayload
+        )
+
+        // 3. Symlinked regular file
+        let symlinkURL = dir.appendingPathComponent("link.halotheme", isDirectory: false)
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: smallFile)
+        XCTAssertEqual(
+            try StudioThemePackage.readBoundedImportFile(at: symlinkURL, maxBytes: smallPayload.count),
+            smallPayload
+        )
+
+        // 4. Exact maxBytes boundary & oversize
+        XCTAssertEqual(
+            try StudioThemePackage.readBoundedImportFile(at: smallFile, maxBytes: smallPayload.count),
+            smallPayload
+        )
+        assertThrowsImportFileError(
+            .fileTooLarge(maxBytes: smallPayload.count - 1),
+            try StudioThemePackage.readBoundedImportFile(at: smallFile, maxBytes: smallPayload.count - 1),
+            "oversize regular file"
+        )
+
+        // 5. maxBytes == 0 boundary
+        let emptyFile = dir.appendingPathComponent("empty.bin", isDirectory: false)
+        try Data().write(to: emptyFile)
+        XCTAssertEqual(
+            try StudioThemePackage.readBoundedImportFile(at: emptyFile, maxBytes: 0),
+            Data()
+        )
+        let oneByteFile = dir.appendingPathComponent("one.bin", isDirectory: false)
+        try Data([0x42]).write(to: oneByteFile)
+        assertThrowsImportFileError(
+            .fileTooLarge(maxBytes: 0),
+            try StudioThemePackage.readBoundedImportFile(at: oneByteFile, maxBytes: 0),
+            "1-byte file with maxBytes == 0"
+        )
+    }
+
+    func testReadBoundedImportFileRejectsNonRegularInvalidURLsMissingFileAndCancellation() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Directory opened with isDirectory: false -> .nonRegularFile
+        let subDir = dir.appendingPathComponent("subdir", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let dirAsFileURL = URL(fileURLWithPath: subDir.path, isDirectory: false)
+        assertThrowsImportFileError(
+            .nonRegularFile,
+            try StudioThemePackage.readBoundedImportFile(at: dirAsFileURL, maxBytes: 1024),
+            "directory path must fail with .nonRegularFile"
+        )
+
+        // 2. Non-blocking FIFO -> .nonRegularFile (must not hang)
+        let fifoURL = dir.appendingPathComponent("named.fifo", isDirectory: false)
+        XCTAssertEqual(fifoURL.path.withCString { Darwin.mkfifo($0, 0o600) }, 0)
+        assertThrowsImportFileError(
+            .nonRegularFile,
+            try StudioThemePackage.readBoundedImportFile(at: fifoURL, maxBytes: 1024),
+            "FIFO must fail immediately with .nonRegularFile"
+        )
+
+        // 3. Invalid URLs & negative maxBytes -> .invalidURL
+        let validFile = dir.appendingPathComponent("valid.bin", isDirectory: false)
+        try Data([1, 2, 3]).write(to: validFile)
+        assertThrowsImportFileError(
+            .invalidURL,
+            try StudioThemePackage.readBoundedImportFile(at: validFile, maxBytes: -1),
+            "negative maxBytes"
+        )
+        assertThrowsImportFileError(
+            .invalidURL,
+            try StudioThemePackage.readBoundedImportFile(at: subDir, maxBytes: 1024),
+            "directory URL with hasDirectoryPath"
+        )
+        assertThrowsImportFileError(
+            .invalidURL,
+            try StudioThemePackage.readBoundedImportFile(
+                at: try XCTUnwrap(URL(string: "https://example.com/a.halotheme")),
+                maxBytes: 1024
+            ),
+            "non-file URL"
+        )
+        assertThrowsImportFileError(
+            .invalidURL,
+            try StudioThemePackage.readBoundedImportFile(
+                at: try XCTUnwrap(URL(string: "file:///tmp/evil%00.halotheme")),
+                maxBytes: 1024
+            ),
+            "percent-encoded NUL URL"
+        )
+        assertThrowsImportFileError(
+            .invalidURL,
+            try StudioThemePackage.readBoundedImportFile(
+                at: URL(fileURLWithPath: "/tmp/evil\0.halotheme", isDirectory: false),
+                maxBytes: 1024
+            ),
+            "literal NUL URL"
+        )
+        assertThrowsImportFileError(
+            .invalidURL,
+            try StudioThemePackage.readBoundedImportFile(
+                at: try XCTUnwrap(URL(string: "file://")),
+                maxBytes: 1024
+            ),
+            "empty file:// URL"
+        )
+
+        // 4. Missing file -> .readFailed(ENOENT)
+        let missingURL = dir.appendingPathComponent("does-not-exist.halotheme", isDirectory: false)
+        assertThrowsImportFileError(
+            .readFailed(ENOENT),
+            try StudioThemePackage.readBoundedImportFile(at: missingURL, maxBytes: 1024),
+            "missing file must fail with ENOENT"
+        )
+
+        // 5. Pre-cancelled throws CancellationError immediately
+        XCTAssertThrowsError(
+            try StudioThemePackage.readBoundedImportFile(
+                at: missingURL,
+                maxBytes: 1024,
+                isCancelled: { true }
+            )
+        ) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+
+        // 6. Mid-loop cancellation on a multi-chunk (>128 KiB) file throws CancellationError
+        let multiChunkFile = dir.appendingPathComponent("cancel-mid-read.bin", isDirectory: false)
+        let payload = Data(repeating: 0x5A, count: 192 * 1024)
+        try payload.write(to: multiChunkFile)
+        var checks = 0
+        XCTAssertThrowsError(
+            try StudioThemePackage.readBoundedImportFile(
+                at: multiChunkFile,
+                maxBytes: payload.count,
+                isCancelled: {
+                    checks += 1
+                    // Allow entry check (1), pre-open check (2), and first 64 KiB chunk (3),
+                    // then cancel on the second read chunk iteration (4).
+                    return checks >= 4
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is CancellationError, "Expected mid-loop CancellationError, got \(error)")
+        }
+        XCTAssertEqual(checks, 4)
     }
 }

@@ -5565,4 +5565,152 @@ final class GridStateTests: XCTestCase {
         "Studio".forEach { state.appendSearch($0) }
         XCTAssertEqual(state.searchQuery, "Visual Studio")
     }
+
+    // MARK: - Batch 286 / Wave-128: scanInstalledApps case-insensitive dedup, isFileURL, two-phase traversal
+
+    func test_scanInstalledApps_excludesSelfCaseInsensitively() throws {
+        let root = try makeTempScanRoot()
+
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Halo.app", isDirectory: true),
+            bundleID: "com.halo.launcher",
+            displayName: "Halo"
+        )
+        try createFakeAppBundle(
+            at: root.appendingPathComponent("Alpha.app", isDirectory: true),
+            bundleID: "com.test.scan.alpha",
+            displayName: "Alpha"
+        )
+
+        let excludedMixedCase = GridState.scanInstalledApps(
+            in: [root],
+            excludingBundleID: "com.halo.Launcher"
+        )
+        XCTAssertEqual(excludedMixedCase.map(\.bundleID), ["com.test.scan.alpha"])
+
+        let excludedUpperTrimmed = GridState.scanInstalledApps(
+            in: [root],
+            excludingBundleID: "  COM.HALO.LAUNCHER \n"
+        )
+        XCTAssertEqual(excludedUpperTrimmed.map(\.bundleID), ["com.test.scan.alpha"])
+    }
+
+    func test_scanInstalledApps_deduplicatesCaseVariantBundleIDsPreservingFirstCasing() throws {
+        let primaryDir = try makeTempScanRoot()
+        let secondaryDir = try makeTempScanRoot()
+
+        let primaryURL = primaryDir.appendingPathComponent("ExampleApp.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: primaryURL,
+            bundleID: "com.example.App",
+            displayName: "Primary Example"
+        )
+        let lowerDuplicateURL = secondaryDir.appendingPathComponent("ExampleCopy.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: lowerDuplicateURL,
+            bundleID: "com.example.app",
+            displayName: "Secondary Example"
+        )
+        let extraUpperDuplicateURL = secondaryDir.appendingPathComponent("ExampleExtra.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: extraUpperDuplicateURL,
+            bundleID: "COM.EXAMPLE.APP",
+            displayName: "Extra Example"
+        )
+
+        let scanned = GridState.scanInstalledApps(
+            in: [primaryDir, secondaryDir],
+            additionalAppURLs: [extraUpperDuplicateURL],
+            excludingBundleID: nil
+        )
+        XCTAssertEqual(scanned.count, 1)
+        XCTAssertEqual(scanned.first?.bundleID, "com.example.App", "winning bundle's original casing must be preserved")
+        XCTAssertEqual(scanned.first?.name, "Primary Example")
+        XCTAssertEqual(scanned.first?.url.standardizedFileURL, primaryURL.standardizedFileURL)
+    }
+
+    func test_scanInstalledApps_ignoresNonFileURLsInAdditionalAppURLs() throws {
+        let localDir = try makeTempScanRoot()
+        let realAppURL = localDir.appendingPathComponent("RemoteLookalike.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: realAppURL,
+            bundleID: "com.test.nonfile.lookalike",
+            displayName: "Lookalike"
+        )
+
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "example.com"
+        components.path = realAppURL.path
+        let nonFileURL = try XCTUnwrap(components.url)
+
+        XCTAssertFalse(nonFileURL.isFileURL)
+        XCTAssertEqual(nonFileURL.pathExtension.lowercased(), "app")
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: nonFileURL.path),
+            "precondition: non-file URL's .path resolves to an existing local .app bundle"
+        )
+
+        let scanned = GridState.scanInstalledApps(
+            in: [],
+            additionalAppURLs: [nonFileURL],
+            excludingBundleID: nil
+        )
+        XCTAssertTrue(scanned.isEmpty, "non-file URLs must never be collected as local apps")
+    }
+
+    func test_scanInstalledApps_twoPhaseTraversalPrefersTopLevelBundleOverLexicallyEarlierSubdir() throws {
+        let root = try makeTempScanRoot()
+
+        let backupsDir = root.appendingPathComponent("AAA_Backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+        let nestedFooURL = backupsDir.appendingPathComponent("Foo.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: nestedFooURL,
+            bundleID: "com.example.foo",
+            displayName: "Backup Foo"
+        )
+
+        let topLevelFooURL = root.appendingPathComponent("Foo.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: topLevelFooURL,
+            bundleID: "com.example.Foo",
+            displayName: "Official Foo"
+        )
+
+        // Also verify depth-1 beats depth-2 when a depth-2 folder sorts lexically earlier.
+        let deepNestedDir = backupsDir.appendingPathComponent("AAA_Archive", isDirectory: true)
+        try FileManager.default.createDirectory(at: deepNestedDir, withIntermediateDirectories: true)
+        let deepBarURL = deepNestedDir.appendingPathComponent("Bar.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: deepBarURL,
+            bundleID: "com.example.bar",
+            displayName: "Archived Bar"
+        )
+        let depthOneBarURL = backupsDir.appendingPathComponent("Bar.app", isDirectory: true)
+        try createFakeAppBundle(
+            at: depthOneBarURL,
+            bundleID: "com.example.Bar",
+            displayName: "Current Bar"
+        )
+
+        XCTAssertLessThan(
+            backupsDir.path(percentEncoded: false),
+            topLevelFooURL.path(percentEncoded: false),
+            "precondition: AAA_Backups must sort lexically before Foo.app"
+        )
+
+        let scanned = GridState.scanInstalledApps(in: [root], excludingBundleID: nil)
+        XCTAssertEqual(scanned.count, 2)
+
+        let foo = try XCTUnwrap(scanned.first(where: { $0.bundleID.lowercased() == "com.example.foo" }))
+        XCTAssertEqual(foo.url.standardizedFileURL, topLevelFooURL.standardizedFileURL)
+        XCTAssertEqual(foo.name, "Official Foo")
+        XCTAssertEqual(foo.bundleID, "com.example.Foo")
+
+        let bar = try XCTUnwrap(scanned.first(where: { $0.bundleID.lowercased() == "com.example.bar" }))
+        XCTAssertEqual(bar.url.standardizedFileURL, depthOneBarURL.standardizedFileURL)
+        XCTAssertEqual(bar.name, "Current Bar")
+        XCTAssertEqual(bar.bundleID, "com.example.Bar")
+    }
 }

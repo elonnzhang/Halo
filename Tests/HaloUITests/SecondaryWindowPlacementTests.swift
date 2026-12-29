@@ -3317,6 +3317,43 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 8, "Truth table must cover all 8 combinations")
     }
 
+    func test_settingsWindowVisibilityPolicy_canInitiateDoctorCleanup_exhaustive32TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    for isApplyingCleanup in [false, true] {
+                        for isScanning in [false, true] {
+                            let mask = (isWindowOpen ? 16 : 0)
+                                | (isMiniaturized ? 8 : 0)
+                                | (isSystemSuspended ? 4 : 0)
+                                | (isApplyingCleanup ? 2 : 0)
+                                | (isScanning ? 1 : 0)
+                            seenMasks.insert(mask)
+                            let expected = isWindowOpen
+                                && !isMiniaturized
+                                && !isSystemSuspended
+                                && !isApplyingCleanup
+                                && !isScanning
+                            XCTAssertEqual(
+                                SettingsWindowVisibilityPolicy.canInitiateDoctorCleanup(
+                                    isWindowOpen: isWindowOpen,
+                                    isMiniaturized: isMiniaturized,
+                                    isSystemSuspended: isSystemSuspended,
+                                    isApplyingCleanup: isApplyingCleanup,
+                                    isScanning: isScanning
+                                ),
+                                expected,
+                                "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) applying=\(isApplyingCleanup) scanning=\(isScanning)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {
