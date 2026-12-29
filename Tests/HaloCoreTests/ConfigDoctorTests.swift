@@ -1727,4 +1727,53 @@ final class ConfigDoctorTests: XCTestCase {
         XCTAssertEqual(probedBundleIDs, ["com.apple.Finder"])
         XCTAssertEqual(probedPaths, ["/missing/one"])
     }
+
+    // MARK: - Sheet Interaction Policy
+
+    func test_sheetInteractionPolicy_canDismissSheet_exhaustiveTruthTable() {
+        var combinationsChecked = 0
+        for isApplyingCleanup in [false, true] {
+            for hasPendingCleanup in [false, true] {
+                combinationsChecked += 1
+                let expected = !isApplyingCleanup && !hasPendingCleanup
+                XCTAssertEqual(
+                    ConfigDoctorSheetInteractionPolicy.canDismissSheet(
+                        isApplyingCleanup: isApplyingCleanup,
+                        hasPendingCleanup: hasPendingCleanup
+                    ),
+                    expected,
+                    "Mismatch for isApplyingCleanup=\(isApplyingCleanup), hasPendingCleanup=\(hasPendingCleanup)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 4)
+    }
+
+    func test_sheetInteractionPolicy_canRescan_exhaustiveTruthTable() {
+        var combinationsChecked = 0
+        for canRunDoctorScan in [false, true] {
+            for isScanning in [false, true] {
+                for isApplyingCleanup in [false, true] {
+                    for hasPendingCleanup in [false, true] {
+                        combinationsChecked += 1
+                        let expected = canRunDoctorScan
+                            && !isScanning
+                            && !isApplyingCleanup
+                            && !hasPendingCleanup
+                        XCTAssertEqual(
+                            ConfigDoctorSheetInteractionPolicy.canRescan(
+                                canRunDoctorScan: canRunDoctorScan,
+                                isScanning: isScanning,
+                                isApplyingCleanup: isApplyingCleanup,
+                                hasPendingCleanup: hasPendingCleanup
+                            ),
+                            expected,
+                            "Mismatch for canRunDoctorScan=\(canRunDoctorScan), isScanning=\(isScanning), isApplyingCleanup=\(isApplyingCleanup), hasPendingCleanup=\(hasPendingCleanup)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 16)
+    }
 }

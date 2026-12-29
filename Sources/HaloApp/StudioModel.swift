@@ -315,18 +315,32 @@ final class StudioModel: ObservableObject {
     @Published var immersive = false {
         didSet { if immersive != oldValue { wheel.phase = .idle } }
     }
-    @Published var toolSheet = false
+    @Published var toolSheet = false {
+        didSet {
+            if oldValue, !toolSheet {
+                recoverDeletedProfileAfterOverlayDismissal()
+            }
+        }
+    }
     @Published var isPresentingModalPanel: Bool = false {
         didSet {
-            if oldValue, !isPresentingModalPanel, isWindowOpen,
-               !saving,
-               !prefs.profiles.contains(where: { $0.id == profileID }) {
-                if isMiniaturized || isSystemSuspended {
-                    noteDeferredSlotRefresh()
-                } else {
-                    selectProfile(prefs.activeProfileID)
-                }
+            if oldValue, !isPresentingModalPanel {
+                recoverDeletedProfileAfterOverlayDismissal()
             }
+        }
+    }
+
+    private func recoverDeletedProfileAfterOverlayDismissal() {
+        guard !toolSheet,
+              !isPresentingModalPanel,
+              isWindowOpen,
+              !saving,
+              !prefs.profiles.contains(where: { $0.id == profileID })
+        else { return }
+        if isMiniaturized || isSystemSuspended {
+            noteDeferredSlotRefresh()
+        } else {
+            selectProfile(prefs.activeProfileID)
         }
     }
     private struct ActiveWidgetDrag: Equatable {
@@ -490,7 +504,10 @@ final class StudioModel: ObservableObject {
     /// Explicit selection reveals an app outside a shortened preview. Resizing
     /// the preview itself keeps the current selection and the requested size.
     func selectPetal(_ id: String) {
-        guard !loading, !saving, !immersive, profileUniqueApps.contains(where: { $0.bundleID == id }) else { return }
+        guard StudioWindowLifecyclePolicy.canNavigatePetal(
+            isImmersive: immersive,
+            canEditDraft: canEditDraftLive
+        ), profileUniqueApps.contains(where: { $0.bundleID == id }) else { return }
         endNonWidgetGesture()
         showHandles = false
         selectedAppID = id
@@ -502,7 +519,10 @@ final class StudioModel: ObservableObject {
 
     /// Cycles through the profile's unique apps, wrapping at both ends.
     func stepPetal(forward: Bool) {
-        guard !loading, !saving else { return }
+        guard StudioWindowLifecyclePolicy.canNavigatePetal(
+            isImmersive: immersive,
+            canEditDraft: canEditDraftLive
+        ) else { return }
         let apps = profileUniqueApps
         guard apps.count > 1, let selectedID,
               let index = apps.firstIndex(where: { $0.bundleID == selectedID }) else { return }
@@ -511,6 +531,10 @@ final class StudioModel: ObservableObject {
     }
 
     func finishPetalEditing() {
+        guard StudioWindowLifecyclePolicy.canNavigatePetal(
+            isImmersive: immersive,
+            canEditDraft: canEditDraftLive
+        ) else { return }
         endNonWidgetGesture()
         showHandles = false
         tab = .wheel
@@ -573,11 +597,33 @@ final class StudioModel: ObservableObject {
         selectProfile(id)
     }
 
-    func selectProfile(_ id: UUID) {
-        guard StudioWindowLifecyclePolicy.canSelectProfile(
+    var canSelectProfile: Bool {
+        StudioWindowLifecyclePolicy.canSelectProfile(
             isSaving: saving,
-            isPresentingModalPanel: isPresentingModalPanel
-        ), let profile = prefs.profiles.first(where: { $0.id == id }) else { return }
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: false,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        )
+    }
+
+    private var canSelectProfileLive: Bool {
+        StudioWindowLifecyclePolicy.canSelectProfile(
+            isSaving: saving,
+            isPresentingModalPanel: isPresentingModalPanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isToolSheetPresented: toolSheet
+        )
+    }
+
+    func selectProfile(_ id: UUID) {
+        guard canSelectProfileLive,
+              let profile = prefs.profiles.first(where: { $0.id == id }) else { return }
         if profileID == id, loadedProfiles.contains(id), !loading {
             return
         }
@@ -711,10 +757,7 @@ final class StudioModel: ObservableObject {
         guard needsSlotRefreshOnResume || profileMissing else { return }
 
         if profileMissing {
-            if StudioWindowLifecyclePolicy.canSelectProfile(
-                isSaving: saving,
-                isPresentingModalPanel: isPresentingModalPanel
-            ) {
+            if canSelectProfileLive {
                 needsSlotRefreshOnResume = false
                 selectProfile(prefs.activeProfileID)
             }

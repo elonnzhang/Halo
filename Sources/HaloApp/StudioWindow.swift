@@ -343,8 +343,8 @@ private struct StudioEditor: View {
                 if !model.immersive {
                     StudioInspector(
                         model: model,
-                        escapeEnabled: !composerFocused && !composerExpanded,
-                        petalShortcutsEnabled: !composerFocused
+                        escapeEnabled: !composerFocused && !composerExpanded && model.canEditDraft && !model.generating,
+                        petalShortcutsEnabled: !composerFocused && model.canEditDraft
                     ).frame(width: 324)
                 }
             }
@@ -356,7 +356,11 @@ private struct StudioEditor: View {
         .sheet(isPresented: $model.toolSheet) { StudioToolSettings(tools: model.tools, model: model) }
         .onExitCommand(perform: handleEscape)
         .background {
-            if !composerFocused && (model.immersive || model.generating || composerExpanded) {
+            if StudioWindowLifecyclePolicy.canHandleParentEscape(
+                isToolSheetPresented: model.toolSheet,
+                isPresentingModalPanel: model.isPresentingModalPanel,
+                hasActiveModalWindow: false
+            ) && !composerFocused && (model.immersive || model.generating || composerExpanded) {
                 Button(action: handleEscape) {
                     Color.clear.frame(width: 1, height: 1)
                 }
@@ -433,6 +437,11 @@ private struct StudioEditor: View {
     }
 
     private func handleEscape() {
+        guard StudioWindowLifecyclePolicy.canHandleParentEscape(
+            isToolSheetPresented: model.toolSheet,
+            isPresentingModalPanel: model.isPresentingModalPanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else { return }
         if model.immersive { togglePreview() }
         else if model.generating { model.cancel() }
         else if composerFocused { composerFocused = false }
@@ -523,10 +532,6 @@ private struct StudioEditor: View {
     }
 
     private var toolbar: some View {
-        let canSelectProfile = StudioWindowLifecyclePolicy.canSelectProfile(
-            isSaving: model.saving,
-            isPresentingModalPanel: model.isPresentingModalPanel
-        )
         let showEditedPill = StudioWindowLifecyclePolicy.shouldShowEditedPill(
             isLoading: model.loading,
             isDraftModified: model.draft.modified
@@ -548,7 +553,7 @@ private struct StudioEditor: View {
             Picker("Profile", selection: Binding(get: { model.profileID }, set: model.selectProfile)) {
                 ForEach(prefs.profiles) { profile in Text(profile.name).tag(profile.id) }
             }
-            .frame(maxWidth: 230, alignment: .leading).disabled(!canSelectProfile)
+            .frame(maxWidth: 230, alignment: .leading).disabled(!model.canSelectProfile)
             // Keep reserved capsule space in the toolbar so toggling modified
             // state never shifts adjacent controls.
             editedPill
@@ -585,7 +590,8 @@ private struct StudioEditor: View {
                 Button("Revert") { model.set(model.draft.applied) }
                     .disabled(!model.draft.modified || !model.canEditDraft)
                 Button("Apply to profile") { model.apply() }
-                    .compatGlassProminentButtonStyle().keyboardShortcut("s")
+                    .compatGlassProminentButtonStyle()
+                    .keyboardShortcut((!composerFocused && model.canApplyTheme) ? KeyboardShortcut("s") : nil)
                     .disabled(!model.draft.modified || !model.canApplyTheme)
             }
             .compatGlassButtonStyle()

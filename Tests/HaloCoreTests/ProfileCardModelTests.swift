@@ -907,4 +907,74 @@ final class ProfileCardModelTests: XCTestCase {
         XCTAssertEqual(expandedModel.populatedCount, 3)
         XCTAssertEqual(expandedModel.slots.compactMap(\.displayName), ["Safari", "Notes", "Terminal"])
     }
+
+    // MARK: - Sheet Modal & Export Initiation Policies
+
+    func test_canDismissSheet_exhaustiveTruthTable() {
+        var combinationsChecked = 0
+        for isPresentingSavePanel in [false, true] {
+            combinationsChecked += 1
+            let expected = !isPresentingSavePanel
+            XCTAssertEqual(
+                ProfileCardModel.canDismissSheet(isPresentingSavePanel: isPresentingSavePanel),
+                expected,
+                "Mismatch for isPresentingSavePanel=\(isPresentingSavePanel)"
+            )
+        }
+        XCTAssertEqual(combinationsChecked, 2)
+    }
+
+    func test_canMutatePreviewOptions_exhaustiveTruthTable() {
+        var combinationsChecked = 0
+        for isPresentingSavePanel in [false, true] {
+            combinationsChecked += 1
+            let expected = !isPresentingSavePanel
+            XCTAssertEqual(
+                ProfileCardModel.canMutatePreviewOptions(isPresentingSavePanel: isPresentingSavePanel),
+                expected,
+                "Mismatch for isPresentingSavePanel=\(isPresentingSavePanel)"
+            )
+        }
+        XCTAssertEqual(combinationsChecked, 2)
+    }
+
+    func test_canInitiateSavePNG_exhaustiveTruthTable() {
+        var combinationsChecked = 0
+        for isWindowOpen in [false, true] {
+            for isSheetVisible in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        for hasActiveModalWindow in [false, true] {
+                            for isPresentingSavePanel in [false, true] {
+                                for isExportBusy in [false, true] {
+                                    combinationsChecked += 1
+                                    let expected = isWindowOpen
+                                        && isSheetVisible
+                                        && !isMiniaturized
+                                        && !isSystemSuspended
+                                        && !hasActiveModalWindow
+                                        && !isPresentingSavePanel
+                                        && !isExportBusy
+                                    XCTAssertEqual(
+                                        ProfileCardModel.canInitiateSavePNG(
+                                            isWindowOpen: isWindowOpen,
+                                            isSheetVisible: isSheetVisible,
+                                            isMiniaturized: isMiniaturized,
+                                            isSystemSuspended: isSystemSuspended,
+                                            hasActiveModalWindow: hasActiveModalWindow,
+                                            isPresentingSavePanel: isPresentingSavePanel,
+                                            isExportBusy: isExportBusy
+                                        ),
+                                        expected,
+                                        "Mismatch for isWindowOpen=\(isWindowOpen), isSheetVisible=\(isSheetVisible), isMiniaturized=\(isMiniaturized), isSystemSuspended=\(isSystemSuspended), hasActiveModalWindow=\(hasActiveModalWindow), isPresentingSavePanel=\(isPresentingSavePanel), isExportBusy=\(isExportBusy)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 128)
+    }
 }

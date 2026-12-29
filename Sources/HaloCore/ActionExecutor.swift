@@ -219,3 +219,67 @@ public struct ActionExecutor: Sendable {
         value.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7F }
     }
 }
+
+/// Pure interaction policy for `ActionEditorSheet`, keeping dismiss, submit,
+/// folder-picker, Accessibility-grant, and draft-editing controls strictly
+/// aligned while an async AppleScript test (`isTesting`) or `NSOpenPanel`
+/// (`isChoosingFolder`) is active, or when the host window is closed,
+/// miniaturized, or system-suspended.
+public enum ActionEditorInteractionPolicy {
+    public static func canDismissSheet(
+        hasFinished: Bool,
+        isTesting: Bool,
+        isChoosingFolder: Bool
+    ) -> Bool {
+        !hasFinished && !isTesting && !isChoosingFolder
+    }
+
+    public static func canSubmitSheet(
+        hasFinished: Bool,
+        isValid: Bool,
+        isTesting: Bool,
+        isChoosingFolder: Bool
+    ) -> Bool {
+        !hasFinished && isValid && !isTesting && !isChoosingFolder
+    }
+
+    public static func canChooseFolder(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasFinished: Bool,
+        isTesting: Bool,
+        isChoosingFolder: Bool
+    ) -> Bool {
+        isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasFinished
+            && !isTesting
+            && !isChoosingFolder
+    }
+
+    public static func canGrantAccessibility(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasFinished: Bool,
+        isTesting: Bool,
+        isChoosingFolder: Bool
+    ) -> Bool {
+        isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasFinished
+            && !isTesting
+            && !isChoosingFolder
+    }
+
+    public static func canEditDraftControls(
+        hasFinished: Bool,
+        isTesting: Bool,
+        isChoosingFolder: Bool
+    ) -> Bool {
+        !hasFinished && !isTesting && !isChoosingFolder
+    }
+}

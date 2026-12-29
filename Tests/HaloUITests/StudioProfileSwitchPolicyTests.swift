@@ -633,4 +633,166 @@ final class StudioProfileSwitchPolicyTests: XCTestCase {
             StudioWindowLifecyclePolicy.shouldPublishApplyMessage(isWindowOpen: true)
         )
     }
+
+    // MARK: - canSelectProfile (128-case truth table & defaults)
+
+    func test_canSelectProfile_exhaustive128CombinationTruthTableAndDefaults() {
+        // Default arguments (`hasActiveModalWindow: false`, `isWindowOpen: true`,
+        // `isMiniaturized: false`, `isSystemSuspended: false`, `isToolSheetPresented: false`)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canSelectProfile(
+                isSaving: false,
+                isPresentingModalPanel: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canSelectProfile(
+                isSaving: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canSelectProfile(
+                isSaving: false,
+                isPresentingModalPanel: false,
+                isWindowOpen: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canSelectProfile(
+                isSaving: false,
+                isPresentingModalPanel: false,
+                isMiniaturized: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canSelectProfile(
+                isSaving: false,
+                isPresentingModalPanel: false,
+                isSystemSuspended: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canSelectProfile(
+                isSaving: false,
+                isPresentingModalPanel: false,
+                isToolSheetPresented: true
+            )
+        )
+
+        var casesChecked = 0
+        for isSaving in [false, true] {
+            for isPresentingModalPanel in [false, true] {
+                for hasActiveModalWindow in [false, true] {
+                    for isWindowOpen in [false, true] {
+                        for isMiniaturized in [false, true] {
+                            for isSystemSuspended in [false, true] {
+                                for isToolSheetPresented in [false, true] {
+                                    casesChecked += 1
+                                    let expected = !isSaving
+                                        && !isPresentingModalPanel
+                                        && !hasActiveModalWindow
+                                        && isWindowOpen
+                                        && !isMiniaturized
+                                        && !isSystemSuspended
+                                        && !isToolSheetPresented
+                                    XCTAssertEqual(
+                                        StudioWindowLifecyclePolicy.canSelectProfile(
+                                            isSaving: isSaving,
+                                            isPresentingModalPanel: isPresentingModalPanel,
+                                            hasActiveModalWindow: hasActiveModalWindow,
+                                            isWindowOpen: isWindowOpen,
+                                            isMiniaturized: isMiniaturized,
+                                            isSystemSuspended: isSystemSuspended,
+                                            isToolSheetPresented: isToolSheetPresented
+                                        ),
+                                        expected,
+                                        "canSelectProfile mismatch for saving=\(isSaving) modalPanel=\(isPresentingModalPanel) modalWindow=\(hasActiveModalWindow) open=\(isWindowOpen) min=\(isMiniaturized) susp=\(isSystemSuspended) sheet=\(isToolSheetPresented)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 128)
+    }
+
+    // MARK: - canNavigatePetal
+
+    func test_canNavigatePetal_exhaustive4CaseTruthTable() {
+        let cases: [(isImmersive: Bool, canEditDraft: Bool, expected: Bool)] = [
+            (false, false, false),
+            (false, true, true),
+            (true, false, false),
+            (true, true, false),
+        ]
+
+        XCTAssertEqual(cases.count, 4)
+        for entry in cases {
+            XCTAssertEqual(
+                StudioWindowLifecyclePolicy.canNavigatePetal(
+                    isImmersive: entry.isImmersive,
+                    canEditDraft: entry.canEditDraft
+                ),
+                entry.expected,
+                "canNavigatePetal(isImmersive: \(entry.isImmersive), canEditDraft: \(entry.canEditDraft))"
+            )
+        }
+    }
+
+    // MARK: - canHandleParentEscape
+
+    func test_canHandleParentEscape_exhaustive8CaseTruthTableAndDefaults() {
+        // Default argument (`hasActiveModalWindow: false`)
+        XCTAssertTrue(
+            StudioWindowLifecyclePolicy.canHandleParentEscape(
+                isToolSheetPresented: false,
+                isPresentingModalPanel: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canHandleParentEscape(
+                isToolSheetPresented: true,
+                isPresentingModalPanel: false
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canHandleParentEscape(
+                isToolSheetPresented: false,
+                isPresentingModalPanel: true
+            )
+        )
+        XCTAssertFalse(
+            StudioWindowLifecyclePolicy.canHandleParentEscape(
+                isToolSheetPresented: false,
+                isPresentingModalPanel: false,
+                hasActiveModalWindow: true
+            )
+        )
+
+        var casesChecked = 0
+        for isToolSheetPresented in [false, true] {
+            for isPresentingModalPanel in [false, true] {
+                for hasActiveModalWindow in [false, true] {
+                    casesChecked += 1
+                    let expected = !isToolSheetPresented
+                        && !isPresentingModalPanel
+                        && !hasActiveModalWindow
+                    XCTAssertEqual(
+                        StudioWindowLifecyclePolicy.canHandleParentEscape(
+                            isToolSheetPresented: isToolSheetPresented,
+                            isPresentingModalPanel: isPresentingModalPanel,
+                            hasActiveModalWindow: hasActiveModalWindow
+                        ),
+                        expected,
+                        "canHandleParentEscape mismatch for sheet=\(isToolSheetPresented) modalPanel=\(isPresentingModalPanel) modalWindow=\(hasActiveModalWindow)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 8)
+    }
 }

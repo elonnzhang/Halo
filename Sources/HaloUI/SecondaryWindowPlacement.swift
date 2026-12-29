@@ -428,9 +428,37 @@ public enum StudioWindowLifecyclePolicy {
 
     public static func canSelectProfile(
         isSaving: Bool,
-        isPresentingModalPanel: Bool
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool = false,
+        isWindowOpen: Bool = true,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false,
+        isToolSheetPresented: Bool = false
     ) -> Bool {
-        !isSaving && !isPresentingModalPanel
+        !isSaving
+            && canPresentModalPanel(
+                isPresentingModalPanel: isPresentingModalPanel,
+                hasActiveModalWindow: hasActiveModalWindow,
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isToolSheetPresented: isToolSheetPresented
+            )
+    }
+
+    public static func canNavigatePetal(
+        isImmersive: Bool,
+        canEditDraft: Bool
+    ) -> Bool {
+        !isImmersive && canEditDraft
+    }
+
+    public static func canHandleParentEscape(
+        isToolSheetPresented: Bool,
+        isPresentingModalPanel: Bool,
+        hasActiveModalWindow: Bool = false
+    ) -> Bool {
+        !isToolSheetPresented && !isPresentingModalPanel && !hasActiveModalWindow
     }
 
     public static func shouldShowEditedPill(

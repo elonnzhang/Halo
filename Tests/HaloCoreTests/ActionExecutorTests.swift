@@ -626,4 +626,147 @@ final class ActionExecutorTests: XCTestCase {
         }
         XCTAssertNil(fake.openedURL)
     }
+
+    // MARK: - ActionEditorInteractionPolicy
+
+    func test_actionEditorInteractionPolicy_canDismissSheet_exhaustive8Cases() {
+        var casesChecked = 0
+        for hasFinished in [false, true] {
+            for isTesting in [false, true] {
+                for isChoosingFolder in [false, true] {
+                    casesChecked += 1
+                    let expected = !hasFinished && !isTesting && !isChoosingFolder
+                    XCTAssertEqual(
+                        ActionEditorInteractionPolicy.canDismissSheet(
+                            hasFinished: hasFinished,
+                            isTesting: isTesting,
+                            isChoosingFolder: isChoosingFolder
+                        ),
+                        expected,
+                        "canDismissSheet(hasFinished: \(hasFinished), isTesting: \(isTesting), isChoosingFolder: \(isChoosingFolder))"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 8)
+    }
+
+    func test_actionEditorInteractionPolicy_canSubmitSheet_exhaustive16Cases() {
+        var casesChecked = 0
+        for hasFinished in [false, true] {
+            for isValid in [false, true] {
+                for isTesting in [false, true] {
+                    for isChoosingFolder in [false, true] {
+                        casesChecked += 1
+                        let expected = !hasFinished && isValid && !isTesting && !isChoosingFolder
+                        XCTAssertEqual(
+                            ActionEditorInteractionPolicy.canSubmitSheet(
+                                hasFinished: hasFinished,
+                                isValid: isValid,
+                                isTesting: isTesting,
+                                isChoosingFolder: isChoosingFolder
+                            ),
+                            expected,
+                            "canSubmitSheet(hasFinished: \(hasFinished), isValid: \(isValid), isTesting: \(isTesting), isChoosingFolder: \(isChoosingFolder))"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 16)
+    }
+
+    func test_actionEditorInteractionPolicy_canChooseFolder_exhaustive64Cases() {
+        var casesChecked = 0
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    for hasFinished in [false, true] {
+                        for isTesting in [false, true] {
+                            for isChoosingFolder in [false, true] {
+                                casesChecked += 1
+                                let expected = isWindowOpen
+                                    && !isMiniaturized
+                                    && !isSystemSuspended
+                                    && !hasFinished
+                                    && !isTesting
+                                    && !isChoosingFolder
+                                XCTAssertEqual(
+                                    ActionEditorInteractionPolicy.canChooseFolder(
+                                        isWindowOpen: isWindowOpen,
+                                        isMiniaturized: isMiniaturized,
+                                        isSystemSuspended: isSystemSuspended,
+                                        hasFinished: hasFinished,
+                                        isTesting: isTesting,
+                                        isChoosingFolder: isChoosingFolder
+                                    ),
+                                    expected,
+                                    "canChooseFolder(open: \(isWindowOpen), min: \(isMiniaturized), susp: \(isSystemSuspended), finished: \(hasFinished), testing: \(isTesting), choosing: \(isChoosingFolder))"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 64)
+    }
+
+    func test_actionEditorInteractionPolicy_canGrantAccessibility_exhaustive64Cases() {
+        var casesChecked = 0
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    for hasFinished in [false, true] {
+                        for isTesting in [false, true] {
+                            for isChoosingFolder in [false, true] {
+                                casesChecked += 1
+                                let expected = isWindowOpen
+                                    && !isMiniaturized
+                                    && !isSystemSuspended
+                                    && !hasFinished
+                                    && !isTesting
+                                    && !isChoosingFolder
+                                XCTAssertEqual(
+                                    ActionEditorInteractionPolicy.canGrantAccessibility(
+                                        isWindowOpen: isWindowOpen,
+                                        isMiniaturized: isMiniaturized,
+                                        isSystemSuspended: isSystemSuspended,
+                                        hasFinished: hasFinished,
+                                        isTesting: isTesting,
+                                        isChoosingFolder: isChoosingFolder
+                                    ),
+                                    expected,
+                                    "canGrantAccessibility(open: \(isWindowOpen), min: \(isMiniaturized), susp: \(isSystemSuspended), finished: \(hasFinished), testing: \(isTesting), choosing: \(isChoosingFolder))"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 64)
+    }
+
+    func test_actionEditorInteractionPolicy_canEditDraftControls_exhaustive8Cases() {
+        var casesChecked = 0
+        for hasFinished in [false, true] {
+            for isTesting in [false, true] {
+                for isChoosingFolder in [false, true] {
+                    casesChecked += 1
+                    let expected = !hasFinished && !isTesting && !isChoosingFolder
+                    XCTAssertEqual(
+                        ActionEditorInteractionPolicy.canEditDraftControls(
+                            hasFinished: hasFinished,
+                            isTesting: isTesting,
+                            isChoosingFolder: isChoosingFolder
+                        ),
+                        expected,
+                        "canEditDraftControls(hasFinished: \(hasFinished), isTesting: \(isTesting), isChoosingFolder: \(isChoosingFolder))"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 8)
+    }
 }

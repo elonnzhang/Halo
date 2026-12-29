@@ -97,6 +97,41 @@ public struct ProfileCardModel: Equatable, Sendable {
         !isTaskCancelled && isMatchingTaskID && isWindowOpen
     }
 
+    /// Whether the Share Profile Card sheet may be dismissed.
+    /// Locked only while `NSSavePanel` is actively presented so dismissing the
+    /// sheet remains allowed after confirmation while the PNG write finishes.
+    public static func canDismissSheet(
+        isPresentingSavePanel: Bool
+    ) -> Bool {
+        !isPresentingSavePanel
+    }
+
+    /// Whether preview controls (such as theme selection) may be mutated.
+    public static func canMutatePreviewOptions(
+        isPresentingSavePanel: Bool
+    ) -> Bool {
+        !isPresentingSavePanel
+    }
+
+    /// Whether a user-initiated Profile Card PNG save may start.
+    public static func canInitiateSavePNG(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasActiveModalWindow: Bool,
+        isPresentingSavePanel: Bool,
+        isExportBusy: Bool
+    ) -> Bool {
+        isWindowOpen
+            && isSheetVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasActiveModalWindow
+            && !isPresentingSavePanel
+            && !isExportBusy
+    }
+
     /// Whether a user-initiated Profile Card clipboard copy may start.
     /// Disallowed when Settings is closed, miniaturized, or system-suspended,
     /// when the sheet is not visible, or while another export is in flight.

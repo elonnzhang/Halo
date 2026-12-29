@@ -1020,6 +1020,36 @@ struct ConfigDoctorSheet: View {
         isScanning || isApplyingCleanup || !hasCompletedInitialScan
     }
 
+    private var canDismissDoctorSheet: Bool {
+        ConfigDoctorSheetInteractionPolicy.canDismissSheet(
+            isApplyingCleanup: isApplyingCleanup,
+            hasPendingCleanup: pendingCleanup != nil
+        )
+    }
+
+    private var canRescanDoctor: Bool {
+        ConfigDoctorSheetInteractionPolicy.canRescan(
+            canRunDoctorScan: canRunDoctorScan,
+            isScanning: isScanning,
+            isApplyingCleanup: isApplyingCleanup,
+            hasPendingCleanup: pendingCleanup != nil
+        )
+    }
+
+    private var canRescanDoctorLive: Bool {
+        let canScanLive = SettingsWindowVisibilityPolicy.shouldRunDoctorScan(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
+        )
+        return ConfigDoctorSheetInteractionPolicy.canRescan(
+            canRunDoctorScan: canScanLive,
+            isScanning: isScanning,
+            isApplyingCleanup: isApplyingCleanup,
+            hasPendingCleanup: pendingCleanup != nil
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HaloSheetHeader(
@@ -1083,29 +1113,34 @@ struct ConfigDoctorSheet: View {
 
             HaloSheetFooter {
                 Button("Rescan") {
-                    guard !isScanning, !isApplyingCleanup, pendingCleanup == nil else { return }
+                    guard canRescanDoctorLive else { return }
                     lastCleanupCount = nil
                     rescan()
                 }
                 .compatGlassButtonStyle()
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(isScanning || isApplyingCleanup || pendingCleanup != nil)
+                .keyboardShortcut(canRescanDoctor ? KeyboardShortcut("r", modifiers: .command) : nil)
+                .disabled(!canRescanDoctor)
                 .help(Text(verbatim: "\(NSLocalizedString("Rescan", comment: "")) (⌘R)"))
             } trailing: {
-                Button("Done") { dismiss() }
-                    .compatGlassProminentButtonStyle()
-                    .keyboardShortcut(.defaultAction)
+                Button("Done") {
+                    guard canDismissDoctorSheet else { return }
+                    dismiss()
+                }
+                .compatGlassProminentButtonStyle()
+                .disabled(!canDismissDoctorSheet)
+                .keyboardShortcut(canDismissDoctorSheet ? .defaultAction : nil)
             }
         }
         .frame(width: 520, height: 470)
+        .interactiveDismissDisabled(!canDismissDoctorSheet)
         .background {
             Button(action: {
-                guard pendingCleanup == nil else { return }
+                guard canDismissDoctorSheet else { return }
                 dismiss()
             }) {
                 Color.clear.frame(width: 1, height: 1)
             }
-            .keyboardShortcut(pendingCleanup == nil ? .cancelAction : nil)
+            .keyboardShortcut(canDismissDoctorSheet ? .cancelAction : nil)
             .buttonStyle(.plain)
             .allowsHitTesting(false)
             .accessibilityHidden(true)

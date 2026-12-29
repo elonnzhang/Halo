@@ -79,6 +79,32 @@ struct ProfileCardSheet: View {
         isWindowMiniaturized || isSystemSuspended
     }
 
+    private var canDismissProfileCardSheet: Bool {
+        ProfileCardModel.canDismissSheet(isPresentingSavePanel: isPresentingSavePanel)
+    }
+
+    private var canInitiateCopyForUI: Bool {
+        ProfileCardModel.canInitiateClipboardCopy(
+            isWindowOpen: isWindowOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isExportBusy: isExportBusy || isPresentingSavePanel
+        )
+    }
+
+    private var canInitiateSaveForUI: Bool {
+        ProfileCardModel.canInitiateSavePNG(
+            isWindowOpen: isWindowOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasActiveModalWindow: false,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isExportBusy: isExportBusy
+        )
+    }
+
     private let previewWidth: CGFloat = 672
     private var previewScale: CGFloat {
         previewWidth / ProfileCardCanvas.cardSize.width
@@ -154,6 +180,7 @@ struct ProfileCardSheet: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .frame(width: 148)
+                .disabled(!ProfileCardModel.canMutatePreviewOptions(isPresentingSavePanel: isPresentingSavePanel))
             }
 
             Divider()
@@ -169,9 +196,13 @@ struct ProfileCardSheet: View {
                     .foregroundStyle(.secondary)
             } trailing: {
                 HStack(spacing: 8) {
-                    Button("Done") { dismiss() }
-                        .compatGlassButtonStyle()
-                        .keyboardShortcut(.cancelAction)
+                    Button("Done") {
+                        guard canDismissProfileCardSheet else { return }
+                        dismiss()
+                    }
+                    .compatGlassButtonStyle()
+                    .disabled(!canDismissProfileCardSheet)
+                    .keyboardShortcut(canDismissProfileCardSheet ? .cancelAction : nil)
 
                     Button {
                         copyCardToClipboard()
@@ -185,8 +216,8 @@ struct ProfileCardSheet: View {
                         }
                     }
                     .compatGlassButtonStyle()
-                    .disabled(isExportBusy || isWindowPaused)
-                    .keyboardShortcut("c", modifiers: .command)
+                    .disabled(!canInitiateCopyForUI)
+                    .keyboardShortcut(canInitiateCopyForUI ? KeyboardShortcut("c", modifiers: .command) : nil)
                     .help(Text(verbatim: "\(NSLocalizedString("Copy Image", comment: "")) (⌘C)"))
 
                     Button {
@@ -202,13 +233,14 @@ struct ProfileCardSheet: View {
                         }
                     }
                     .compatGlassProminentButtonStyle()
-                    .disabled(isExportBusy)
-                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canInitiateSaveForUI)
+                    .keyboardShortcut(canInitiateSaveForUI ? .defaultAction : nil)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }
         }
         .frame(width: previewWidth + 36)
+        .interactiveDismissDisabled(!canDismissProfileCardSheet)
         .onAppear {
             isSheetVisible = true
             isHostWindowOpen = isWindowOpen
@@ -792,7 +824,7 @@ struct ProfileCardSheet: View {
             isSheetVisible: isSheetVisible,
             isMiniaturized: isWindowCurrentlyMiniaturized,
             isSystemSuspended: isWindowCurrentlySystemSuspended,
-            isExportBusy: isExportBusy
+            isExportBusy: isExportBusy || isPresentingSavePanel
         ) else { return }
         let snapshot = makeExportSnapshot()
         let needsRunningScan = needsRunningDockScan
@@ -945,15 +977,15 @@ struct ProfileCardSheet: View {
     }
 
     private func saveCardAsPNG() {
-        guard isWindowCurrentlyOpen,
-              !isExportBusy,
-              ModalAlertPresentationPolicy.canPresentSavePanel(
-                  isPresentingSavePanel: isPresentingSavePanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil,
-                  isSheetVisible: isSheetVisible,
-                  isMiniaturized: isWindowCurrentlyMiniaturized,
-                  isSystemSuspended: isWindowCurrentlySystemSuspended
-              ) else { return }
+        guard ProfileCardModel.canInitiateSavePNG(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowCurrentlyMiniaturized,
+            isSystemSuspended: isWindowCurrentlySystemSuspended,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isExportBusy: isExportBusy
+        ) else { return }
         isSaving = true
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
 

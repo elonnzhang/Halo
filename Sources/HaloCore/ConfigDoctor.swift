@@ -672,3 +672,22 @@ public enum ConfigDoctor {
         return result
     }
 }
+
+/// Pure interaction policy for `ConfigDoctorSheet` dismissal and rescanning.
+public enum ConfigDoctorSheetInteractionPolicy {
+    public static func canDismissSheet(
+        isApplyingCleanup: Bool,
+        hasPendingCleanup: Bool
+    ) -> Bool {
+        !isApplyingCleanup && !hasPendingCleanup
+    }
+
+    public static func canRescan(
+        canRunDoctorScan: Bool,
+        isScanning: Bool,
+        isApplyingCleanup: Bool,
+        hasPendingCleanup: Bool
+    ) -> Bool {
+        canRunDoctorScan && !isScanning && !isApplyingCleanup && !hasPendingCleanup
+    }
+}

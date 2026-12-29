@@ -554,23 +554,24 @@ struct StudioInspector: View {
                 }
                 .pickerStyle(.menu)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(!model.canEditDraft)
                 .help("Choose the app whose petal you want to style")
                 ControlGroup {
                     Button { model.stepPetal(forward: false) } label: {
                         Image(systemName: "chevron.left")
                     }
-                    .keyboardShortcut(petalShortcutsEnabled ? KeyboardShortcut("[", modifiers: .command) : nil)
+                    .keyboardShortcut((petalShortcutsEnabled && model.canEditDraft) ? KeyboardShortcut("[", modifiers: .command) : nil)
                     .help(canStep ? Text("Previous app (⌘[)") : Text("Only one app in this profile"))
                     .accessibilityLabel(Text("Previous app"))
                     Button { model.stepPetal(forward: true) } label: {
                         Image(systemName: "chevron.right")
                     }
-                    .keyboardShortcut(petalShortcutsEnabled ? KeyboardShortcut("]", modifiers: .command) : nil)
+                    .keyboardShortcut((petalShortcutsEnabled && model.canEditDraft) ? KeyboardShortcut("]", modifiers: .command) : nil)
                     .help(canStep ? Text("Next app (⌘])") : Text("Only one app in this profile"))
                     .accessibilityLabel(Text("Next app"))
                 }
                 .fixedSize()
-                .disabled(!canStep)
+                .disabled(!canStep || !model.canEditDraft)
             }
             if !model.selectedPetalIsVisible {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -695,7 +696,8 @@ struct StudioPetalDoneButton: View {
     var body: some View {
         Button("Done", action: model.finishPetalEditing)
             .compatGlassButtonStyle()
-            .keyboardShortcut(escapeEnabled && !model.generating ? .cancelAction : nil)
+            .disabled(!model.canEditDraft)
+            .keyboardShortcut(escapeEnabled && !model.generating && model.canEditDraft ? .cancelAction : nil)
     }
 }
 

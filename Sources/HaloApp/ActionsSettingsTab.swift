@@ -1236,6 +1236,7 @@ struct ActionEditorSheet: View {
                     TextField("Label", text: $label, prompt: Text("Name shown on the Action Arc"))
                         .labelsHidden()
                         .focused($focusedField, equals: .label)
+                        .disabled(!canEditDraftControls)
                         .onSubmit(submitIfValid)
                 }
 
@@ -1249,6 +1250,7 @@ struct ActionEditorSheet: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                    .disabled(!canEditDraftControls)
                     payloadEditor
                 }
 
@@ -1280,11 +1282,12 @@ struct ActionEditorSheet: View {
 
                         if !isTesting, testFeedback == .needsAccessibility {
                             Button("Grant…") {
-                                (NSApp.delegate as? AppDelegate)?.requestAccessibility()
+                                requestAccessibilityFromEditor()
                             }
                             .compatGlassButtonStyle()
                             .controlSize(.small)
                             .fixedSize()
+                            .disabled(!canGrantAccessibility)
                         }
                     }
                     .compatGlassEffectContainer(spacing: 8)
@@ -1300,7 +1303,7 @@ struct ActionEditorSheet: View {
                 HStack(spacing: 8) {
                     Button("Cancel") { cancelEditor() }
                         .compatGlassButtonStyle()
-                        .keyboardShortcut(focusedField == nil ? .cancelAction : nil)
+                        .keyboardShortcut((canCancel && focusedField == nil) ? .cancelAction : nil)
                         .disabled(!canCancel)
                     Button(target.existing == nil
                            ? LocalizedStringKey("Add")
@@ -1309,9 +1312,11 @@ struct ActionEditorSheet: View {
                     }
                     .compatGlassProminentButtonStyle()
                     .keyboardShortcut(
-                        focusedField == .script
-                            ? SwiftUI.KeyboardShortcut(.return, modifiers: .command)
-                            : (focusedField == nil ? .defaultAction : nil)
+                        canSubmit
+                            ? (focusedField == .script
+                                ? SwiftUI.KeyboardShortcut(.return, modifiers: .command)
+                                : (focusedField == nil ? .defaultAction : nil))
+                            : nil
                     )
                     .disabled(!canSubmit)
                 }
@@ -1340,7 +1345,7 @@ struct ActionEditorSheet: View {
             }
         }
         .onExitCommand {
-            guard !didFinish, !isChoosingFolder else { return }
+            guard canCancel else { return }
             if focusedField != nil {
                 focusedField = nil
             } else {
@@ -1616,6 +1621,7 @@ struct ActionEditorSheet: View {
                 TextField("SF Symbol (optional)", text: $symbol, prompt: Text(verbatim: kind.defaultSFSymbol))
                     .labelsHidden()
                     .focused($focusedField, equals: .symbol)
+                    .disabled(!canEditDraftControls)
                     .onSubmit(submitIfValid)
                 Image(systemName: previewName)
                     .frame(width: 24)
@@ -1642,6 +1648,7 @@ struct ActionEditorSheet: View {
                 ForEach(Self.quickPickSymbols) { pick in
                     let isSelected = trimmedSymbol == pick.name
                     Button {
+                        guard canEditDraftControls else { return }
                         symbol = isSelected ? "" : pick.name
                     } label: {
                         Image(systemName: pick.name)
@@ -1665,6 +1672,7 @@ struct ActionEditorSheet: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .disabled(!canEditDraftControls)
                     .help(pick.labelKey)
                     .accessibilityLabel(pick.labelKey)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -1687,12 +1695,33 @@ struct ActionEditorSheet: View {
         clearTestFeedback()
     }
 
+    private func requestAccessibilityFromEditor() {
+        guard canGrantAccessibility,
+              ActionEditorInteractionPolicy.canGrantAccessibility(
+                  isWindowOpen: isWindowOpen && SettingsToastCenter.shared.isHostVisible,
+                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+                  hasFinished: didFinish,
+                  isTesting: isTesting,
+                  isChoosingFolder: isChoosingFolder
+              ),
+              NSApp?.modalWindow == nil
+        else { return }
+        (NSApp.delegate as? AppDelegate)?.requestAccessibility()
+    }
+
     /// Directory-only picker for Open Folder; stores the path with `~`
     /// abbreviated so it stays portable across profile exports.
     private func chooseFolder() {
-        guard !didFinish,
-              isWindowOpen,
-              SettingsToastCenter.shared.isHostVisible,
+        guard canChooseFolder,
+              ActionEditorInteractionPolicy.canChooseFolder(
+                  isWindowOpen: isWindowOpen && SettingsToastCenter.shared.isHostVisible,
+                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+                  hasFinished: didFinish,
+                  isTesting: isTesting,
+                  isChoosingFolder: isChoosingFolder
+              ),
               ModalAlertPresentationPolicy.canPresentSavePanel(
                   isPresentingSavePanel: isChoosingFolder,
                   hasActiveModalWindow: NSApp?.modalWindow != nil,
@@ -1742,10 +1771,11 @@ struct ActionEditorSheet: View {
                     TextField("Folder path", text: $payload, prompt: Text(verbatim: "~/Downloads"))
                         .labelsHidden()
                         .focused($focusedField, equals: .payload)
+                        .disabled(!canEditDraftControls)
                         .onSubmit(submitIfValid)
                     Button("Choose…") { chooseFolder() }
                         .compatGlassButtonStyle()
-                        .disabled(didFinish || isChoosingFolder)
+                        .disabled(!canChooseFolder)
                 }
                 if !trimmedPayload.isEmpty, ActionExecutor.validate(kind: .openFolder, payload: payload) != .valid {
                     Text("Enter a folder path starting with ~/ or /.")
@@ -1763,6 +1793,7 @@ struct ActionEditorSheet: View {
                 TextField("URL", text: $payload, prompt: Text(verbatim: "https://…  vscode://…  obsidian://…"))
                     .labelsHidden()
                     .focused($focusedField, equals: .payload)
+                    .disabled(!canEditDraftControls)
                     .onSubmit(submitIfValid)
                 if !trimmedPayload.isEmpty, ActionExecutor.validate(kind: .openURL, payload: payload) != .valid {
                     if ActionExecutor.hasBlockedURLScheme(payload) {
@@ -1787,6 +1818,7 @@ struct ActionEditorSheet: View {
                 TextField("Keyboard shortcut", text: $payload, prompt: Text("e.g. cmd+n  or  ⌃⌥F"))
                     .labelsHidden()
                     .focused($focusedField, equals: .payload)
+                    .disabled(!canEditDraftControls)
                     .onSubmit(submitIfValid)
                 if !trimmedPayload.isEmpty, let parsed = KeyboardShortcut.parse(payload) {
                     Text("Sends \(parsed.displaySymbols) to the target app. Needs Accessibility permission.")
@@ -1827,6 +1859,7 @@ struct ActionEditorSheet: View {
                 TextField("Run Shortcut", text: $payload, prompt: Text("Shortcut name (e.g. Daily Plan)"))
                     .labelsHidden()
                     .focused($focusedField, equals: .payload)
+                    .disabled(!canEditDraftControls)
                     .onSubmit(submitIfValid)
                 Text("Matches by exact name in the Shortcuts app.")
                     .font(.caption)
@@ -1841,6 +1874,7 @@ struct ActionEditorSheet: View {
                     .font(.system(.body, design: .monospaced))
                     .frame(height: 120)
                     .focused($focusedField, equals: .script)
+                    .disabled(!canEditDraftControls)
                     .accessibilityLabel(Text("AppleScript source"))
                     .padding(6)
                     .background(
@@ -1892,11 +1926,46 @@ struct ActionEditorSheet: View {
         !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && canTest
     }
 
+    private var canEditDraftControls: Bool {
+        ActionEditorInteractionPolicy.canEditDraftControls(
+            hasFinished: didFinish,
+            isTesting: isTesting,
+            isChoosingFolder: isChoosingFolder
+        )
+    }
+
+    private var canChooseFolder: Bool {
+        ActionEditorInteractionPolicy.canChooseFolder(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasFinished: didFinish,
+            isTesting: isTesting,
+            isChoosingFolder: isChoosingFolder
+        )
+    }
+
+    private var canGrantAccessibility: Bool {
+        ActionEditorInteractionPolicy.canGrantAccessibility(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasFinished: didFinish,
+            isTesting: isTesting,
+            isChoosingFolder: isChoosingFolder
+        )
+    }
+
     private var canSubmit: Bool {
         SettingsModalPresentationPolicy.canSubmitSheet(
             isMatchingSheetActive: true,
             hasSubmitted: didFinish,
-            isValid: isValid && !isChoosingFolder
+            isValid: ActionEditorInteractionPolicy.canSubmitSheet(
+                hasFinished: didFinish,
+                isValid: isValid,
+                isTesting: isTesting,
+                isChoosingFolder: isChoosingFolder
+            )
         )
     }
 
@@ -1904,7 +1973,11 @@ struct ActionEditorSheet: View {
         SettingsModalPresentationPolicy.canFinishSheet(
             isMatchingSheetActive: true,
             hasFinished: didFinish
-        ) && !isChoosingFolder
+        ) && ActionEditorInteractionPolicy.canDismissSheet(
+            hasFinished: didFinish,
+            isTesting: isTesting,
+            isChoosingFolder: isChoosingFolder
+        )
     }
 
     private func submitIfValid() {
