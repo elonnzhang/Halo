@@ -804,6 +804,7 @@ final class VisualContactSheetTests: XCTestCase {
                 isDark: mode.isDark,
                 canvasSide: standardCanvas
             )
+            .environment(\.softMistPhaseTimeOverride, 1.5)
             let activeMistView = TileSceneView(
                 state: hoveredState,
                 scenario: .actionArcBaseline,
@@ -811,6 +812,7 @@ final class VisualContactSheetTests: XCTestCase {
                 isDark: mode.isDark,
                 canvasSide: standardCanvas
             )
+            .environment(\.softMistPhaseTimeOverride, 1.5)
 
             let idleMistImage = try renderOffscreenView(
                 idleMistView,

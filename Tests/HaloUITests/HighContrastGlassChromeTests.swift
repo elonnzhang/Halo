@@ -940,4 +940,191 @@ final class HighContrastGlassChromeTests: XCTestCase {
         XCTAssertLessThan(tinted.r, untinted.r - 50, "Non-nil tint must be composited over the fallback fill")
         XCTAssertGreaterThan(tinted.b, tinted.r + 50, "Blue tint should shift fallback toward blue")
     }
+
+    // MARK: - Batch 299: Direct .glassEffect inside GlassEffectContainer rendered contrast tests
+
+    private func renderHostedBitmap<V: View>(
+        _ view: V,
+        size: NSSize,
+        colorScheme: ColorScheme
+    ) throws -> (fittingSize: NSSize, rep: NSBitmapImageRep) {
+        let appearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
+        let appearance = NSAppearance(named: appearanceName)
+        let panel = NSPanel(
+            contentRect: NSRect(origin: NSPoint(x: -2000, y: -2000), size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.appearance = appearance
+
+        let hosting = NSHostingView(rootView: view.environment(\.colorScheme, colorScheme))
+        hosting.appearance = appearance
+        hosting.frame = NSRect(origin: .zero, size: size)
+        panel.contentView = hosting
+        defer {
+            panel.orderOut(nil)
+            panel.contentView = nil
+        }
+
+        panel.orderBack(nil)
+        hosting.layoutSubtreeIfNeeded()
+        hosting.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        hosting.layoutSubtreeIfNeeded()
+        hosting.displayIfNeeded()
+
+        let pixelW = max(1, Int(size.width.rounded()))
+        let pixelH = max(1, Int(size.height.rounded()))
+        let rep = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pixelW,
+                pixelsHigh: pixelH,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .calibratedRGB,
+                bytesPerRow: pixelW * 4,
+                bitsPerPixel: 32
+            )
+        )
+        rep.size = size
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance {
+                hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            }
+        } else {
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        }
+        return (hosting.fittingSize, rep)
+    }
+
+    private func measureForegroundContrast(in rep: NSBitmapImageRep) -> (minLum: Double, maxLum: Double, visiblePixels: Int) {
+        var minLum = Double.greatestFiniteMagnitude
+        var maxLum = -Double.greatestFiniteMagnitude
+        var visiblePixels = 0
+        for y in 0..<rep.pixelsHigh {
+            for x in 0..<rep.pixelsWide {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                guard color.alphaComponent > 0.1 else { continue }
+                visiblePixels += 1
+                let lum = IdentityColor.relativeLuminance(
+                    srgbR: Double(color.redComponent),
+                    srgbG: Double(color.greenComponent),
+                    srgbB: Double(color.blueComponent)
+                )
+                minLum = min(minLum, lum)
+                maxLum = max(maxLum, lum)
+            }
+        }
+        return (minLum, maxLum, visiblePixels)
+    }
+
+    private struct GlassChipRenderHarness: View {
+        let isHighContrast: Bool
+        let isDark: Bool
+        @Namespace private var namespace
+
+        var body: some View {
+            let chrome = WheelChrome(isDark: isDark, highContrast: isHighContrast)
+            let backdrop: Color = isDark ? Color(white: 0.12) : Color(white: 0.88)
+            ZStack {
+                backdrop
+                Text("Safari")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(chrome.labelText)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .modifier(
+                        GlassChipBackground(
+                            namespace: namespace,
+                            slotID: 0,
+                            isPracticeMode: false,
+                            isHighContrast: isHighContrast
+                        )
+                    )
+                    .compatGlassEffectContainer()
+            }
+            .frame(width: 160, height: 56)
+        }
+    }
+
+    func test_glassChipBackground_insideGlassEffectContainer_rendersVisibleForegroundContrast() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        for highContrast in [false, true] {
+            for scheme: ColorScheme in [.dark, .light] {
+                let isDark = scheme == .dark
+                let (fitting, rep) = try renderHostedBitmap(
+                    GlassChipRenderHarness(isHighContrast: highContrast, isDark: isDark),
+                    size: NSSize(width: 160, height: 56),
+                    colorScheme: scheme
+                )
+                XCTAssertGreaterThan(fitting.width, 0)
+                XCTAssertGreaterThan(fitting.height, 0)
+
+                let metrics = measureForegroundContrast(in: rep)
+                XCTAssertGreaterThan(metrics.visiblePixels, 100)
+                let contrastRatio = IdentityColor.wcagContrastRatio(metrics.maxLum, metrics.minLum)
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio,
+                    2.0,
+                    "GlassChipBackground foreground text must remain visibly contrasted inside GlassEffectContainer (hc=\(highContrast), scheme=\(scheme), ratio=\(contrastRatio))"
+                )
+            }
+        }
+    }
+
+    func test_arcWindowCapsule_insideGlassEffectContainer_rendersVisibleForegroundContrast() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let window = AppWindowSummary(id: 42, title: "Workspace — README.md", isMinimized: false)
+        for highContrast in [false, true] {
+            for isSelected in [false, true] {
+                for scheme: ColorScheme in [.dark, .light] {
+                    let isDark = scheme == .dark
+                    let chrome = ArcChipChrome(isDark: isDark, highContrast: highContrast)
+                    let backdrop: Color = isDark ? Color(white: 0.12) : Color(white: 0.88)
+                    let view = ZStack {
+                        backdrop
+                        ArcWindowCapsule(
+                            window: window,
+                            chrome: chrome,
+                            isSelected: isSelected,
+                            action: {}
+                        )
+                        .compatGlassEffectContainer(spacing: ArcWindowShelfLayout.capsuleSpacing)
+                    }
+                    .frame(width: 220, height: 48)
+
+                    let (fitting, rep) = try renderHostedBitmap(
+                        view,
+                        size: NSSize(width: 220, height: 48),
+                        colorScheme: scheme
+                    )
+                    XCTAssertGreaterThan(fitting.width, 0)
+                    XCTAssertGreaterThan(fitting.height, 0)
+
+                    let metrics = measureForegroundContrast(in: rep)
+                    XCTAssertGreaterThan(metrics.visiblePixels, 100)
+                    let contrastRatio = IdentityColor.wcagContrastRatio(metrics.maxLum, metrics.minLum)
+                    XCTAssertGreaterThanOrEqual(
+                        contrastRatio,
+                        2.0,
+                        "ArcWindowCapsule foreground text must remain visibly contrasted inside compatGlassEffectContainer (hc=\(highContrast), selected=\(isSelected), scheme=\(scheme), ratio=\(contrastRatio))"
+                    )
+                }
+            }
+        }
+    }
 }

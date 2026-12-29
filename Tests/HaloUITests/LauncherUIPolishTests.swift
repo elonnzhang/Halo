@@ -2351,4 +2351,102 @@ final class LauncherUIPolishTests: XCTestCase {
         XCTAssertEqual(animateMasks.count, 8)
         XCTAssertEqual(appearanceCases, 16)
     }
+
+    // MARK: - Batch 299: Public CappedWidthLayout(maxWidth: 440) Settings Toast sizing regression
+
+    func test_cappedWidthLayout_440ptToast_hugsShortTextAndClampsLongTextIn700ptContainer() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        final class WidthBox: @unchecked Sendable {
+            var width: CGFloat = 0
+        }
+
+        struct FiniteWidthProbe: Layout {
+            let containerWidth: CGFloat
+            let box: WidthBox
+
+            func sizeThatFits(
+                proposal: ProposedViewSize,
+                subviews: Subviews,
+                cache: inout ()
+            ) -> CGSize {
+                guard let subview = subviews.first else { return .zero }
+                let size = subview.sizeThatFits(
+                    ProposedViewSize(width: containerWidth, height: proposal.height)
+                )
+                box.width = size.width
+                return size
+            }
+
+            func placeSubviews(
+                in bounds: CGRect,
+                proposal: ProposedViewSize,
+                subviews: Subviews,
+                cache: inout ()
+            ) {
+                subviews.first?.place(
+                    at: bounds.origin,
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(bounds.size)
+                )
+            }
+        }
+
+        func measureToastCardWidth(for message: String) -> (fitting: CGFloat, under700Proposal: CGFloat) {
+            let box = WidthBox()
+            let view = FiniteWidthProbe(containerWidth: 700, box: box) {
+                CappedWidthLayout(maxWidth: 440) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(message)
+                            .font(.system(size: 13, weight: .regular))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(width: 18, height: 18)
+                    }
+                    .padding(.leading, 14)
+                    .padding(.trailing, 10)
+                    .padding(.vertical, 9)
+                }
+            }
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: 700, height: 80)
+            hosting.layoutSubtreeIfNeeded()
+            return (hosting.fittingSize.width, box.width)
+        }
+
+        let short = measureToastCardWidth(for: "Copied")
+        XCTAssertGreaterThan(short.fitting, 0)
+        XCTAssertLessThan(
+            short.fitting,
+            160,
+            "Short toast 'Copied' fittingSize must hug text tightly (< 160pt, got \(short.fitting))"
+        )
+        XCTAssertGreaterThan(short.under700Proposal, 0)
+        XCTAssertLessThan(
+            short.under700Proposal,
+            160,
+            "Short toast 'Copied' must not stretch toward 440pt inside a 700pt container (got \(short.under700Proposal))"
+        )
+
+        let longMessage = "Diagnostic log exported to Downloads/Halo-diagnostic-2026-12-29-114219.log and revealed in Finder for sharing with support."
+        let long = measureToastCardWidth(for: longMessage)
+        XCTAssertGreaterThan(long.fitting, short.fitting)
+        XCTAssertLessThanOrEqual(
+            long.fitting,
+            440.5,
+            "Long toast fittingSize must clamp cleanly within 440pt (got \(long.fitting))"
+        )
+        XCTAssertGreaterThan(long.under700Proposal, short.under700Proposal)
+        XCTAssertLessThanOrEqual(
+            long.under700Proposal,
+            440.5,
+            "Long toast inside a 700pt container must clamp cleanly within 440pt (got \(long.under700Proposal))"
+        )
+    }
 }

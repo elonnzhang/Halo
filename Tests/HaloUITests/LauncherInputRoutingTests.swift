@@ -4286,4 +4286,542 @@ final class LauncherInputRoutingTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Hold-to-Summon ALL Launchpad & Wheel ⌘P Modifier Stripping
+
+    func test_wheelKeyRouting_isPlainCommand_exhaustive16CombinationsAndHoldSummonScenarios() {
+        var casesChecked = 0
+        for cmd in [false, true] {
+            for ctrl in [false, true] {
+                for opt in [false, true] {
+                    for shift in [false, true] {
+                        casesChecked += 1
+                        let mods = WheelKeyRouting.EffectiveModifiers(
+                            hasCommand: cmd,
+                            hasControl: ctrl,
+                            hasOption: opt,
+                            hasShift: shift
+                        )
+                        let expected = cmd && !ctrl && !opt && !shift
+                        XCTAssertEqual(
+                            WheelKeyRouting.isPlainCommand(mods),
+                            expected,
+                            "Mismatch for cmd=\(cmd) ctrl=\(ctrl) opt=\(opt) shift=\(shift)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 16)
+
+        // Holding Left `⌥` (double-tap-and-hold) and pressing `⌘P` strips `⌥`,
+        // yielding plain `⌘` so Wheel `⌘P` pin toggling succeeds.
+        let holdOptionPressCmdP = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: [.option]
+        )
+        XCTAssertTrue(WheelKeyRouting.isPlainCommand(holdOptionPressCmdP))
+
+        // Holding `⌥⌘Space` and bumping `P` strips both `⌥` and `⌘`, so
+        // `isPlainCommand` is `false` and no accidental pin toggle fires.
+        let holdOptCmdBumpP = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: [.option, .command]
+        )
+        XCTAssertFalse(WheelKeyRouting.isPlainCommand(holdOptCmdBumpP))
+
+        // Holding double-tap `⌘` and bumping `P` also yields `false`.
+        let holdCmdBumpP = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: [.command]
+        )
+        XCTAssertFalse(WheelKeyRouting.isPlainCommand(holdCmdBumpP))
+
+        // Holding `⌃` and pressing `⌘P` strips `⌃` and succeeds; adding `⇧` blocks it.
+        let holdCtrlPressCmdP = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: true,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: [.control]
+        )
+        XCTAssertTrue(WheelKeyRouting.isPlainCommand(holdCtrlPressCmdP))
+
+        let holdOptionPressCmdShiftP = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: true,
+            heldSummonModifiers: [.option]
+        )
+        XCTAssertFalse(WheelKeyRouting.isPlainCommand(holdOptionPressCmdShiftP))
+    }
+
+    func test_gridKeyRouting_allowsSearchTextInput_exhaustive8Combinations() {
+        var casesChecked = 0
+        for cmd in [false, true] {
+            for ctrl in [false, true] {
+                for opt in [false, true] {
+                    casesChecked += 1
+                    let expected = !cmd && !ctrl && !opt
+                    XCTAssertEqual(
+                        GridKeyRouting.allowsSearchTextInput(
+                            rawHasCommand: cmd,
+                            rawHasControl: ctrl,
+                            rawHasOption: opt
+                        ),
+                        expected,
+                        "Mismatch for rawHasCommand=\(cmd) rawHasControl=\(ctrl) rawHasOption=\(opt)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 8)
+    }
+
+    func test_holdToSummonModifierStripping_allLaunchpadEndToEndRoutingCombinations() {
+        // Scenario 1: Holding Left `⌥` in ALL Launchpad.
+        let heldOption: HotkeyModifiers = [.option]
+        let effectiveOnlyOptionHeld = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: heldOption
+        )
+
+        // Arrow keys step selection cleanly while holding Left `⌥`.
+        for arrowKeyCode: UInt16 in [123, 124, 125, 126] {
+            XCTAssertEqual(
+                GridKeyRouting.classify(
+                    keyCode: arrowKeyCode,
+                    hasCommand: effectiveOnlyOptionHeld.hasCommand,
+                    hasControl: effectiveOnlyOptionHeld.hasControl,
+                    hasOption: effectiveOnlyOptionHeld.hasOption,
+                    hasShift: effectiveOnlyOptionHeld.hasShift,
+                    searchIsEmpty: true
+                ),
+                .stepArrow
+            )
+        }
+
+        // Return / keypad Enter and empty-search Space commit cleanly while holding `⌥`.
+        for commitKeyCode: UInt16 in [36, 76, 49] {
+            XCTAssertEqual(
+                GridKeyRouting.classify(
+                    keyCode: commitKeyCode,
+                    hasCommand: effectiveOnlyOptionHeld.hasCommand,
+                    hasControl: effectiveOnlyOptionHeld.hasControl,
+                    hasOption: effectiveOnlyOptionHeld.hasOption,
+                    hasShift: effectiveOnlyOptionHeld.hasShift,
+                    searchIsEmpty: true
+                ),
+                .commit
+            )
+        }
+
+        // Backspace deletes one character; `⌘⌫` while holding `⌥` clears search.
+        XCTAssertEqual(
+            GridKeyRouting.backspaceAction(
+                hasCommand: effectiveOnlyOptionHeld.hasCommand,
+                hasControl: effectiveOnlyOptionHeld.hasControl,
+                hasOption: effectiveOnlyOptionHeld.hasOption,
+                hasShift: effectiveOnlyOptionHeld.hasShift
+            ),
+            .deleteOne
+        )
+
+        let effectiveOptAndCmd = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: heldOption
+        )
+        XCTAssertEqual(
+            GridKeyRouting.backspaceAction(
+                hasCommand: effectiveOptAndCmd.hasCommand,
+                hasControl: effectiveOptAndCmd.hasControl,
+                hasOption: effectiveOptAndCmd.hasOption,
+                hasShift: effectiveOptAndCmd.hasShift
+            ),
+            .clearAll
+        )
+
+        // ALL Command shortcuts (`⌘P`, `⌘L`, `⌘R`, `⌘Q`) and zoom (`⌘+`/`⌘-`/`⌘0`)
+        // work while holding `⌥`, stripping Option-contaminated `characters` so
+        // `KeyboardLayoutResolver` reads `charactersIgnoringModifiers`.
+        XCTAssertTrue(WheelKeyRouting.isPlainCommand(effectiveOptAndCmd))
+        XCTAssertEqual(
+            KeyboardLayoutResolver.commandShortcutLetter(
+                characters: WheelKeyRouting.commandShortcutCharacters(
+                    characters: "π",
+                    rawHasOption: true,
+                    rawHasControl: false,
+                    effective: effectiveOptAndCmd
+                ),
+                charactersIgnoringModifiers: "p",
+                keyCode: 35
+            ),
+            "p"
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.commandShortcutLetter(
+                characters: WheelKeyRouting.commandShortcutCharacters(
+                    characters: "¬",
+                    rawHasOption: true,
+                    rawHasControl: false,
+                    effective: effectiveOptAndCmd
+                ),
+                charactersIgnoringModifiers: "l",
+                keyCode: 37
+            ),
+            "l"
+        )
+        XCTAssertTrue(
+            effectiveOptAndCmd.hasCommand
+                && !effectiveOptAndCmd.hasOption
+                && !effectiveOptAndCmd.hasControl
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: WheelKeyRouting.commandShortcutCharacters(
+                    characters: "≠",
+                    rawHasOption: true,
+                    rawHasControl: false,
+                    effective: effectiveOptAndCmd
+                ),
+                charactersIgnoringModifiers: "=",
+                keyCode: 24,
+                hasShift: effectiveOptAndCmd.hasShift
+            ),
+            .zoomIn
+        )
+
+        // Holding `⌥` + bare letter (e.g. `q` → `"œ"`, `s` → `"ß"`) is blocked
+        // from search text input and passes through without mutating search.
+        XCTAssertFalse(effectiveOnlyOptionHeld.hasCommand)
+        XCTAssertFalse(
+            GridKeyRouting.allowsSearchTextInput(
+                rawHasCommand: false,
+                rawHasControl: false,
+                rawHasOption: true
+            )
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedModifierOutcome(
+                hasCommand: false,
+                hasControl: false,
+                hasOption: true,
+                hasShift: false
+            ),
+            .passThrough
+        )
+
+        // Scenario 2: Holding `⌥⌘` (from `⌥⌘Space` summon) in ALL Launchpad.
+        let heldOptCmd: HotkeyModifiers = [.option, .command]
+        let effectiveOptCmdHeld = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: heldOptCmd
+        )
+        XCTAssertEqual(
+            GridKeyRouting.classify(
+                keyCode: 124,
+                hasCommand: effectiveOptCmdHeld.hasCommand,
+                hasControl: effectiveOptCmdHeld.hasControl,
+                hasOption: effectiveOptCmdHeld.hasOption,
+                hasShift: effectiveOptCmdHeld.hasShift,
+                searchIsEmpty: true
+            ),
+            .stepArrow
+        )
+        XCTAssertEqual(
+            GridKeyRouting.classify(
+                keyCode: 36,
+                hasCommand: effectiveOptCmdHeld.hasCommand,
+                hasControl: effectiveOptCmdHeld.hasControl,
+                hasOption: effectiveOptCmdHeld.hasOption,
+                hasShift: effectiveOptCmdHeld.hasShift,
+                searchIsEmpty: true
+            ),
+            .commit
+        )
+        XCTAssertEqual(
+            GridKeyRouting.backspaceAction(
+                hasCommand: effectiveOptCmdHeld.hasCommand,
+                hasControl: effectiveOptCmdHeld.hasControl,
+                hasOption: effectiveOptCmdHeld.hasOption,
+                hasShift: effectiveOptCmdHeld.hasShift
+            ),
+            .deleteOne
+        )
+        // Bumping `P`/`Q` while holding `⌥⌘` does not trigger ALL `⌘P`/`⌘Q`
+        // and does not inject search characters.
+        XCTAssertFalse(effectiveOptCmdHeld.hasCommand)
+        XCTAssertFalse(
+            GridKeyRouting.allowsSearchTextInput(
+                rawHasCommand: true,
+                rawHasControl: false,
+                rawHasOption: true
+            )
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedModifierOutcome(
+                hasCommand: true,
+                hasControl: false,
+                hasOption: true,
+                hasShift: false
+            ),
+            .passThrough
+        )
+
+        // Scenario 3: Unrelated system chords (`⌃←`, `⌃Space`, `⌘⇧4`) still pass through.
+        let effectiveOptPlusCtrl = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: true,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: heldOption
+        )
+        XCTAssertEqual(
+            GridKeyRouting.classify(
+                keyCode: 123,
+                hasCommand: effectiveOptPlusCtrl.hasCommand,
+                hasControl: effectiveOptPlusCtrl.hasControl,
+                hasOption: effectiveOptPlusCtrl.hasOption,
+                hasShift: effectiveOptPlusCtrl.hasShift,
+                searchIsEmpty: true
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            GridKeyRouting.classify(
+                keyCode: 49,
+                hasCommand: effectiveOptPlusCtrl.hasCommand,
+                hasControl: effectiveOptPlusCtrl.hasControl,
+                hasOption: effectiveOptPlusCtrl.hasOption,
+                hasShift: effectiveOptPlusCtrl.hasShift,
+                searchIsEmpty: true
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedModifierOutcome(
+                hasCommand: true,
+                hasControl: false,
+                hasOption: false,
+                hasShift: true
+            ),
+            .passThrough
+        )
+    }
+
+    func test_wheelKeyRouting_commandShortcutCharacters_exhaustiveTruthTable() {
+        var casesChecked = 0
+        for rawOpt in [false, true] {
+            for rawCtrl in [false, true] {
+                for effOpt in [false, true] {
+                    for effCtrl in [false, true] {
+                        casesChecked += 1
+                        let effective = WheelKeyRouting.EffectiveModifiers(
+                            hasCommand: true,
+                            hasControl: effCtrl,
+                            hasOption: effOpt,
+                            hasShift: false
+                        )
+                        let expectedStripped = (rawOpt && !effOpt) || (rawCtrl && !effCtrl)
+                        let result = WheelKeyRouting.commandShortcutCharacters(
+                            characters: "x",
+                            rawHasOption: rawOpt,
+                            rawHasControl: rawCtrl,
+                            effective: effective
+                        )
+                        XCTAssertEqual(
+                            result,
+                            expectedStripped ? nil : "x",
+                            "Mismatch for rawOpt=\(rawOpt) rawCtrl=\(rawCtrl) effOpt=\(effOpt) effCtrl=\(effCtrl)"
+                        )
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(casesChecked, 16)
+    }
+
+    func test_wheelKeyRouting_commandShortcutCharacters_stripsContaminatedOptionAndControlAcrossInternationalLayouts() {
+        let strippedCtrlEffective = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: true,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: [.control]
+        )
+        let strippedOptEffective = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: [.option]
+        )
+        let freeHandCmdEffective = WheelKeyRouting.EffectiveModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+
+        // US QWERTY `⌃ + ⌘P`: macOS sends ASCII control character "\u{10}" in `characters`.
+        // Stripping `⌃` clears `characters` so `commandShortcutLetter` resolves `"p"`.
+        let ctrlCmdPChars = WheelKeyRouting.commandShortcutCharacters(
+            characters: "\u{10}",
+            rawHasOption: false,
+            rawHasControl: true,
+            effective: strippedCtrlEffective
+        )
+        XCTAssertNil(ctrlCmdPChars)
+        XCTAssertEqual(
+            KeyboardLayoutResolver.commandShortcutLetter(
+                characters: ctrlCmdPChars,
+                charactersIgnoringModifiers: "p",
+                keyCode: 35
+            ),
+            "p"
+        )
+
+        // French AZERTY `⌥ + ⌘A` (hardware keyCode 12): macOS sends `"æ"` in `characters`.
+        // Stripping `⌥` lets `KeyboardLayoutResolver` read `"a"` from `charactersIgnoringModifiers`
+        // instead of falling back to ANSI keyCode 12 (`"q"`), preventing accidental app quit.
+        let azertyOptCmdAChars = WheelKeyRouting.commandShortcutCharacters(
+            characters: "æ",
+            rawHasOption: true,
+            rawHasControl: false,
+            effective: strippedOptEffective
+        )
+        XCTAssertNil(azertyOptCmdAChars)
+        XCTAssertEqual(
+            KeyboardLayoutResolver.commandShortcutLetter(
+                characters: azertyOptCmdAChars,
+                charactersIgnoringModifiers: "a",
+                keyCode: 12
+            ),
+            "a"
+        )
+
+        // Dvorak `⌥ + ⌘P` (keyCode 15) and `⌥ + ⌘L` (keyCode 35).
+        let dvorakOptCmdPChars = WheelKeyRouting.commandShortcutCharacters(
+            characters: "π",
+            rawHasOption: true,
+            rawHasControl: false,
+            effective: strippedOptEffective
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.commandShortcutLetter(
+                characters: dvorakOptCmdPChars,
+                charactersIgnoringModifiers: "p",
+                keyCode: 15
+            ),
+            "p"
+        )
+        let dvorakOptCmdLChars = WheelKeyRouting.commandShortcutCharacters(
+            characters: "¬",
+            rawHasOption: true,
+            rawHasControl: false,
+            effective: strippedOptEffective
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.commandShortcutLetter(
+                characters: dvorakOptCmdLChars,
+                charactersIgnoringModifiers: "l",
+                keyCode: 35
+            ),
+            "l"
+        )
+
+        // German QWERTZ `⌥ + ⌘L` (`"@"`), `⌥ + ⌘0` (`"}"`), `⌥ + ⌘+` (`"±"`), `⌥ + ⌘-` (`"–"`).
+        XCTAssertEqual(
+            KeyboardLayoutResolver.commandShortcutLetter(
+                characters: WheelKeyRouting.commandShortcutCharacters(
+                    characters: "@",
+                    rawHasOption: true,
+                    rawHasControl: false,
+                    effective: strippedOptEffective
+                ),
+                charactersIgnoringModifiers: "l",
+                keyCode: 37
+            ),
+            "l"
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: WheelKeyRouting.commandShortcutCharacters(
+                    characters: "}",
+                    rawHasOption: true,
+                    rawHasControl: false,
+                    effective: strippedOptEffective
+                ),
+                charactersIgnoringModifiers: "0",
+                keyCode: 29,
+                hasShift: false
+            ),
+            .reset
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: WheelKeyRouting.commandShortcutCharacters(
+                    characters: "±",
+                    rawHasOption: true,
+                    rawHasControl: false,
+                    effective: strippedOptEffective
+                ),
+                charactersIgnoringModifiers: "+",
+                keyCode: 30,
+                hasShift: false
+            ),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: WheelKeyRouting.commandShortcutCharacters(
+                    characters: "–",
+                    rawHasOption: true,
+                    rawHasControl: false,
+                    effective: strippedOptEffective
+                ),
+                charactersIgnoringModifiers: "-",
+                keyCode: 44,
+                hasShift: false
+            ),
+            .zoomOut
+        )
+
+        // Free-hand `Dvorak - QWERTY ⌘` (no stripped `⌥`/`⌃`): preserves `event.characters`
+        // priority so Command-layer `"p"` wins over Dvorak base-layer `"l"` (keyCode 35).
+        let freeHandDvorakQwertyCmdChars = WheelKeyRouting.commandShortcutCharacters(
+            characters: "p",
+            rawHasOption: false,
+            rawHasControl: false,
+            effective: freeHandCmdEffective
+        )
+        XCTAssertEqual(freeHandDvorakQwertyCmdChars, "p")
+        XCTAssertEqual(
+            KeyboardLayoutResolver.commandShortcutLetter(
+                characters: freeHandDvorakQwertyCmdChars,
+                charactersIgnoringModifiers: "l",
+                keyCode: 35
+            ),
+            "p"
+        )
+    }
 }

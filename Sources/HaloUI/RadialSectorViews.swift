@@ -1360,26 +1360,23 @@ struct GlassChipBackground: ViewModifier {
         let isDark = colorScheme == .dark
         let style = Self.chromeStyle(highContrast: isHighContrast, isDark: isDark)
         if #available(macOS 26.0, *) {
+            let shape = Capsule(style: .continuous)
             let rimBase: Color = isDark ? .white : .black
             let rimTop = rimBase.opacity(style.rimTopOpacity)
             let rimBot = rimBase.opacity(style.rimBottomOpacity)
             let backingColor: Color = style.backingIsDark ? .black : .white
             content
                 .background {
-                    ZStack {
-                        Capsule(style: .continuous)
-                            .fill(.clear)
-                            .glassEffect(.regular, in: Capsule(style: .continuous))
-                            .glassEffectID("halo.label.\(slotID)", in: namespace)
-                        if style.glassBackingOpacity > 0 {
-                            Capsule(style: .continuous)
-                                .fill(backingColor.opacity(style.glassBackingOpacity))
-                                .allowsHitTesting(false)
-                        }
+                    if style.glassBackingOpacity > 0 {
+                        shape
+                            .fill(backingColor.opacity(style.glassBackingOpacity))
+                            .allowsHitTesting(false)
                     }
                 }
+                .glassEffect(.regular, in: shape)
+                .glassEffectID("halo.label.\(slotID)", in: namespace)
                 .overlay {
-                    Capsule(style: .continuous)
+                    shape
                         .strokeBorder(
                             LinearGradient(
                                 colors: [rimTop, rimBot],

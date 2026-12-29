@@ -322,16 +322,11 @@ private struct PrimaryPill: View {
                 .padding(.horizontal, 22)
                 .padding(.vertical, 12)
                 .background {
-                    ZStack {
-                        shape
-                            .fill(.clear)
-                            .glassEffect(.regular, in: shape)
-                            .allowsHitTesting(false)
-                        shape
-                            .fill(backingFill)
-                            .allowsHitTesting(false)
-                    }
+                    shape
+                        .fill(backingFill)
+                        .allowsHitTesting(false)
                 }
+                .glassEffect(.regular.interactive(), in: shape)
                 .overlay(
                     shape.strokeBorder(borderColor, lineWidth: 1.5)
                         .allowsHitTesting(false)
@@ -418,10 +413,6 @@ private struct OnboardingGlassButton<Content: View>: View {
                             .background {
                                 ZStack {
                                     Circle()
-                                        .fill(.clear)
-                                        .glassEffect(.regular, in: Circle())
-                                        .allowsHitTesting(false)
-                                    Circle()
                                         .fill(hcBacking)
                                         .allowsHitTesting(false)
                                     if let tint {
@@ -431,6 +422,7 @@ private struct OnboardingGlassButton<Content: View>: View {
                                     }
                                 }
                             }
+                            .glassEffect(.regular.interactive(), in: Circle())
                             .overlay(
                                 Circle()
                                     .strokeBorder(hcBorder, lineWidth: 1.5)
@@ -447,10 +439,6 @@ private struct OnboardingGlassButton<Content: View>: View {
                             .background {
                                 ZStack {
                                     shape
-                                        .fill(.clear)
-                                        .glassEffect(.regular, in: shape)
-                                        .allowsHitTesting(false)
-                                    shape
                                         .fill(hcBacking)
                                         .allowsHitTesting(false)
                                     if let tint {
@@ -460,6 +448,7 @@ private struct OnboardingGlassButton<Content: View>: View {
                                     }
                                 }
                             }
+                            .glassEffect(.regular.interactive(), in: shape)
                             .overlay(
                                 shape
                                     .strokeBorder(hcBorder, lineWidth: 1.5)

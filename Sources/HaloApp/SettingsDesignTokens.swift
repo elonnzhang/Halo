@@ -873,58 +873,55 @@ struct SettingsToastOverlay: View {
             : SettingsLayout.groupStroke
         let shadowOpacity: Double = isIncreasedContrast ? 0.24 : 0.14
 
-        let content = HStack(spacing: 10) {
-            Image(systemName: toast.systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(iconColor(for: toast.tone))
-                .accessibilityHidden(true)
+        let content = CappedWidthLayout(maxWidth: 440) {
+            HStack(spacing: 10) {
+                Image(systemName: toast.systemImage)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(iconColor(for: toast.tone))
+                    .accessibilityHidden(true)
 
-            Text(toast.message)
-                .font(HaloFont.body)
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(toast.message)
+                    .font(HaloFont.body)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            if let actionTitle = toast.actionTitle, toast.action != nil {
-                Button(actionTitle) {
-                    center.performAction()
+                if let actionTitle = toast.actionTitle, toast.action != nil {
+                    Button(actionTitle) {
+                        center.performAction()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
 
-            Button {
-                center.dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(isIncreasedContrast ? .primary : .secondary)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Circle())
+                Button {
+                    center.dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isIncreasedContrast ? .primary : .secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+                .accessibilityLabel(Text("Dismiss"))
             }
-            .buttonStyle(.plain)
-            .help("Dismiss")
-            .accessibilityLabel(Text("Dismiss"))
+            .padding(.leading, 14)
+            .padding(.trailing, 10)
+            .padding(.vertical, 9)
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 10)
-        .padding(.vertical, 9)
-        .frame(maxWidth: 440, alignment: .leading)
 
         if #available(macOS 26.0, *) {
             content
                 .background {
-                    ZStack {
+                    if isIncreasedContrast {
                         shape
-                            .fill(.clear)
-                            .glassEffect(.regular, in: shape)
-                        if isIncreasedContrast {
-                            shape
-                                .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
-                                .allowsHitTesting(false)
-                        }
+                            .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
+                            .allowsHitTesting(false)
                     }
                 }
+                .glassEffect(.regular, in: shape)
                 .overlay(
                     shape.strokeBorder(borderColor, lineWidth: isIncreasedContrast ? 1.5 : 0.75)
                         .allowsHitTesting(false)

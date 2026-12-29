@@ -370,6 +370,22 @@ private enum SoftMistGradient {
     }
 }
 
+// MARK: - Deterministic Phase Override Environment
+
+internal struct SoftMistPhaseTimeOverrideKey: EnvironmentKey {
+    static let defaultValue: TimeInterval? = nil
+}
+
+extension EnvironmentValues {
+    /// Optional fixed timestamp (seconds) that bypasses `TimelineView`'s live
+    /// wall-clock `Date()` inside `SoftMistHaloView` so visual regression tests
+    /// can sample a deterministic breathing pose without wall-clock trough flakes.
+    internal var softMistPhaseTimeOverride: TimeInterval? {
+        get { self[SoftMistPhaseTimeOverrideKey.self] }
+        set { self[SoftMistPhaseTimeOverrideKey.self] = newValue }
+    }
+}
+
 // MARK: - Wheel Aura View
 
 /// Multi-lobe breathing soft-mist aura rendered behind the radial wheel.
@@ -385,6 +401,8 @@ public struct SoftMistHaloView: View {
     public let reduceMotion: Bool
     public let haloDiameter: CGFloat
     public let totalDiameter: CGFloat
+
+    @Environment(\.softMistPhaseTimeOverride) private var phaseTimeOverride
 
     public init(
         identityColor: IdentityColor?,
@@ -436,14 +454,24 @@ public struct SoftMistHaloView: View {
     public var body: some View {
         let resolvedPalette = palette
         let resolvedMetrics = metrics
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
-            let sample = SoftMistBreathingSample.evaluate(
-                at: context.date.timeIntervalSinceReferenceDate,
-                period: SoftMistBreathingSample.defaultWheelPeriod,
-                driftAmplitude: resolvedMetrics.driftAmplitude,
-                animated: shouldAnimate
-            )
-            haloLobes(palette: resolvedPalette, metrics: resolvedMetrics, sample: sample)
+        Group {
+            if let fixedTime = phaseTimeOverride {
+                mistCanvas(
+                    at: fixedTime,
+                    animated: shouldAnimate,
+                    palette: resolvedPalette,
+                    metrics: resolvedMetrics
+                )
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
+                    mistCanvas(
+                        at: context.date.timeIntervalSinceReferenceDate,
+                        animated: shouldAnimate,
+                        palette: resolvedPalette,
+                        metrics: resolvedMetrics
+                    )
+                }
+            }
         }
         .frame(width: totalDiameter, height: totalDiameter)
         // Outer radial safety feather guarantees alpha reaches 0 before the
@@ -465,6 +493,21 @@ public struct SoftMistHaloView: View {
         )
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private func mistCanvas(
+        at time: TimeInterval,
+        animated: Bool,
+        palette: SoftMistPalette,
+        metrics: SoftMistHaloMetrics
+    ) -> some View {
+        let sample = SoftMistBreathingSample.evaluate(
+            at: time,
+            period: SoftMistBreathingSample.defaultWheelPeriod,
+            driftAmplitude: metrics.driftAmplitude,
+            animated: animated
+        )
+        return haloLobes(palette: palette, metrics: metrics, sample: sample)
     }
 
     private func haloLobes(

@@ -511,9 +511,12 @@ final class GridModeController {
     /// Dvorak - QWERTY ⌘ / Colemak / QWERTZ follow the user's real Command
     /// layer keys. Falls back to ANSI hardware keyCodes only when the layout
     /// yields empty or non-ASCII characters (e.g. Cyrillic or non-Latin IME).
-    static func commandShortcutLetter(for event: NSEvent) -> String? {
+    static func commandShortcutLetter(
+        for event: NSEvent,
+        characters: String?
+    ) -> String? {
         KeyboardLayoutResolver.commandShortcutLetter(
-            characters: event.characters,
+            characters: characters,
             charactersIgnoringModifiers: event.charactersIgnoringModifiers,
             keyCode: Int(event.keyCode)
         )
@@ -526,19 +529,28 @@ final class GridModeController {
     /// focus; bare Space does too until a search is under way, after which it
     /// types (app names have spaces). System shortcuts (`⌃Space` IME switch,
     /// `⌘Space`, `⌥Space`, modified Return, and `⌃←`/`⌃→` Spaces) pass through.
-    func handleKeyDown(_ event: NSEvent) -> KeyOutcome {
+    func handleKeyDown(
+        _ event: NSEvent,
+        effectiveModifiers: WheelKeyRouting.EffectiveModifiers? = nil
+    ) -> KeyOutcome {
         let flags = event.modifierFlags
         let keyCode = Int(event.keyCode)
-        let hasCommand = flags.contains(.command)
-        let hasControl = flags.contains(.control)
-        let hasOption = flags.contains(.option)
-        let hasShift = flags.contains(.shift)
+        let rawHasCommand = flags.contains(.command)
+        let rawHasControl = flags.contains(.control)
+        let rawHasOption = flags.contains(.option)
+        let rawHasShift = flags.contains(.shift)
+        let effective = effectiveModifiers ?? WheelKeyRouting.EffectiveModifiers(
+            hasCommand: rawHasCommand,
+            hasControl: rawHasControl,
+            hasOption: rawHasOption,
+            hasShift: rawHasShift
+        )
         switch GridKeyRouting.classify(
             keyCode: event.keyCode,
-            hasCommand: hasCommand,
-            hasControl: hasControl,
-            hasOption: hasOption,
-            hasShift: hasShift,
+            hasCommand: effective.hasCommand,
+            hasControl: effective.hasControl,
+            hasOption: effective.hasOption,
+            hasShift: effective.hasShift,
             searchIsEmpty: !state.gridState.hasActiveSearchQuery
         ) {
         case .commit:
@@ -567,10 +579,10 @@ final class GridModeController {
         // other modified chords (⌃⌫, ⌥⌫, ⌘⇧⌫, …) pass through untouched.
         if keyCode == 51 {
             switch GridKeyRouting.backspaceAction(
-                hasCommand: hasCommand,
-                hasControl: hasControl,
-                hasOption: hasOption,
-                hasShift: hasShift
+                hasCommand: effective.hasCommand,
+                hasControl: effective.hasControl,
+                hasOption: effective.hasOption,
+                hasShift: effective.hasShift
             ) {
             case .clearAll:
                 state.gridState.clearSearch()
@@ -583,10 +595,18 @@ final class GridModeController {
             }
         }
         // Digital Crown keyboard zoom shortcuts: ⌘+ / ⌘- / ⌘0, plus ALL
-        // action shortcuts (⌘L / ⌘P / ⌘R / ⌘Q).
-        if hasCommand {
-            if !hasShift && !hasOption && !hasControl,
-               let letter = Self.commandShortcutLetter(for: event) {
+        // action shortcuts (⌘L / ⌘P / ⌘R / ⌘Q). Uses `effective` so holding
+        // a non-⌘ summon key (e.g. Left `⌥`) does not block ALL ⌘ shortcuts,
+        // while holding `⌥⌘` does not trigger accidental ⌘ shortcuts on bare letters.
+        if effective.hasCommand {
+            let shortcutChars = WheelKeyRouting.commandShortcutCharacters(
+                characters: event.characters,
+                rawHasOption: rawHasOption,
+                rawHasControl: rawHasControl,
+                effective: effective
+            )
+            if WheelKeyRouting.isPlainCommand(effective),
+               let letter = Self.commandShortcutLetter(for: event, characters: shortcutChars) {
                 switch letter {
                 case "l":
                     // ⌘L → toggle Running-Only filter in ALL.
@@ -631,12 +651,12 @@ final class GridModeController {
                     break
                 }
             }
-            if !hasOption && !hasControl,
+            if !effective.hasOption && !effective.hasControl,
                let zoomAction = KeyboardLayoutResolver.gridZoomAction(
-                   characters: event.characters,
+                   characters: shortcutChars,
                    charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                    keyCode: event.keyCode,
-                   hasShift: hasShift
+                   hasShift: effective.hasShift
                ) {
                 switch zoomAction {
                 case .zoomIn:
@@ -652,15 +672,22 @@ final class GridModeController {
         // Unmatched pure ⌘ stays handled so background Halo windows (e.g.
         // Settings) don't receive stray ⌘W / ⌘,; system chords (⌘⇧3/4/5,
         // ⌘⌃Q, ⌘⌥Esc, ⌃1–9, ⌥ chords) pass through instead of being swallowed.
+        // Gate search input on raw modifier flags so holding a summon key like
+        // Left `⌥` + a letter never injects macOS Option glyphs (`œ`, `ß`) into
+        // the search query.
         // Live-key character routing for the remaining keystrokes goes through
         // `characters` (NOT charactersIgnoringModifiers) so ⇧ produces capital
         // letters. Filter to printable ASCII so we don't pollute the query.
-        if hasCommand || hasControl || hasOption {
+        if !GridKeyRouting.allowsSearchTextInput(
+            rawHasCommand: rawHasCommand,
+            rawHasControl: rawHasControl,
+            rawHasOption: rawHasOption
+        ) {
             switch GridKeyRouting.unmatchedModifierOutcome(
-                hasCommand: hasCommand,
-                hasControl: hasControl,
-                hasOption: hasOption,
-                hasShift: hasShift
+                hasCommand: rawHasCommand,
+                hasControl: rawHasControl,
+                hasOption: rawHasOption,
+                hasShift: rawHasShift
             ) {
             case .handled:
                 return .handled

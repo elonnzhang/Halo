@@ -884,6 +884,22 @@ public enum GridKeyRouting {
         !(hasActiveSearch || runningOnlyFilter || isLoading)
     }
 
+    /// Returns `true` only when no raw Command, Control, or Option modifier is
+    /// physically held on the key event.
+    ///
+    /// Even when a hold-to-summon trigger modifier (such as Left `⌥`) is
+    /// stripped for navigation and command shortcuts in ALL Launchpad, macOS
+    /// still composes Option dead-key / symbol glyphs (e.g. `⌥q` → `œ`,
+    /// `⌥s` → `ß`) into `NSEvent.characters`. Gating search text input on raw
+    /// modifiers guarantees held summon keys never pollute the search query.
+    public static func allowsSearchTextInput(
+        rawHasCommand: Bool,
+        rawHasControl: Bool,
+        rawHasOption: Bool
+    ) -> Bool {
+        !rawHasCommand && !rawHasControl && !rawHasOption
+    }
+
     /// Routing policy for unmatched modifier chords in ALL Launchpad after
     /// dedicated ALL shortcuts (`⌘P`, `⌘L`, `⌘R`, `⌘Q`, `⌘+`/`⌘-`/`⌘0`) have
     /// already been evaluated. Pure single-`⌘` stays `.handled` so background
@@ -1160,6 +1176,38 @@ public enum WheelKeyRouting {
             return .passThrough
         }
         return isRepeat ? .swallow : .perform
+    }
+
+    /// Returns `true` when `⌘` is the only active modifier in `modifiers`
+    /// (after stripping any held hold-to-summon trigger modifiers).
+    ///
+    /// Allows Wheel `⌘P` pin toggling while holding a non-`⌘` summon key such
+    /// as double-tap-and-hold Left `⌥`, while preventing accidental pin toggles
+    /// when `⌘` itself is only held as part of the summon chord (e.g. `⌥⌘Space`).
+    public static func isPlainCommand(_ modifiers: EffectiveModifiers) -> Bool {
+        modifiers.hasCommand && !modifiers.hasShift && !modifiers.hasOption && !modifiers.hasControl
+    }
+
+    /// Returns the `characters` string to pass into `KeyboardLayoutResolver`
+    /// when evaluating a `⌘` shortcut after hold-to-summon modifier stripping.
+    ///
+    /// Free-hand shortcuts preserve `NSEvent.characters` untouched so layouts
+    /// like `Dvorak - QWERTY ⌘` honor their Command layer. When a held `⌥` or
+    /// `⌃` summon modifier was stripped, macOS has already contaminated
+    /// `NSEvent.characters` with Control ASCII (`"\u{10}"`) or Option-composed
+    /// symbols (`"æ"`, `"@"`, `"}"`, `"±"`, `"–"`), so returning `nil` lets
+    /// `KeyboardLayoutResolver` resolve directly from
+    /// `charactersIgnoringModifiers` (falling back to ANSI keyCodes only for
+    /// non-Latin/empty IMEs).
+    public static func commandShortcutCharacters(
+        characters: String?,
+        rawHasOption: Bool,
+        rawHasControl: Bool,
+        effective: EffectiveModifiers
+    ) -> String? {
+        let strippedOptionOrControl = (rawHasOption && !effective.hasOption)
+            || (rawHasControl && !effective.hasControl)
+        return strippedOptionOrControl ? nil : characters
     }
 
     /// Guards the Wheel `⌘P` pin toggle against OS key-repeat floods when held

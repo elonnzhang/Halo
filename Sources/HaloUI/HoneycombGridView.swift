@@ -930,10 +930,14 @@ private extension View {
 /// Shrink-to-fit single-child layout that caps width at `maxWidth` without
 /// greedily expanding short content inside `.frame(maxWidth: .infinity)`
 /// containers (unlike SwiftUI's `.frame(maxWidth:)`).
-internal struct CappedWidthLayout: Layout {
-    let maxWidth: CGFloat
+public struct CappedWidthLayout: Layout {
+    public let maxWidth: CGFloat
 
-    func sizeThatFits(
+    public init(maxWidth: CGFloat) {
+        self.maxWidth = maxWidth
+    }
+
+    public func sizeThatFits(
         proposal: ProposedViewSize,
         subviews: Subviews,
         cache: inout ()
@@ -947,7 +951,7 @@ internal struct CappedWidthLayout: Layout {
         return CGSize(width: min(measured.width, limit), height: measured.height)
     }
 
-    func placeSubviews(
+    public func placeSubviews(
         in bounds: CGRect,
         proposal: ProposedViewSize,
         subviews: Subviews,

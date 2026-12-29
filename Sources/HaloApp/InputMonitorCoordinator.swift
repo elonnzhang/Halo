@@ -289,11 +289,14 @@ final class InputMonitorCoordinator {
                 return event
             }
         }
-        // Grid mode: route keystrokes to search + arrow nav. System chords
-        // (⌃Space IME, ⌘Space, ⌃←/⌃→ Spaces, modified Return) pass through.
+        // Grid mode: route keystrokes to search + arrow nav. Forward `effective`
+        // so held hold-to-summon modifiers (e.g. Left `⌥` or `⌥⌘`) do not block
+        // arrow nav, Return/Space commit, Backspace, or ALL ⌘ shortcuts, while
+        // system chords (⌃Space IME, ⌘Space, ⌃←/⌃→ Spaces, modified Return) still
+        // pass through and raw Option chords never inject dead-key glyphs into search.
         // ESC and Tab were handled above.
         if state.isGridMode {
-            switch grid.handleKeyDown(event) {
+            switch grid.handleKeyDown(event, effectiveModifiers: effective) {
             case .commitRequested:
                 guard GridKeyRouting.allowsDiscreteCommit(isRepeat: event.isARepeat) else {
                     return nil
@@ -307,11 +310,17 @@ final class InputMonitorCoordinator {
             }
         }
         // ⌘P → pin / unpin the hovered slot's app in the active profile.
-        // Uses the shared layout-aware shortcut resolver so Dvorak / Colemak /
-        // AZERTY / QWERTZ follow the user's real Command layer keys.
-        if Self.isPlainCommand(event),
+        // Uses `effective` (with held summon modifiers stripped) and the shared
+        // layout-aware shortcut resolver so holding Left `⌥` + pressing `⌘P`
+        // still pins cleanly, while holding `⌥⌘Space` and bumping `P` does not.
+        if WheelKeyRouting.isPlainCommand(effective),
            KeyboardLayoutResolver.commandShortcutLetter(
-               characters: event.characters,
+               characters: WheelKeyRouting.commandShortcutCharacters(
+                   characters: event.characters,
+                   rawHasOption: hasOption,
+                   rawHasControl: hasControl,
+                   effective: effective
+               ),
                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                keyCode: keyCode
            ) == "p" {
@@ -390,11 +399,6 @@ final class InputMonitorCoordinator {
         case .passThrough:
             return event
         }
-    }
-
-    private static func isPlainCommand(_ event: NSEvent) -> Bool {
-        let flags = event.modifierFlags
-        return flags.contains(.command) && flags.intersection([.shift, .option, .control]).isEmpty
     }
 
     private func togglePinUnderCursor() {

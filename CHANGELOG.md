@@ -4,6 +4,10 @@ All notable changes to Halo.
 
 ## [Unreleased]
 
+### Launcher, Liquid Glass & Reliability
+
+- **macOS 26 `GlassEffectContainer` legibility across Wheel hover chips, Action Arc High Contrast window capsules & Onboarding buttons, compact Settings Toast layout, hold-to-summon ALL/Wheel `⌘` shortcut routing & deterministic `SoftMistHaloView` test phase**: Updated `GlassChipBackground` (`RadialSectorViews`), `ArcWindowCapsule` (`ActionArcView`), `SettingsToastOverlay.toastCard` (`SettingsDesignTokens`), and the High Contrast macOS 26 branches of `PrimaryPill` / `OnboardingGlassButton` (`OnboardingView`) to apply `.glassEffect(..., in:)` directly on content instead of inside `.background(...)` within `GlassEffectContainer` so macOS 26 Liquid Glass never frosts over foreground text/icons while preserving macOS 13–25 material fallbacks; promoted `CappedWidthLayout` to `public` in `HaloUI` and wrapped `SettingsToastOverlay.toastCard` so short Settings toasts hug their text tightly instead of stretching to 440 pt; forwarded hold-to-summon `effective` modifiers into `GridModeController.handleKeyDown` and Wheel `⌘P` (`WheelKeyRouting.isPlainCommand`, `WheelKeyRouting.commandShortcutCharacters` stripping `⌥`/`⌃`-contaminated `event.characters` across US QWERTY, French AZERTY, Dvorak, and German QWERTZ, plus `GridKeyRouting.allowsSearchTextInput` blocking Option composed glyphs from polluting ALL search); and added an internal `softMistPhaseTimeOverride` environment key in `SoftMistHaloView` so `VisualContactSheetTests` renders deterministically without wall-clock breathing-trough flakes.
+
 ## [1.3.0] — 2026-12-29
 
 ### Settings & Lifecycle Hardening

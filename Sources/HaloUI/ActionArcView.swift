@@ -1068,18 +1068,21 @@ struct ArcWindowCapsule: View {
 
         Button(action: action) {
             Group {
-                if #available(macOS 26.0, *), !chrome.highContrast {
-                    // Subtle adaptive tint between `label` and `.glassEffect(.regular.interactive(), in:)`
-                    // instead of masking under the opaque 0.82–0.96 `labelPlateFill` (and avoids
-                    // `.regular.tint(...)` inside `GlassEffectContainer`, which breaks AppKit
-                    // offscreen `cacheDisplay` on macOS 26+).
+                if #available(macOS 26.0, *) {
+                    // Apply `.glassEffect(.regular.interactive(), in: shape)` directly
+                    // to `label` for both standard and High Contrast modes so macOS 26's
+                    // `GlassEffectContainer` never frosts over foreground text/icons
+                    // (and keep `.glassEffect` tint-free so AppKit offscreen `cacheDisplay`
+                    // stays clean). Layer the adaptive tint or High Contrast backing plate
+                    // between `label` and `.glassEffect`.
                     let subtleTint: Color = isActive
                         ? Color.accentColor.opacity(chrome.isDark ? 0.24 : 0.18)
                         : (chrome.isDark
                             ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.22)
                             : Color.white.opacity(0.28))
+                    let backingFill: Color = chrome.highContrast ? chrome.labelPlateFill : subtleTint
                     label
-                        .background(shape.fill(subtleTint))
+                        .background(shape.fill(backingFill).allowsHitTesting(false))
                         .glassEffect(.regular.interactive(), in: shape)
                 } else {
                     label
@@ -1112,20 +1115,15 @@ struct ArcWindowCapsule: View {
 
     private func legacyCapsuleBackground(shape: Capsule) -> some View {
         ZStack {
-            if #available(macOS 26.0, *) {
-                shape
-                    .fill(.clear)
-                    .glassEffect(.regular, in: shape)
-            } else {
-                VisualEffectBackground(
-                    material: .hudWindow,
-                    blendingMode: .behindWindow,
-                    state: .active
-                )
-                .clipShape(shape)
-            }
+            VisualEffectBackground(
+                material: .hudWindow,
+                blendingMode: .behindWindow,
+                state: .active
+            )
+            .clipShape(shape)
             shape.fill(chrome.labelPlateFill)
         }
+        .allowsHitTesting(false)
     }
 }
 

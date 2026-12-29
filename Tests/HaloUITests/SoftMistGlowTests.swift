@@ -621,4 +621,157 @@ final class SoftMistGlowTests: XCTestCase {
             )
         )
     }
+
+    // MARK: - Deterministic phase evaluation & SoftMistPhaseTimeOverride
+
+    func test_breathingSample_troughMidPhaseAndPeakValues() {
+        let period = SoftMistBreathingSample.defaultWheelPeriod
+        let drift = SoftMistBreathingSample.defaultWheelDrift
+
+        let trough = SoftMistBreathingSample.evaluate(
+            at: 0.0,
+            period: period,
+            driftAmplitude: drift,
+            animated: true
+        )
+        let midPhase = SoftMistBreathingSample.evaluate(
+            at: 1.5,
+            period: period,
+            driftAmplitude: drift,
+            animated: true
+        )
+        let peak = SoftMistBreathingSample.evaluate(
+            at: 3.0,
+            period: period,
+            driftAmplitude: drift,
+            animated: true
+        )
+
+        // Trough (t = 0.0, breath = 0.0) hits lower bounds.
+        XCTAssertEqual(trough.scale, SoftMistBreathingSample.scaleRange.lowerBound, accuracy: 0.0001)
+        XCTAssertEqual(trough.opacityFactor, SoftMistBreathingSample.opacityRange.lowerBound, accuracy: 0.0001)
+
+        // Mid-phase (t = 1.5 = period / 4, breath = 0.5) hits exact midpoint.
+        let midScale = (SoftMistBreathingSample.scaleRange.lowerBound + SoftMistBreathingSample.scaleRange.upperBound) / 2
+        let midOpacity = (SoftMistBreathingSample.opacityRange.lowerBound + SoftMistBreathingSample.opacityRange.upperBound) / 2
+        XCTAssertEqual(midPhase.scale, midScale, accuracy: 0.0001)
+        XCTAssertEqual(midPhase.opacityFactor, midOpacity, accuracy: 0.0001)
+
+        // Peak (t = 3.0 = period / 2, breath = 1.0) hits upper bounds.
+        XCTAssertEqual(peak.scale, SoftMistBreathingSample.scaleRange.upperBound, accuracy: 0.0001)
+        XCTAssertEqual(peak.opacityFactor, SoftMistBreathingSample.opacityRange.upperBound, accuracy: 0.0001)
+
+        // Strict monotonic increase from trough → mid-phase → peak.
+        XCTAssertLessThan(trough.scale, midPhase.scale)
+        XCTAssertLessThan(midPhase.scale, peak.scale)
+        XCTAssertLessThan(trough.opacityFactor, midPhase.opacityFactor)
+        XCTAssertLessThan(midPhase.opacityFactor, peak.opacityFactor)
+
+        // Default environment override is nil so live production rendering uses TimelineView.
+        XCTAssertNil(SoftMistPhaseTimeOverrideKey.defaultValue)
+    }
+
+    func test_softMistHaloView_phaseTimeOverrideRendersDeterministically() throws {
+        let total: CGFloat = 240
+        let sampleColor = IdentityColor.fromSRGB(r: 0.96, g: 0.24, b: 0.44)
+
+        func renderBytes(at phaseTime: TimeInterval, reduceMotion: Bool = false) throws -> [UInt8] {
+            let view = SoftMistHaloView(
+                identityColor: sampleColor,
+                isHovering: true,
+                isPresented: true,
+                isDark: true,
+                highContrast: false,
+                reduceMotion: reduceMotion,
+                haloDiameter: 140,
+                totalDiameter: total
+            )
+            .environment(\.softMistPhaseTimeOverride, phaseTime)
+
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let cgImage = try XCTUnwrap(renderer.cgImage, "Expected ImageRenderer output for phaseTime=\(phaseTime)")
+            let width = cgImage.width
+            let height = cgImage.height
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let ctx = try XCTUnwrap(
+                CGContext(
+                    data: &rgba,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )
+            )
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return rgba
+        }
+
+        func channelDiffMetrics(_ lhs: [UInt8], _ rhs: [UInt8]) -> (maxDelta: Int, meanDelta: Double) {
+            precondition(lhs.count == rhs.count)
+            var maxDelta = 0
+            var totalDelta = 0
+            for i in lhs.indices {
+                let d = abs(Int(lhs[i]) - Int(rhs[i]))
+                if d > maxDelta { maxDelta = d }
+                totalDelta += d
+            }
+            let meanDelta = lhs.isEmpty ? 0.0 : Double(totalDelta) / Double(lhs.count)
+            return (maxDelta, meanDelta)
+        }
+
+        // Two separate renders at the same fixed phase time must match within
+        // 1-LSB GPU gradient dithering (no wall-clock breathing phase drift).
+        let firstMid = try renderBytes(at: 1.5)
+        let secondMid = try renderBytes(at: 1.5)
+        XCTAssertEqual(firstMid.count, secondMid.count)
+        let repeatMetrics = channelDiffMetrics(firstMid, secondMid)
+        XCTAssertLessThanOrEqual(
+            repeatMetrics.maxDelta,
+            1,
+            "softMistPhaseTimeOverride repeat render drifted (maxDelta=\(repeatMetrics.maxDelta), meanDelta=\(repeatMetrics.meanDelta))"
+        )
+        XCTAssertLessThan(
+            repeatMetrics.meanDelta,
+            0.05,
+            "softMistPhaseTimeOverride repeat render mean delta too large (\(repeatMetrics.meanDelta))"
+        )
+
+        // Ensure the rendered image is non-empty and that trough (0.0) vs peak (3.0)
+        // genuinely reflect distinct breathing poses driven by the override.
+        XCTAssertTrue(firstMid.contains(where: { $0 > 0 }), "Expected non-transparent mist pixels")
+        let troughBytes = try renderBytes(at: 0.0)
+        let peakBytes = try renderBytes(at: 3.0)
+        let phaseSpanMetrics = channelDiffMetrics(troughBytes, peakBytes)
+        XCTAssertGreaterThan(
+            phaseSpanMetrics.maxDelta,
+            4,
+            "Trough (0.0) vs peak (3.0) phase overrides should visibly change mist intensity/position (maxDelta=\(phaseSpanMetrics.maxDelta))"
+        )
+        XCTAssertGreaterThan(
+            phaseSpanMetrics.meanDelta,
+            repeatMetrics.meanDelta * 5.0 + 0.1,
+            "Trough vs peak delta (\(phaseSpanMetrics.meanDelta)) should clearly exceed repeat dithering (\(repeatMetrics.meanDelta))"
+        )
+
+        // Under Reduce Motion (`shouldAnimate == false`), `softMistPhaseTimeOverride`
+        // must still evaluate to the static `.rest` pose, so `0.0` and `3.0` render identically
+        // (within 1-LSB GPU gradient dithering).
+        let reducedTrough = try renderBytes(at: 0.0, reduceMotion: true)
+        let reducedPeak = try renderBytes(at: 3.0, reduceMotion: true)
+        let reducedMetrics = channelDiffMetrics(reducedTrough, reducedPeak)
+        XCTAssertLessThanOrEqual(
+            reducedMetrics.maxDelta,
+            1,
+            "Reduce Motion must ignore phaseTimeOverride variation (maxDelta=\(reducedMetrics.maxDelta), meanDelta=\(reducedMetrics.meanDelta))"
+        )
+        XCTAssertLessThan(
+            reducedMetrics.meanDelta,
+            0.05,
+            "Reduce Motion mean delta between phase 0.0 and 3.0 too large (\(reducedMetrics.meanDelta))"
+        )
+    }
 }
