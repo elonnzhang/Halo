@@ -758,20 +758,59 @@ public struct PracticeSession: Equatable, Sendable {
     /// cycling). Blocked while the initial `.runningDockApps` Dock scan is
     /// still in flight so input never commits against the 1-slot empty
     /// placeholder wheel, as well as during feedback animation, after run
-    /// completion, when the mode is unavailable, or while a reset-confirmation
-    /// dialog is open.
+    /// completion, when the mode is unavailable, while a reset-confirmation
+    /// dialog is open, or while the window is paused (Dock-miniaturized or
+    /// system-suspended).
     public static func allowsWheelInteraction(
         isAwaitingInitialDockScan: Bool,
         hasFeedback: Bool,
         isCompleted: Bool,
         isUnavailable: Bool,
-        isConfirmingReset: Bool = false
+        isConfirmingReset: Bool = false,
+        isPaused: Bool = false
     ) -> Bool {
         !isAwaitingInitialDockScan
             && !hasFeedback
             && !isCompleted
             && !isUnavailable
             && !isConfirmingReset
+            && !isPaused
+    }
+
+    /// Routing decision for Practice Arena's local scroll-wheel monitor.
+    public enum ScrollWheelRoutingDecision: Equatable, Sendable {
+        case passThrough
+        case swallow
+        case route
+    }
+
+    /// Determines whether Practice Arena's local scroll monitor should pass
+    /// the scroll event through to AppKit (e.g. scroll-to-switch disabled,
+    /// summary/unavailable/compact ScrollView, paused, or confirming a record
+    /// reset), swallow it while the wheel is temporarily locked (such as
+    /// feedback animation or initial Dock scan), or route it to wheel slot
+    /// cycling.
+    public static func scrollWheelRoutingDecision(
+        scrollToSwitch: Bool,
+        showsSummary: Bool,
+        isUnavailable: Bool,
+        isPaused: Bool,
+        isConfirmingReset: Bool,
+        isWindowTallEnough: Bool,
+        canInteractWithWheel: Bool
+    ) -> ScrollWheelRoutingDecision {
+        if !scrollToSwitch
+            || showsSummary
+            || isUnavailable
+            || isPaused
+            || isConfirmingReset
+            || !isWindowTallEnough {
+            return .passThrough
+        }
+        if !canInteractWithWheel {
+            return .swallow
+        }
+        return .route
     }
 
     /// Whether the Practice window's local `⌘R` shortcut should trigger

@@ -747,6 +747,24 @@ public enum DiagnosticSheetInteractionPolicy: Sendable {
             && !isConfirmingClearUsage
     }
 
+    /// Whether a confirmed "Clear 7-day usage history?" destructive action
+    /// may mutate and flush `UsageStore`.
+    public static func canCommitClearUsage(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        isPresentingSavePanel: Bool,
+        isExportBusy: Bool
+    ) -> Bool {
+        isWindowOpen
+            && isSheetVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !isPresentingSavePanel
+            && !isExportBusy
+    }
+
     /// Whether foreground side effects (Reveal in Finder, Copy) may run right
     /// now. Blocked whenever the host window cannot perform foreground side
     /// effects or while the Clear Usage confirmation alert is active.

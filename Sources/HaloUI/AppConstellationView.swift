@@ -9,6 +9,26 @@ public enum ConstellationPrefetchPolicy {
     }
 }
 
+/// Pure interaction-gating policy for `AppConstellationView` so hover, tap,
+/// and VoiceOver selection remain inert while a parent modal or confirmation
+/// dialog is active.
+public enum ConstellationInteractionPolicy: Sendable {
+    public static func resolvedHoverID(
+        isInteractive: Bool,
+        hitID: String?
+    ) -> String? {
+        isInteractive ? hitID : nil
+    }
+
+    public static func shouldAcceptSelectionChange(isInteractive: Bool) -> Bool {
+        isInteractive
+    }
+
+    public static func shouldClearHoverOnInteractiveChange(isInteractive: Bool) -> Bool {
+        !isInteractive
+    }
+}
+
 /// 7-day App Constellation: wheel-slot apps on an inner orbit and runner-ups
 /// on an outer orbit, each drawn as an identity-colour star sized by usage.
 /// Hovering previews an app's details in the bottom legend; clicking pins a
@@ -53,6 +73,7 @@ public struct AppConstellationView: View {
     public var clearSelectionToken: UInt64 = 0
     public var highContrastOverride: Bool? = nil
     public var isPrefetchEnabled: Bool = true
+    public var isInteractive: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -129,7 +150,8 @@ public struct AppConstellationView: View {
         onSelectionChange: ((String?) -> Void)? = nil,
         clearSelectionToken: UInt64 = 0,
         highContrastOverride: Bool? = nil,
-        isPrefetchEnabled: Bool = true
+        isPrefetchEnabled: Bool = true,
+        isInteractive: Bool = true
     ) {
         self.nodes = nodes
         self.canTogglePin = canTogglePin
@@ -139,6 +161,7 @@ public struct AppConstellationView: View {
         self.clearSelectionToken = clearSelectionToken
         self.highContrastOverride = highContrastOverride
         self.isPrefetchEnabled = isPrefetchEnabled
+        self.isInteractive = isInteractive
     }
 
     public var body: some View {
@@ -154,9 +177,15 @@ public struct AppConstellationView: View {
         .background(stageBackground(shape))
         .clipShape(shape)
         .overlay(stageRim(shape))
+        .allowsHitTesting(isInteractive)
         .environment(\.colorScheme, .dark)
         .animation(reduceMotion ? nil : Animation.Halo.snap(), value: hoveredID)
         .animation(reduceMotion ? nil : Animation.Halo.snap(), value: selectedID)
+        .compatOnChange(of: isInteractive) { newValue in
+            if ConstellationInteractionPolicy.shouldClearHoverOnInteractiveChange(isInteractive: newValue) {
+                hoveredID = nil
+            }
+        }
         .compatOnChange(of: selectedID) { newID in
             onSelectionChange?(newID)
         }
@@ -250,7 +279,13 @@ public struct AppConstellationView: View {
         .onContinuousHover(coordinateSpace: .local) { phase in
             switch phase {
             case .active(let point):
-                let id = ConstellationGeometry.hitTest(point: point, nodes: layout)?.id
+                let hitID = isInteractive
+                    ? ConstellationGeometry.hitTest(point: point, nodes: layout)?.id
+                    : nil
+                let id = ConstellationInteractionPolicy.resolvedHoverID(
+                    isInteractive: isInteractive,
+                    hitID: hitID
+                )
                 if id != hoveredID { hoveredID = id }
             case .ended:
                 if hoveredID != nil { hoveredID = nil }
@@ -259,6 +294,9 @@ public struct AppConstellationView: View {
         .gesture(
             SpatialTapGesture()
                 .onEnded { value in
+                    guard ConstellationInteractionPolicy.shouldAcceptSelectionChange(
+                        isInteractive: isInteractive
+                    ) else { return }
                     if let hit = ConstellationGeometry.hitTest(point: value.location, nodes: layout) {
                         selectedID = (hit.id == selectedID) ? nil : hit.id
                     } else {
@@ -291,16 +329,38 @@ public struct AppConstellationView: View {
     }
 
     @ViewBuilder
+    private func applySelectionAccessibilityAction<V: View>(
+        to view: V,
+        node: ConstellationNodeLayout,
+        isSelected: Bool
+    ) -> some View {
+        if ConstellationInteractionPolicy.shouldAcceptSelectionChange(isInteractive: isInteractive) {
+            view
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction {
+                    guard ConstellationInteractionPolicy.shouldAcceptSelectionChange(
+                        isInteractive: isInteractive
+                    ) else { return }
+                    selectedID = (node.id == selectedID) ? nil : node.id
+                }
+        } else {
+            view
+                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        }
+    }
+
+    @ViewBuilder
     private func applyPinAccessibilityAction<V: View>(
         to view: V,
         node: ConstellationNodeInput
     ) -> some View {
-        if canTogglePin, let onTogglePin {
+        if isInteractive, canTogglePin, let onTogglePin {
             let pinned = isPinned(node)
             let actionLabel = pinned
                 ? NSLocalizedString("Unpin from active profile", bundle: .main, comment: "Constellation pin button tooltip")
                 : NSLocalizedString("Pin to active profile", bundle: .main, comment: "Constellation pin button tooltip")
             view.accessibilityAction(named: Text(verbatim: actionLabel)) {
+                guard isInteractive, canTogglePin else { return }
                 onTogglePin(node.id)
             }
         } else {
@@ -355,11 +415,8 @@ public struct AppConstellationView: View {
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: accessibilitySummary(node.input)))
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction {
-            selectedID = (node.id == selectedID) ? nil : node.id
-        }
-        return applyPinAccessibilityAction(to: base, node: node.input)
+        let selectable = applySelectionAccessibilityAction(to: base, node: node, isSelected: isSelected)
+        return applyPinAccessibilityAction(to: selectable, node: node.input)
     }
 
     /// Resolves the fallback monogram foreground colour drawn inside a dark
@@ -465,9 +522,10 @@ public struct AppConstellationView: View {
                     }
                 }
                 .lineLimit(1)
-            if canTogglePin, selectedID == node.id, let onTogglePin {
+            if isInteractive, canTogglePin, selectedID == node.id, let onTogglePin {
                 let pinned = isPinned(node)
                 Button {
+                    guard isInteractive else { return }
                     onTogglePin(node.id)
                 } label: {
                     Label(

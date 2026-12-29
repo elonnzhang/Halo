@@ -70,6 +70,28 @@ final class WheelDragDropPolicyTests: XCTestCase {
         XCTAssertEqual(testedCases, 8)
     }
 
+    func testShouldDismissTransientEditorOnLifecycleChangeTruthTable() {
+        var testedCases = 0
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    testedCases += 1
+                    let expected = !isWindowOpen || isMiniaturized || isSystemSuspended
+                    XCTAssertEqual(
+                        WheelDragDropPolicy.shouldDismissTransientEditorOnLifecycleChange(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "Failed for isWindowOpen=\(isWindowOpen), isMiniaturized=\(isMiniaturized), isSystemSuspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(testedCases, 8)
+    }
+
     func testShouldWatchExternalDropReleaseDefaults() {
         XCTAssertTrue(
             WheelDragDropPolicy.shouldWatchExternalDropRelease(

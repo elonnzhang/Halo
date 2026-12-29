@@ -1547,4 +1547,42 @@ final class LogFileTests: XCTestCase {
         }
         XCTAssertEqual(combinationsChecked, 32)
     }
+
+    // MARK: - Batch 312 / Wave-141: Validated clearUsageHistory() commit policy
+
+    func test_diagnosticSheetInteractionPolicy_canCommitClearUsage_coversAll64Combinations() {
+        var combinationsChecked = 0
+        for isWindowOpen in [false, true] {
+            for isSheetVisible in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        for isPresentingSavePanel in [false, true] {
+                            for isExportBusy in [false, true] {
+                                combinationsChecked += 1
+                                let expected = isWindowOpen
+                                    && isSheetVisible
+                                    && !isMiniaturized
+                                    && !isSystemSuspended
+                                    && !isPresentingSavePanel
+                                    && !isExportBusy
+                                XCTAssertEqual(
+                                    DiagnosticSheetInteractionPolicy.canCommitClearUsage(
+                                        isWindowOpen: isWindowOpen,
+                                        isSheetVisible: isSheetVisible,
+                                        isMiniaturized: isMiniaturized,
+                                        isSystemSuspended: isSystemSuspended,
+                                        isPresentingSavePanel: isPresentingSavePanel,
+                                        isExportBusy: isExportBusy
+                                    ),
+                                    expected,
+                                    "open=\(isWindowOpen) visible=\(isSheetVisible) mini=\(isMiniaturized) suspended=\(isSystemSuspended) savePanel=\(isPresentingSavePanel) exportBusy=\(isExportBusy)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 64)
+    }
 }

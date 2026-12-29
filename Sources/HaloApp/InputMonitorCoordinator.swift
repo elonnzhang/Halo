@@ -535,10 +535,15 @@ final class InputMonitorCoordinator {
             inPanelFrame: wheel.panel.frame,
             wheelScale: state.wheelScale
         )
+        let wheelLayout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
+        let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
         return RadialGeometry.isInProfileStripCorridor(
             centeredPoint: centered,
             edgeAnchor: state.edgeAnchor,
-            visibleOuterRadius: RadialGeometry.liveRingLayout(slotCount: state.slotCount).visibleOuterRadius,
+            visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
+                wheelVisibleOuterRadius: wheelLayout.visibleOuterRadius,
+                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius
+            ),
             profileCount: state.profilePills.count
         )
     }

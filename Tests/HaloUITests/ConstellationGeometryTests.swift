@@ -496,4 +496,38 @@ final class ConstellationGeometryTests: XCTestCase {
         XCTAssertNotEqual(pausedBase, pausedUpdated)
         XCTAssertNotEqual(pausedUpdated, enabledUpdated)
     }
+
+    // MARK: Interaction gating policy
+
+    func testConstellationInteractionPolicyTruthTables() {
+        var hoverCases = 0
+        for isInteractive in [false, true] {
+            for hitID in [nil, "com.apple.Safari", "com.apple.Finder"] as [String?] {
+                hoverCases += 1
+                let expected: String? = isInteractive ? hitID : nil
+                XCTAssertEqual(
+                    ConstellationInteractionPolicy.resolvedHoverID(
+                        isInteractive: isInteractive,
+                        hitID: hitID
+                    ),
+                    expected,
+                    "Mismatch for isInteractive=\(isInteractive) hitID=\(String(describing: hitID))"
+                )
+            }
+        }
+        XCTAssertEqual(hoverCases, 6)
+
+        for isInteractive in [false, true] {
+            XCTAssertEqual(
+                ConstellationInteractionPolicy.shouldAcceptSelectionChange(isInteractive: isInteractive),
+                isInteractive,
+                "Mismatch for shouldAcceptSelectionChange(isInteractive: \(isInteractive))"
+            )
+            XCTAssertEqual(
+                ConstellationInteractionPolicy.shouldClearHoverOnInteractiveChange(isInteractive: isInteractive),
+                !isInteractive,
+                "Mismatch for shouldClearHoverOnInteractiveChange(isInteractive: \(isInteractive))"
+            )
+        }
+    }
 }

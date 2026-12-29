@@ -22,6 +22,17 @@ public enum WheelDragDropPolicy: Sendable {
         !isWindowOpen || isMiniaturized || isSystemSuspended
     }
 
+    /// Returns `true` when window or system lifecycle changes require tearing
+    /// down transient wheel editing surfaces (slot popover, pending picker
+    /// handoff, and floating `NSColorPanel`).
+    public static func shouldDismissTransientEditorOnLifecycleChange(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        !isWindowOpen || isMiniaturized || isSystemSuspended
+    }
+
     /// Returns `true` only while a drag is active, the pointer has exited
     /// the drag container with the primary button still held, and the host
     /// window is open, unminiaturized, and not system-suspended.

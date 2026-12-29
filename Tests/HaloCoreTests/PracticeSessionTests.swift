@@ -742,14 +742,14 @@ final class PracticeSessionTests: XCTestCase {
         }
     }
 
-    func test_allowsWheelInteraction_coversAllStateCombinationsIncludingConfirmingResetAndDefault() {
-        // Verify backward-compatible 4-argument default (`isConfirmingReset == false`).
-        var defaultCombinationsChecked = 0
+    func test_allowsWheelInteraction_coversAllStateCombinationsIncludingConfirmingResetPausedAndDefaults() {
+        // Verify backward-compatible 4-argument default (`isConfirmingReset == false`, `isPaused == false`).
+        var default4CombinationsChecked = 0
         for isAwaitingInitialDockScan in [false, true] {
             for hasFeedback in [false, true] {
                 for isCompleted in [false, true] {
                     for isUnavailable in [false, true] {
-                        defaultCombinationsChecked += 1
+                        default4CombinationsChecked += 1
                         let expected = !isAwaitingInitialDockScan
                             && !hasFeedback
                             && !isCompleted
@@ -762,22 +762,22 @@ final class PracticeSessionTests: XCTestCase {
                                 isUnavailable: isUnavailable
                             ),
                             expected,
-                            "default isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable)"
+                            "default4 isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable)"
                         )
                     }
                 }
             }
         }
-        XCTAssertEqual(defaultCombinationsChecked, 16)
+        XCTAssertEqual(default4CombinationsChecked, 16)
 
-        // Verify all 32 combinations with explicit `isConfirmingReset`.
-        var combinationsChecked = 0
+        // Verify backward-compatible 5-argument default (`isPaused == false`).
+        var default5CombinationsChecked = 0
         for isAwaitingInitialDockScan in [false, true] {
             for hasFeedback in [false, true] {
                 for isCompleted in [false, true] {
                     for isUnavailable in [false, true] {
                         for isConfirmingReset in [false, true] {
-                            combinationsChecked += 1
+                            default5CombinationsChecked += 1
                             let expected = !isAwaitingInitialDockScan
                                 && !hasFeedback
                                 && !isCompleted
@@ -792,14 +792,49 @@ final class PracticeSessionTests: XCTestCase {
                                     isConfirmingReset: isConfirmingReset
                                 ),
                                 expected,
-                                "isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable) isConfirmingReset=\(isConfirmingReset)"
+                                "default5 isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable) isConfirmingReset=\(isConfirmingReset)"
                             )
                         }
                     }
                 }
             }
         }
-        XCTAssertEqual(combinationsChecked, 32)
+        XCTAssertEqual(default5CombinationsChecked, 32)
+
+        // Verify all 64 (2^6) combinations with explicit `isConfirmingReset` and `isPaused`.
+        var combinationsChecked = 0
+        for isAwaitingInitialDockScan in [false, true] {
+            for hasFeedback in [false, true] {
+                for isCompleted in [false, true] {
+                    for isUnavailable in [false, true] {
+                        for isConfirmingReset in [false, true] {
+                            for isPaused in [false, true] {
+                                combinationsChecked += 1
+                                let expected = !isAwaitingInitialDockScan
+                                    && !hasFeedback
+                                    && !isCompleted
+                                    && !isUnavailable
+                                    && !isConfirmingReset
+                                    && !isPaused
+                                XCTAssertEqual(
+                                    PracticeSession.allowsWheelInteraction(
+                                        isAwaitingInitialDockScan: isAwaitingInitialDockScan,
+                                        hasFeedback: hasFeedback,
+                                        isCompleted: isCompleted,
+                                        isUnavailable: isUnavailable,
+                                        isConfirmingReset: isConfirmingReset,
+                                        isPaused: isPaused
+                                    ),
+                                    expected,
+                                    "isAwaitingInitialDockScan=\(isAwaitingInitialDockScan) hasFeedback=\(hasFeedback) isCompleted=\(isCompleted) isUnavailable=\(isUnavailable) isConfirmingReset=\(isConfirmingReset) isPaused=\(isPaused)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 64)
     }
 
     func test_allowsRestartShortcut_allowsActiveAndUnavailable_defersSummaryToResponderChain() {
@@ -2076,5 +2111,103 @@ final class PracticeSessionTests: XCTestCase {
             }
         }
         XCTAssertEqual(combinationsChecked, 8)
+    }
+
+    // MARK: - Batch 311 / Wave-141: Scroll-wheel routing decision
+
+    func test_scrollWheelRoutingDecision_coversAll128Combinations() {
+        // Explicit spot-checks for key paused / confirm-reset / blocked-wheel branches.
+        XCTAssertEqual(
+            PracticeSession.scrollWheelRoutingDecision(
+                scrollToSwitch: true,
+                showsSummary: false,
+                isUnavailable: false,
+                isPaused: true,
+                isConfirmingReset: false,
+                isWindowTallEnough: true,
+                canInteractWithWheel: false
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            PracticeSession.scrollWheelRoutingDecision(
+                scrollToSwitch: true,
+                showsSummary: false,
+                isUnavailable: false,
+                isPaused: false,
+                isConfirmingReset: true,
+                isWindowTallEnough: true,
+                canInteractWithWheel: false
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            PracticeSession.scrollWheelRoutingDecision(
+                scrollToSwitch: true,
+                showsSummary: false,
+                isUnavailable: false,
+                isPaused: false,
+                isConfirmingReset: false,
+                isWindowTallEnough: true,
+                canInteractWithWheel: false
+            ),
+            .swallow
+        )
+        XCTAssertEqual(
+            PracticeSession.scrollWheelRoutingDecision(
+                scrollToSwitch: true,
+                showsSummary: false,
+                isUnavailable: false,
+                isPaused: false,
+                isConfirmingReset: false,
+                isWindowTallEnough: true,
+                canInteractWithWheel: true
+            ),
+            .route
+        )
+
+        var combinationsChecked = 0
+        for scrollToSwitch in [false, true] {
+            for showsSummary in [false, true] {
+                for isUnavailable in [false, true] {
+                    for isPaused in [false, true] {
+                        for isConfirmingReset in [false, true] {
+                            for isWindowTallEnough in [false, true] {
+                                for canInteractWithWheel in [false, true] {
+                                    combinationsChecked += 1
+                                    let expected: PracticeSession.ScrollWheelRoutingDecision
+                                    if !scrollToSwitch
+                                        || showsSummary
+                                        || isUnavailable
+                                        || isPaused
+                                        || isConfirmingReset
+                                        || !isWindowTallEnough {
+                                        expected = .passThrough
+                                    } else if !canInteractWithWheel {
+                                        expected = .swallow
+                                    } else {
+                                        expected = .route
+                                    }
+                                    XCTAssertEqual(
+                                        PracticeSession.scrollWheelRoutingDecision(
+                                            scrollToSwitch: scrollToSwitch,
+                                            showsSummary: showsSummary,
+                                            isUnavailable: isUnavailable,
+                                            isPaused: isPaused,
+                                            isConfirmingReset: isConfirmingReset,
+                                            isWindowTallEnough: isWindowTallEnough,
+                                            canInteractWithWheel: canInteractWithWheel
+                                        ),
+                                        expected,
+                                        "scrollToSwitch=\(scrollToSwitch) showsSummary=\(showsSummary) isUnavailable=\(isUnavailable) isPaused=\(isPaused) isConfirmingReset=\(isConfirmingReset) isWindowTallEnough=\(isWindowTallEnough) canInteractWithWheel=\(canInteractWithWheel)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 128)
     }
 }

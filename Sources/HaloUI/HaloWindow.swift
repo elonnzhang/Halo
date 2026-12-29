@@ -822,8 +822,11 @@ public final class HaloWindow {
     }
 
     private func updateHoverFromCursor() {
+        updateHover(forScreenCursor: NSEvent.mouseLocation)
+    }
+
+    internal func updateHover(forScreenCursor mouse: CGPoint) {
         guard isWheelActivelyPresented, !state.isProfileMenuOpen else { return }
-        let mouse = NSEvent.mouseLocation
         // Panel frame is screen coords, y-up. The SwiftUI root inside the
         // panel is `scaleEffect(wheelScale)`-ed, so divide the cursor offset
         // from panel centre by `wheelScale` to obtain math-convention coords
@@ -885,10 +888,14 @@ public final class HaloWindow {
         // sector hover" so the wedge releases before the cursor
         // reaches the pill row. Only kicks in when the strip is
         // actually rendered (≥2 profiles).
+        let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
         let inStripCorridor = RadialGeometry.isInProfileStripCorridor(
             centeredPoint: centered,
             edgeAnchor: state.edgeAnchor,
-            visibleOuterRadius: layout.visibleOuterRadius,
+            visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
+                wheelVisibleOuterRadius: layout.visibleOuterRadius,
+                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius
+            ),
             profileCount: state.profilePills.count
         )
 

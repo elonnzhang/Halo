@@ -951,6 +951,26 @@ public enum RadialGeometry {
     /// preference change simply produces a new key.
     @MainActor private static var liveRingLayoutCache: [LiveRingLayoutKey: RadialRingLayout] = [:]
 
+    /// Resolves the outer corridor threshold for `isInProfileStripCorridor`.
+    /// When a single-ring wheel sits inside a larger multi-ring session
+    /// envelope, `ProfileTabBar` is anchored outside the envelope disc rather
+    /// than the smaller wheel's rim. Returning `max(wheel, envelope)` (after
+    /// sanitizing non-finite or non-positive inputs to `0`) keeps the 12/6
+    /// o'clock hover cushion intact while still releasing hover at the
+    /// envelope edge toward the strip.
+    public static func profileStripCorridorRadius(
+        wheelVisibleOuterRadius: CGFloat,
+        envelopeVisibleOuterRadius: CGFloat
+    ) -> CGFloat {
+        let safeWheel: CGFloat = (wheelVisibleOuterRadius.isFinite && wheelVisibleOuterRadius > 0)
+            ? wheelVisibleOuterRadius
+            : 0
+        let safeEnvelope: CGFloat = (envelopeVisibleOuterRadius.isFinite && envelopeVisibleOuterRadius > 0)
+            ? envelopeVisibleOuterRadius
+            : 0
+        return max(safeWheel, safeEnvelope)
+    }
+
     /// Returns true when `point` (wheel-center y-up coordinates) sits past the
     /// visible disc rim on the side occupied by the profile tab strip.
     public static func isInProfileStripCorridor(

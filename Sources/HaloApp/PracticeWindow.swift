@@ -491,18 +491,27 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                 self.scrollAccumulator.reset()
                 return event
             }
-            guard let model = self.model,
-                  prefs.scrollToSwitch,
-                  !model.showsSummary,
-                  !model.session.isUnavailable,
-                  window.contentLayoutRect.height >= Self.verticalScrollThreshold
-            else {
+            guard let model = self.model else {
                 self.scrollAccumulator.reset()
                 return event
             }
-            if !model.canInteractWithWheel {
+            switch PracticeSession.scrollWheelRoutingDecision(
+                scrollToSwitch: prefs.scrollToSwitch,
+                showsSummary: model.showsSummary,
+                isUnavailable: model.session.isUnavailable,
+                isPaused: !model.isLiveRefreshAllowed,
+                isConfirmingReset: model.isConfirmingReset,
+                isWindowTallEnough: window.contentLayoutRect.height >= Self.verticalScrollThreshold,
+                canInteractWithWheel: model.canInteractWithWheel
+            ) {
+            case .passThrough:
+                self.scrollAccumulator.reset()
+                return event
+            case .swallow:
                 self.scrollAccumulator.reset()
                 return nil
+            case .route:
+                break
             }
 
             let isPhaseEnd = event.phase == .ended || event.phase == .cancelled
@@ -1013,7 +1022,8 @@ final class PracticeArenaModel: ObservableObject {
             hasFeedback: feedback != nil,
             isCompleted: session.isCompleted,
             isUnavailable: session.isUnavailable,
-            isConfirmingReset: isConfirmingReset
+            isConfirmingReset: isConfirmingReset,
+            isPaused: !isLiveRefreshAllowed
         )
     }
 

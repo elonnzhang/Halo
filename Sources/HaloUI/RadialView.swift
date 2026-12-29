@@ -704,10 +704,16 @@ public struct RadialView: View {
                 panelScale: scale,
                 canvasDiameter: size
             )
+            let envelopeLayout = RadialGeometry.liveRingLayout(
+                slotCount: state.effectiveEnvelopeSlotCount
+            )
             if RadialGeometry.isInProfileStripCorridor(
                 centeredPoint: centered,
                 edgeAnchor: state.edgeAnchor,
-                visibleOuterRadius: layout.visibleOuterRadius,
+                visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
+                    wheelVisibleOuterRadius: layout.visibleOuterRadius,
+                    envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius
+                ),
                 profileCount: state.profilePills.count
             ) {
                 return nil

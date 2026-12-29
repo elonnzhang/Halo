@@ -363,6 +363,7 @@ struct DiagnosticViewerSheet: View {
             isSheetVisible = false
             isHostCanLoadLogs = false
             isHostCanRunInsights = false
+            confirmingClearUsage = false
             needsInsightsRefreshOnResume = false
             needsLogRefreshOnResume = false
             pendingLogSearchFocus = false
@@ -388,6 +389,7 @@ struct DiagnosticViewerSheet: View {
             ) {
                 isHostCanLoadLogs = false
                 isHostCanRunInsights = false
+                confirmingClearUsage = false
                 needsInsightsRefreshOnResume = false
                 needsLogRefreshOnResume = false
                 cancelInFlightInsightsWork()
@@ -701,7 +703,13 @@ struct DiagnosticViewerSheet: View {
     }
 
     private var constellationSection: some View {
-        DisclosureGroup(isExpanded: $constellationExpanded) {
+        DisclosureGroup(isExpanded: Binding(
+            get: { constellationExpanded },
+            set: { next in
+                guard canInteractWithSheetControls else { return }
+                constellationExpanded = next
+            }
+        )) {
             AppConstellationView(
                 nodes: constellationNodes,
                 canTogglePin: canToggleConstellationPinForUI,
@@ -711,10 +719,12 @@ struct DiagnosticViewerSheet: View {
                     prefs.togglePinInActiveProfile(bundleID: bundleID)
                 },
                 onSelectionChange: { bundleID in
+                    guard bundleID == nil || canInteractWithSheetControls else { return }
                     selectedConstellationBundleID = bundleID
                 },
                 clearSelectionToken: constellationResetToken,
-                isPrefetchEnabled: canRunLiveInsights
+                isPrefetchEnabled: canRunLiveInsights,
+                isInteractive: canInteractWithSheetControls
             )
             .frame(height: 210)
             .padding(.top, 6)
@@ -728,6 +738,7 @@ struct DiagnosticViewerSheet: View {
                     .lineLimit(1)
             }
         }
+        .disabled(!canInteractWithSheetControls)
     }
 
     private func slotsSection(_ report: UsageInsightsReport) -> some View {
@@ -807,7 +818,13 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func runnerUpsSection(_ report: UsageInsightsReport) -> some View {
-        DisclosureGroup(isExpanded: $runnerUpsExpanded) {
+        DisclosureGroup(isExpanded: Binding(
+            get: { runnerUpsExpanded },
+            set: { next in
+                guard canInteractWithSheetControls else { return }
+                runnerUpsExpanded = next
+            }
+        )) {
             VStack(spacing: 0) {
                 ForEach(Array(report.runnerUps.enumerated()), id: \.element.id) { idx, app in
                     runnerUpRow(rank: idx + 1, app: app, referenceDate: report.generatedAt)
@@ -834,6 +851,7 @@ struct DiagnosticViewerSheet: View {
                     .lineLimit(1)
             }
         }
+        .disabled(!canInteractWithSheetControls)
     }
 
     private func runnerUpRow(rank: Int, app: AppUsageSummary, referenceDate: Date) -> some View {
@@ -1609,6 +1627,14 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func clearUsageHistory() {
+        guard DiagnosticSheetInteractionPolicy.canCommitClearUsage(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isExportBusy: isExportBusy
+        ) else { return }
         let store = resolvedUsageStore
         store.reset()
         store.flush()
