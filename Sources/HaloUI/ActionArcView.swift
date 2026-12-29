@@ -134,12 +134,12 @@ public struct ActionArcView: View {
             ZStack {
                 // Layer 1: Liquid Glass circular bases inside one container so
                 // adjacent chips sample cleanly as they fan out.
-                arcChipBasesContainer
+                arcChipBasesContainer(canvasDiameter: canvasDiameter)
                     .accessibilityHidden(true)
                 // Layer 2: Crisp icons, AX indicator dots, and pill-backed labels
                 // OUTSIDE `GlassEffectContainer` so Liquid Glass never pulls them
                 // into glass sampling or frosts them.
-                arcChipForegrounds
+                arcChipForegrounds(canvasDiameter: canvasDiameter)
             }
             // Chips are hit-tested by the cursor poll (`ActionArcGeometry`),
             // not SwiftUI.
@@ -186,7 +186,9 @@ public struct ActionArcView: View {
                     chipIndex: $0,
                     slotIndex: arc.slotIndex,
                     layout: layout,
-                    chipCount: chipCount
+                    chipCount: chipCount,
+                    canvasDiameter: canvasDiameter,
+                    visibleBounds: visibleBounds
                 )
             }
         )
@@ -231,40 +233,40 @@ public struct ActionArcView: View {
     /// separate cleanly as they fan out from `slotOrigin` without frosting
     /// the icons or labels above them. Skipped when Reduce Transparency is on.
     @ViewBuilder
-    private var arcChipBasesContainer: some View {
+    private func arcChipBasesContainer(canvasDiameter: CGFloat) -> some View {
         if !effectiveReduceTransparency, #available(macOS 26.0, *) {
             GlassEffectContainer(spacing: 8) {
-                chipBasesStack
+                chipBasesStack(canvasDiameter: canvasDiameter)
             }
         } else {
-            chipBasesStack
+            chipBasesStack(canvasDiameter: canvasDiameter)
         }
     }
 
-    private var chipBasesStack: some View {
+    private func chipBasesStack(canvasDiameter: CGFloat) -> some View {
         ZStack {
             ForEach(0..<arc.chips.count, id: \.self) { idx in
-                chipBaseItem(at: idx)
+                chipBaseItem(at: idx, canvasDiameter: canvasDiameter)
             }
         }
     }
 
-    private var arcChipForegrounds: some View {
+    private func arcChipForegrounds(canvasDiameter: CGFloat) -> some View {
         ZStack {
             ForEach(0..<arc.chips.count, id: \.self) { idx in
-                chipForegroundItem(at: idx)
+                chipForegroundItem(at: idx, canvasDiameter: canvasDiameter)
             }
         }
     }
 
     // MARK: - Chip
 
-    private func chipBaseItem(at idx: Int) -> some View {
+    private func chipBaseItem(at idx: Int, canvasDiameter: CGFloat) -> some View {
         let chip = arc.chips[idx]
         let unavailable = !arc.isChipAvailable(chip)
         let isHovered = !unavailable && hoverChip == idx
         let accent = chipAccent(for: chip, isDark: colorScheme == .dark)
-        let position = chipPosition(at: idx)
+        let position = chipPosition(at: idx, canvasDiameter: canvasDiameter)
         let axGated = !unavailable && isGated(chip)
         let dimmed = unavailable || axGated
         let hoverLift = isHovered && !dimmed && !reduceMotion
@@ -290,12 +292,12 @@ public struct ActionArcView: View {
         ))
     }
 
-    private func chipForegroundItem(at idx: Int) -> some View {
+    private func chipForegroundItem(at idx: Int, canvasDiameter: CGFloat) -> some View {
         let chip = arc.chips[idx]
         let unavailable = !arc.isChipAvailable(chip)
         let isHovered = !unavailable && hoverChip == idx
         let accent = chipAccent(for: chip, isDark: colorScheme == .dark)
-        let position = chipPosition(at: idx)
+        let position = chipPosition(at: idx, canvasDiameter: canvasDiameter)
         let axGated = !unavailable && isGated(chip)
         let dimmed = unavailable || axGated
         let hoverLift = isHovered && !dimmed && !reduceMotion
@@ -490,17 +492,16 @@ public struct ActionArcView: View {
         return CGPoint(x: p.x, y: -p.y)
     }
 
-    private func chipPosition(at idx: Int) -> CGPoint {
-        let a = ActionArcGeometry.chipAngle(
+    private func chipPosition(at idx: Int, canvasDiameter: CGFloat) -> CGPoint {
+        let center = ActionArcGeometry.chipCenter(
             chipIndex: idx,
+            slotIndex: arc.slotIndex,
+            layout: ringLayout,
             chipCount: arc.chips.count,
-            slotAngle: slotAngleRadians,
-            radius: arcRadius
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
         )
-        return CGPoint(
-            x: cos(a) * arcRadius,
-            y: -sin(a) * arcRadius
-        )
+        return CGPoint(x: center.x, y: -center.y)
     }
 
     // MARK: - Style helpers

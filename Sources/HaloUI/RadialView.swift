@@ -401,17 +401,129 @@ public struct RadialView: View {
         arcActive
     }
 
+    nonisolated internal static func profileTabStripHorizontalBounds(
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect?,
+        edgeMargin: CGFloat = 8
+    ) -> (left: CGFloat, right: CGFloat, maxWidth: CGFloat) {
+        let canvasHalf: CGFloat = (canvasDiameter.isFinite && canvasDiameter > 0) ? canvasDiameter / 2 : 0
+        let safeMargin: CGFloat = edgeMargin.isFinite ? max(0, edgeMargin) : 8
+        let fallbackLeft = -canvasHalf + safeMargin
+        let fallbackRight = canvasHalf - safeMargin
+
+        if let visibleBounds,
+           !visibleBounds.isNull,
+           !visibleBounds.isInfinite,
+           visibleBounds.origin.x.isFinite,
+           visibleBounds.origin.y.isFinite,
+           visibleBounds.size.width.isFinite,
+           visibleBounds.size.height.isFinite,
+           visibleBounds.size.width > 0,
+           visibleBounds.size.height > 0,
+           visibleBounds.minX.isFinite,
+           visibleBounds.maxX.isFinite {
+            let left = max(-canvasHalf, visibleBounds.minX) + safeMargin
+            let right = min(canvasHalf, visibleBounds.maxX) - safeMargin
+            if left.isFinite, right.isFinite, right > left {
+                return (left, right, max(0, right - left))
+            }
+        }
+
+        let left = fallbackLeft.isFinite ? fallbackLeft : 0
+        let right = fallbackRight.isFinite ? fallbackRight : 0
+        return (left, right, max(0, right - left))
+    }
+
+    nonisolated internal static func clampedHorizontalCenter(
+        contentWidth: CGFloat,
+        leftBound: CGFloat,
+        rightBound: CGFloat
+    ) -> CGFloat {
+        guard leftBound.isFinite, rightBound.isFinite else { return 0 }
+        let safeWidth = contentWidth.isFinite ? max(0, contentWidth) : 0
+        let span = rightBound - leftBound
+        let mid = span.isFinite ? (leftBound + span / 2) : (leftBound / 2 + rightBound / 2)
+        guard span > 0 else { return mid.isFinite ? mid : 0 }
+        if !span.isFinite || safeWidth < span {
+            let half = safeWidth / 2
+            let minCenter = leftBound + half
+            let maxCenter = rightBound - half
+            if minCenter.isFinite, maxCenter.isFinite, minCenter <= maxCenter {
+                let result = min(max(0, minCenter), maxCenter)
+                return result.isFinite ? result : 0
+            }
+        }
+        return mid.isFinite ? mid : 0
+    }
+
+    private struct ClampedHorizontalStripLayout: Layout {
+        let leftBound: CGFloat
+        let rightBound: CGFloat
+
+        func sizeThatFits(
+            proposal: ProposedViewSize,
+            subviews: Subviews,
+            cache: inout ()
+        ) -> CGSize {
+            guard let subview = subviews.first else { return .zero }
+            let maxWidth = (leftBound.isFinite && rightBound.isFinite)
+                ? max(0, rightBound - leftBound)
+                : 0
+            let measured = subview.sizeThatFits(
+                ProposedViewSize(width: maxWidth, height: proposal.height)
+            )
+            let width: CGFloat
+            if let proposedWidth = proposal.width, proposedWidth.isFinite {
+                width = proposedWidth
+            } else {
+                width = measured.width
+            }
+            return CGSize(width: width, height: measured.height)
+        }
+
+        func placeSubviews(
+            in bounds: CGRect,
+            proposal: ProposedViewSize,
+            subviews: Subviews,
+            cache: inout ()
+        ) {
+            guard let subview = subviews.first else { return }
+            let maxWidth = (leftBound.isFinite && rightBound.isFinite)
+                ? max(0, rightBound - leftBound)
+                : 0
+            let measured = subview.sizeThatFits(
+                ProposedViewSize(width: maxWidth, height: bounds.height)
+            )
+            let centerX = bounds.midX + RadialView.clampedHorizontalCenter(
+                contentWidth: measured.width,
+                leftBound: leftBound,
+                rightBound: rightBound
+            )
+            subview.place(
+                at: CGPoint(x: centerX, y: bounds.midY),
+                anchor: .center,
+                proposal: ProposedViewSize(width: measured.width, height: measured.height)
+            )
+        }
+    }
+
     private func profileTabStrip(canvasDiameter: CGFloat) -> some View {
         let placeBelow = state.edgeAnchor == .top
         let arcActive = state.activeArc != nil
-        return ProfileTabBar(
-            pills: state.profilePills,
-            activeID: state.activeProfileID,
-            onSwitch: { id in state.onSwitchProfile?(id) },
-            onSecondaryClick: arcActive ? nil : { id, point in state.onProfileContextMenu?(id, point) },
-            maxWidth: max(0, canvasDiameter - 16),
-            reduceTransparencyOverride: isReduceTransparency
+        let hBounds = Self.profileTabStripHorizontalBounds(
+            canvasDiameter: canvasDiameter,
+            visibleBounds: practice == nil ? state.visibleCanvasBounds : nil
         )
+        return ClampedHorizontalStripLayout(leftBound: hBounds.left, rightBound: hBounds.right) {
+            ProfileTabBar(
+                pills: state.profilePills,
+                activeID: state.activeProfileID,
+                onSwitch: { id in state.onSwitchProfile?(id) },
+                onSecondaryClick: arcActive ? nil : { id, point in state.onProfileContextMenu?(id, point) },
+                maxWidth: hBounds.maxWidth,
+                reduceTransparencyOverride: isReduceTransparency
+            )
+        }
         .padding(.top, placeBelow ? 0 : 38)
         .padding(.bottom, placeBelow ? 38 : 0)
         .frame(width: canvasDiameter,
@@ -654,7 +766,8 @@ public struct RadialView: View {
             for: arc,
             layout: layout,
             panelScale: effectiveScale(for: layout),
-            canvasDiameter: canvasDiameter(for: layout)
+            canvasDiameter: canvasDiameter(for: layout),
+            visibleBounds: state.visibleCanvasBounds
         )
     }
 
@@ -694,7 +807,8 @@ public struct RadialView: View {
         for arc: ActiveArc,
         layout: RadialRingLayout,
         panelScale: CGFloat,
-        canvasDiameter: CGFloat
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect? = nil
     ) -> Int? {
         ActionArcGeometry.chipIndex(
             forCenteredPoint: centeredPoint(
@@ -704,7 +818,9 @@ public struct RadialView: View {
             ),
             slotIndex: arc.slotIndex,
             layout: layout,
-            chipCount: arc.chips.count
+            chipCount: arc.chips.count,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
         )
     }
 
@@ -731,7 +847,9 @@ public struct RadialView: View {
                 chipIndex: $0,
                 slotIndex: arc.slotIndex,
                 layout: layout,
-                chipCount: arc.chips.count
+                chipCount: arc.chips.count,
+                canvasDiameter: canvasDiameter,
+                visibleBounds: visibleBounds
             )
         }
         return ArcWindowShelfLayout.windowIndex(

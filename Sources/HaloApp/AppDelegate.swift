@@ -2376,7 +2376,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cancelPendingRunningIDsPrefetch()
         }
         input.resetScrollAccumulator()
-        onboarding.showIfNeeded(over: window.panel, trigger: prefs.doubleTapTrigger)
+        onboarding.showIfNeeded(
+            over: window.panel,
+            trigger: prefs.doubleTapTrigger,
+            anchorRectProvider: { [weak self] panel in
+                guard let self else { return panel.frame }
+                let layout = RadialGeometry.liveRingLayout(slotCount: self.state.slotCount)
+                return OnboardingOverlay.visibleAnchorFrame(
+                    forPanelFrame: panel.frame,
+                    discDiameter: layout.discDiameter,
+                    wheelScale: self.state.wheelScale,
+                    hasProfileStrip: self.state.profilePills.count > 1,
+                    edgeAnchor: self.state.edgeAnchor
+                )
+            }
+        )
         SoundEffectPlayer.shared.play(.summon)
     }
 

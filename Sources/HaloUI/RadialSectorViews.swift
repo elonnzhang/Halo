@@ -654,24 +654,26 @@ extension RadialView {
         )
     }
 
-    /// Pure horizontal width and screen-edge clamping for floating wheel
-    /// labels (`labelChip` and `compactSlotLabel`).
+    /// Pure horizontal width and dual-axis screen-edge clamping for floating
+    /// wheel labels (`labelChip` and `compactSlotLabel`).
     ///
     /// - Caps `maxWidth` symmetrically from `center.x` to the panel canvas
     ///   edge (`2 * (canvasHalf - abs(center.x) - edgeMargin)`), keeping 12/6
     ///   o'clock at full `baseMaxWidth` while shrinking 3/9 o'clock smoothly
     ///   so pills, borders, and shadows never clip against the `NSPanel`.
     /// - When `visibleBounds` is non-nil (panel overhanging a screen edge),
-    ///   shifts `center.x` inward just enough to stay within the on-screen
-    ///   intersection `[leftBound, rightBound]`. When `visibleBounds` is `nil`,
-    ///   returns `center` untouched.
+    ///   shifts `center.x` inward within `[leftBound, rightBound]` and shifts
+    ///   `center.y` (math y-up) inward within `[bottomBound, topBound]` inset
+    ///   by `chipHalfHeight` so top/bottom/corner edge labels stay on-screen.
+    ///   When `visibleBounds` is `nil`, returns `center` untouched.
     internal static func clampedLabelLayout(
         center: CGPoint,
         canvasHalf: CGFloat,
         visibleBounds: CGRect?,
         baseMaxWidth: CGFloat,
         minWidth: CGFloat = 88,
-        edgeMargin: CGFloat = 8
+        edgeMargin: CGFloat = 8,
+        chipHalfHeight: CGFloat = 14
     ) -> (center: CGPoint, maxWidth: CGFloat) {
         let safeCenter = CGPoint(
             x: center.x.isFinite ? center.x : 0,
@@ -682,6 +684,7 @@ extension RadialView {
         let rawMinWidth: CGFloat = (minWidth.isFinite && minWidth > 0) ? minWidth : 0
         let safeMinWidth = min(safeBaseMaxWidth, rawMinWidth)
         let safeMargin: CGFloat = (edgeMargin.isFinite && edgeMargin > 0) ? edgeMargin : 0
+        let safeChipHalfH: CGFloat = (chipHalfHeight.isFinite && chipHalfHeight > 0) ? chipHalfHeight : 0
 
         let halfAvailable = safeCanvasHalf - abs(safeCenter.x) - safeMargin
         let canvasAvailable: CGFloat
@@ -693,6 +696,7 @@ extension RadialView {
         }
         var effectiveMaxWidth = max(safeMinWidth, min(safeBaseMaxWidth, canvasAvailable))
         var clampedX = safeCenter.x
+        var clampedY = safeCenter.y
 
         if let visibleBounds,
            !visibleBounds.isNull,
@@ -703,8 +707,10 @@ extension RadialView {
            visibleBounds.size.height.isFinite,
            visibleBounds.minX.isFinite,
            visibleBounds.maxX.isFinite,
-           visibleBounds.width > 0,
-           visibleBounds.height > 0 {
+           visibleBounds.minY.isFinite,
+           visibleBounds.maxY.isFinite,
+           visibleBounds.size.width > 0,
+           visibleBounds.size.height > 0 {
             let leftBound = max(-safeCanvasHalf, visibleBounds.minX) + safeMargin
             let rightBound = min(safeCanvasHalf, visibleBounds.maxX) - safeMargin
             if leftBound.isFinite, rightBound.isFinite, rightBound > leftBound {
@@ -719,11 +725,28 @@ extension RadialView {
                     }
                 }
             }
+
+            // Convert SwiftUI center-origin y-down visibleBounds into math y-up.
+            let visibleTopY = -visibleBounds.minY
+            let visibleBottomY = -visibleBounds.maxY
+            let bottomBound = max(-safeCanvasHalf, visibleBottomY) + safeMargin
+            let topBound = min(safeCanvasHalf, visibleTopY) - safeMargin
+            if bottomBound.isFinite, topBound.isFinite, topBound > bottomBound {
+                let verticalSpan = topBound - bottomBound
+                if verticalSpan.isFinite {
+                    if verticalSpan >= 2 * safeChipHalfH {
+                        clampedY = min(max(safeCenter.y, bottomBound + safeChipHalfH), topBound - safeChipHalfH)
+                    } else {
+                        clampedY = bottomBound + verticalSpan / 2
+                    }
+                }
+            }
         }
 
         let finalX = clampedX.isFinite ? clampedX : 0
+        let finalY = clampedY.isFinite ? clampedY : 0
         let finalMaxWidth = (effectiveMaxWidth.isFinite && effectiveMaxWidth >= 0) ? effectiveMaxWidth : 0
-        return (CGPoint(x: finalX, y: safeCenter.y), finalMaxWidth)
+        return (CGPoint(x: finalX, y: finalY), finalMaxWidth)
     }
 
     private func labelPosition(
@@ -755,7 +778,8 @@ extension RadialView {
             visibleBounds: practice == nil ? state.visibleCanvasBounds : nil,
             baseMaxWidth: 94,
             minWidth: 56,
-            edgeMargin: 6
+            edgeMargin: 6,
+            chipHalfHeight: 11
         )
         let fill: Color = {
             if isReduceTransparency {
@@ -828,6 +852,7 @@ extension RadialView {
         layout: RadialRingLayout,
         canvasDiameter: CGFloat
     ) -> some View {
+        let subtitle = statusSubtitle(for: slot.runState)
         let rawCenter = labelPosition(for: slot, chipHalfW: 50, chipHalfH: 14, rimGap: 8, layout: layout)
         let clamped = Self.clampedLabelLayout(
             center: rawCenter,
@@ -835,9 +860,9 @@ extension RadialView {
             visibleBounds: practice == nil ? state.visibleCanvasBounds : nil,
             baseMaxWidth: HaloUI.Geometry.labelMaxWidth,
             minWidth: 88,
-            edgeMargin: 8
+            edgeMargin: 8,
+            chipHalfHeight: subtitle == nil ? 16 : 22
         )
-        let subtitle = statusSubtitle(for: slot.runState)
         let resolvedSlotSource = Self.effectiveSlotSource(practice: practice, fallback: prefs.slotSource)
         let showsPin = Self.showsPinIndicator(for: slot, slotSource: resolvedSlotSource)
         return CappedWidthLayout(maxWidth: clamped.maxWidth) {

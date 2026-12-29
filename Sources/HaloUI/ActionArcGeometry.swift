@@ -333,14 +333,158 @@ public enum ActionArcGeometry {
         layout.bearingRadians(forSlot: slotIndex)
     }
 
+    /// Computes a rigid-body screen-edge translation `(dx, dy)` in math `y`-up
+    /// coordinates so the entire chip arc (including top-left digit badges and
+    /// bottom caption pills) stays inside `visibleBounds` intersected with the
+    /// canvas without distorting inter-chip spacing.
+    ///
+    /// Returns `.zero` immediately when `visibleBounds == nil` or any geometry
+    /// input is non-finite / non-positive, preserving exact nominal placement.
+    public static func arcGroupTranslation(
+        forSlotAngle baseAngle: Double,
+        chipCount: Int,
+        radius r: CGFloat,
+        canvasDiameter: CGFloat? = nil,
+        visibleBounds: CGRect? = nil,
+        edgeMargin: CGFloat = 8
+    ) -> CGPoint {
+        guard let visibleBounds,
+              !visibleBounds.isNull,
+              !visibleBounds.isInfinite,
+              visibleBounds.origin.x.isFinite,
+              visibleBounds.origin.y.isFinite,
+              visibleBounds.size.width.isFinite,
+              visibleBounds.size.height.isFinite,
+              visibleBounds.size.width > 0,
+              visibleBounds.size.height > 0,
+              visibleBounds.minX.isFinite,
+              visibleBounds.maxX.isFinite,
+              visibleBounds.minY.isFinite,
+              visibleBounds.maxY.isFinite,
+              chipCount > 0,
+              baseAngle.isFinite,
+              r.isFinite,
+              r > 0
+        else { return .zero }
+
+        // Convert SwiftUI center-origin y-down visible bounds into math y-up.
+        var left = visibleBounds.minX
+        var right = visibleBounds.maxX
+        var bottom = -visibleBounds.maxY
+        var top = -visibleBounds.minY
+
+        if let canvasDiameter, canvasDiameter.isFinite, canvasDiameter > 0 {
+            let half = canvasDiameter / 2
+            left = max(left, -half)
+            right = min(right, half)
+            bottom = max(bottom, -half)
+            top = min(top, half)
+        }
+        guard left.isFinite, right.isFinite, bottom.isFinite, top.isFinite,
+              right > left, top > bottom
+        else { return .zero }
+
+        let safeMargin = edgeMargin.isFinite ? max(0, edgeMargin) : 8
+        let badgeReach = max(chipDiameter / 2, chipDiameter * 0.36 + 6.5)
+        let leftInset = badgeReach + safeMargin
+        let rightInset = chipDiameter / 2 + safeMargin
+        let topInset = badgeReach + safeMargin
+        let bottomInset = chipDiameter / 2 + 11 + 9 + safeMargin
+
+        let safeMinX = left + leftInset
+        let safeMaxX = right - rightInset
+        let safeMinY = bottom + bottomInset
+        let safeMaxY = top - topInset
+
+        var minX = CGFloat.infinity
+        var maxX = -CGFloat.infinity
+        var minY = CGFloat.infinity
+        var maxY = -CGFloat.infinity
+        var hasChip = false
+        forEachChipAngleOffset(forChipCount: chipCount, radius: r) { _, offset in
+            let a = baseAngle + offset
+            guard a.isFinite else { return }
+            let x = cos(a) * r
+            let y = sin(a) * r
+            guard x.isFinite, y.isFinite else { return }
+            minX = min(minX, x)
+            maxX = max(maxX, x)
+            minY = min(minY, y)
+            maxY = max(maxY, y)
+            hasChip = true
+        }
+        guard hasChip, minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite else {
+            return .zero
+        }
+
+        func midpoint(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+            let span = b - a
+            return span.isFinite ? (a + span / 2) : (a / 2 + b / 2)
+        }
+
+        func axisDelta(
+            groupMin: CGFloat,
+            groupMax: CGFloat,
+            safeMin: CGFloat,
+            safeMax: CGFloat,
+            boundMin: CGFloat,
+            boundMax: CGFloat
+        ) -> CGFloat {
+            if safeMin.isFinite, safeMax.isFinite, safeMin <= safeMax {
+                let groupSpan = groupMax - groupMin
+                let safeSpan = safeMax - safeMin
+                let fitsInSafe: Bool
+                if groupSpan.isFinite && safeSpan.isFinite {
+                    fitsInSafe = groupSpan <= safeSpan
+                } else {
+                    fitsInSafe = (groupMax / 2 - groupMin / 2) <= (safeMax / 2 - safeMin / 2)
+                }
+                if fitsInSafe {
+                    if groupMax > safeMax {
+                        return safeMax - groupMax
+                    }
+                    if groupMin < safeMin {
+                        return safeMin - groupMin
+                    }
+                    return 0
+                }
+                return midpoint(safeMin, safeMax) - midpoint(groupMin, groupMax)
+            }
+            return midpoint(boundMin, boundMax) - midpoint(groupMin, groupMax)
+        }
+
+        let rawDX = axisDelta(
+            groupMin: minX,
+            groupMax: maxX,
+            safeMin: safeMinX,
+            safeMax: safeMaxX,
+            boundMin: left,
+            boundMax: right
+        )
+        let rawDY = axisDelta(
+            groupMin: minY,
+            groupMax: maxY,
+            safeMin: safeMinY,
+            safeMax: safeMaxY,
+            boundMin: bottom,
+            boundMax: top
+        )
+        return CGPoint(
+            x: rawDX.isFinite ? rawDX : 0,
+            y: rawDY.isFinite ? rawDY : 0
+        )
+    }
+
     /// Centre of chip `idx` (math-convention coords, y-up) for a specific ring
-    /// layout. Mirrors `ActionArcView.chipPosition(at:)`.
+    /// layout. Mirrors `ActionArcView.chipPosition(at:canvasDiameter:)`.
     @MainActor
     public static func chipCenter(
         chipIndex: Int,
         slotIndex: Int,
         layout: RadialRingLayout,
-        chipCount: Int
+        chipCount: Int,
+        canvasDiameter: CGFloat? = nil,
+        visibleBounds: CGRect? = nil
     ) -> CGPoint {
         guard chipCount > 0 else { return .zero }
         let r = arcRadius(for: layout)
@@ -353,20 +497,29 @@ public enum ActionArcGeometry {
             radius: r
         )
         guard a.isFinite else { return .zero }
-        let x = cos(a) * r
-        let y = sin(a) * r
+        let shift = arcGroupTranslation(
+            forSlotAngle: baseAngle,
+            chipCount: chipCount,
+            radius: r,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
+        )
+        let x = cos(a) * r + shift.x
+        let y = sin(a) * r + shift.y
         guard x.isFinite, y.isFinite else { return .zero }
         return CGPoint(x: x, y: y)
     }
 
     /// Centre of chip `idx` (math-convention coords, y-up). Mirrors
-    /// `ActionArcView.chipPosition(at:)`.
+    /// `ActionArcView.chipPosition(at:canvasDiameter:)`.
     @MainActor
     public static func chipCenter(
         chipIndex: Int,
         slotIndex: Int,
         sectorCount: Int,
-        chipCount: Int
+        chipCount: Int,
+        canvasDiameter: CGFloat? = nil,
+        visibleBounds: CGRect? = nil
     ) -> CGPoint {
         guard chipCount > 0 else { return .zero }
         if sectorCount > 12 {
@@ -375,7 +528,9 @@ public enum ActionArcGeometry {
                 chipIndex: chipIndex,
                 slotIndex: slotIndex,
                 layout: layout,
-                chipCount: chipCount
+                chipCount: chipCount,
+                canvasDiameter: canvasDiameter,
+                visibleBounds: visibleBounds
             )
         }
         // SwiftUI's offset y goes down, but our chipPosition negates sin
@@ -392,8 +547,15 @@ public enum ActionArcGeometry {
             radius: r
         )
         guard a.isFinite else { return .zero }
-        let x = cos(a) * r
-        let y = sin(a) * r
+        let shift = arcGroupTranslation(
+            forSlotAngle: baseAngle,
+            chipCount: chipCount,
+            radius: r,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
+        )
+        let x = cos(a) * r + shift.x
+        let y = sin(a) * r + shift.y
         guard x.isFinite, y.isFinite else { return .zero }
         return CGPoint(x: x, y: y)
     }
@@ -405,7 +567,9 @@ public enum ActionArcGeometry {
         forCenteredPoint point: CGPoint,
         slotIndex: Int,
         layout: RadialRingLayout,
-        chipCount: Int
+        chipCount: Int,
+        canvasDiameter: CGFloat? = nil,
+        visibleBounds: CGRect? = nil
     ) -> Int? {
         guard chipCount > 0, point.x.isFinite, point.y.isFinite else { return nil }
         let r = arcRadius(for: layout)
@@ -414,7 +578,9 @@ public enum ActionArcGeometry {
             forCenteredPoint: point,
             slotAngle: baseAngle,
             radius: r,
-            chipCount: chipCount
+            chipCount: chipCount,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
         )
     }
 
@@ -432,7 +598,9 @@ public enum ActionArcGeometry {
         forCenteredPoint point: CGPoint,
         slotIndex: Int,
         sectorCount: Int,
-        chipCount: Int
+        chipCount: Int,
+        canvasDiameter: CGFloat? = nil,
+        visibleBounds: CGRect? = nil
     ) -> Int? {
         guard chipCount > 0, point.x.isFinite, point.y.isFinite else { return nil }
         if sectorCount > 12 {
@@ -441,14 +609,18 @@ public enum ActionArcGeometry {
                 forCenteredPoint: point,
                 slotIndex: slotIndex,
                 layout: layout,
-                chipCount: chipCount
+                chipCount: chipCount,
+                canvasDiameter: canvasDiameter,
+                visibleBounds: visibleBounds
             )
         }
         return closestChipIndex(
             forCenteredPoint: point,
             slotAngle: slotAngle(slotIndex: slotIndex, sectorCount: sectorCount),
             radius: arcRadius,
-            chipCount: chipCount
+            chipCount: chipCount,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
         )
     }
 
@@ -456,19 +628,28 @@ public enum ActionArcGeometry {
         forCenteredPoint point: CGPoint,
         slotAngle baseAngle: Double,
         radius r: CGFloat,
-        chipCount: Int
+        chipCount: Int,
+        canvasDiameter: CGFloat? = nil,
+        visibleBounds: CGRect? = nil
     ) -> Int? {
         guard chipCount > 0,
               point.x.isFinite, point.y.isFinite,
               baseAngle.isFinite,
               r.isFinite, r > 0 else { return nil }
+        let shift = arcGroupTranslation(
+            forSlotAngle: baseAngle,
+            chipCount: chipCount,
+            radius: r,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds
+        )
         let hitR = chipDiameter / 2 + hitPadding
         let hitR2 = hitR * hitR
         var best: (idx: Int, d2: CGFloat)?
         forEachChipAngleOffset(forChipCount: chipCount, radius: r) { i, offset in
             let a = baseAngle + offset
-            let dx = cos(a) * r - point.x
-            let dy = sin(a) * r - point.y
+            let dx = (cos(a) * r + shift.x) - point.x
+            let dy = (sin(a) * r + shift.y) - point.y
             let d2 = dx * dx + dy * dy
             guard d2.isFinite, d2 <= hitR2 else { return }
             if let current = best {

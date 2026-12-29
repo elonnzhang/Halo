@@ -902,7 +902,9 @@ public final class HaloWindow {
                 forCenteredPoint: centered,
                 slotIndex: arc.slotIndex,
                 layout: layout,
-                chipCount: arc.chips.count
+                chipCount: arc.chips.count,
+                canvasDiameter: envelopeLayout.totalDiameter,
+                visibleBounds: state.visibleCanvasBounds
             )
             let rawWindowIdx: Int?
             if rawChipIdx == nil && arc.windows.count >= 2 {
@@ -913,7 +915,9 @@ public final class HaloWindow {
                         chipIndex: $0,
                         slotIndex: arc.slotIndex,
                         layout: layout,
-                        chipCount: arc.chips.count
+                        chipCount: arc.chips.count,
+                        canvasDiameter: envelopeLayout.totalDiameter,
+                        visibleBounds: state.visibleCanvasBounds
                     )
                 }
                 rawWindowIdx = ArcWindowShelfLayout.windowIndex(

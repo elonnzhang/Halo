@@ -23,6 +23,7 @@ public final class OnboardingOverlay {
 
     private nonisolated(unsafe) var window: NSPanel?
     private weak var anchorWindow: NSWindow?
+    private var anchorRectProvider: (@MainActor (NSWindow) -> NSRect)?
     private nonisolated(unsafe) var geometryObservers: [NSObjectProtocol] = []
     private var presentationGeneration: UInt64 = 0
     private var isDismissing: Bool = false
@@ -101,12 +102,86 @@ public final class OnboardingOverlay {
         dismissDuration(reduceMotion: reduceMotion) + 0.06
     }
 
+    private static let profileStripCanvasEdgeInset: CGFloat = 38
+
+    /// Computes the visible wheel disc (+ `ProfileTabBar` when present) anchor
+    /// rectangle in Cocoa screen coordinates (y-up) inside `panelFrame`, so
+    /// the onboarding chip anchors directly to the visible wheel rather than
+    /// the oversized transparent `NSPanel` padding.
+    ///
+    /// When `hasProfileStrip` is true, `RadialView.profileTabStrip` is padded
+    /// `38pt` (unscaled) inward from the canvas top edge (`.none`/`.bottom`)
+    /// or bottom edge (`.top`), so the strip's outer edge sits at
+    /// `panelFrame.height / 2 - 38 * wheelScale` from `panelFrame.midY`.
+    public static func visibleAnchorFrame(
+        forPanelFrame panelFrame: NSRect,
+        discDiameter: CGFloat,
+        wheelScale: CGFloat,
+        hasProfileStrip: Bool,
+        edgeAnchor: SummonEdgeAnchor
+    ) -> NSRect {
+        guard !panelFrame.isNull,
+              !panelFrame.isInfinite,
+              panelFrame.origin.x.isFinite,
+              panelFrame.origin.y.isFinite,
+              panelFrame.size.width.isFinite,
+              panelFrame.size.height.isFinite,
+              panelFrame.size.width > 0,
+              panelFrame.size.height > 0,
+              panelFrame.midX.isFinite,
+              panelFrame.midY.isFinite,
+              panelFrame.maxX.isFinite,
+              panelFrame.maxY.isFinite,
+              discDiameter.isFinite,
+              discDiameter > 0,
+              wheelScale.isFinite,
+              wheelScale > 0
+        else { return panelFrame }
+
+        let maxDiscRadius = min(panelFrame.width, panelFrame.height) / 2
+        let rawScaledRadius = (discDiameter * wheelScale) / 2
+        let scaledDiscRadius = rawScaledRadius.isFinite
+            ? min(maxDiscRadius, rawScaledRadius)
+            : maxDiscRadius
+
+        var topExtent = scaledDiscRadius
+        var bottomExtent = scaledDiscRadius
+
+        if hasProfileStrip {
+            let scaledInset = Self.profileStripCanvasEdgeInset * wheelScale
+            let rawStripExtent = scaledInset.isFinite
+                ? panelFrame.height / 2 - scaledInset
+                : scaledDiscRadius
+            let stripExtent = rawStripExtent.isFinite
+                ? max(scaledDiscRadius, min(panelFrame.height / 2, rawStripExtent))
+                : panelFrame.height / 2
+            if edgeAnchor == .top {
+                bottomExtent = stripExtent
+            } else {
+                topExtent = stripExtent
+            }
+        }
+
+        let originX = panelFrame.midX - scaledDiscRadius
+        let originY = panelFrame.midY - bottomExtent
+        let width = scaledDiscRadius * 2
+        let height = bottomExtent + topExtent
+        guard originX.isFinite, originY.isFinite, width.isFinite, height.isFinite else {
+            return panelFrame
+        }
+        return NSRect(x: originX, y: originY, width: width, height: height)
+    }
+
     /// Show the tip beside the Halo panel. Auto-dismisses after
     /// `displaySeconds`. Records a UserDefaults flag so it only ever
     /// appears once.
-    public func showIfNeeded(over panel: NSWindow, trigger: DoubleTapTrigger = AppPreferences.shared.doubleTapTrigger) {
+    public func showIfNeeded(
+        over panel: NSWindow,
+        trigger: DoubleTapTrigger = AppPreferences.shared.doubleTapTrigger,
+        anchorRectProvider: (@MainActor (NSWindow) -> NSRect)? = nil
+    ) {
         guard !Self.hasBeenShown else { return }
-        present(over: panel, trigger: trigger)
+        present(over: panel, trigger: trigger, anchorRectProvider: anchorRectProvider)
         UserDefaults.standard.set(true, forKey: Self.defaultsKey)
     }
 
@@ -117,6 +192,7 @@ public final class OnboardingOverlay {
         autoDismissWorkItem = nil
         removeGeometryObservers()
         anchorWindow = nil
+        anchorRectProvider = nil
 
         let generation = presentationGeneration
         let rm = reduceMotion
@@ -157,6 +233,7 @@ public final class OnboardingOverlay {
         cancelDismissDeadline()
         removeGeometryObservers()
         anchorWindow = nil
+        anchorRectProvider = nil
         panel?.orderOut(nil)
         if window === panel || window == nil {
             window = nil
@@ -222,9 +299,28 @@ public final class OnboardingOverlay {
             && abs(lhs.size.height - rhs.size.height) <= tolerance
     }
 
-    private static func placementFrame(for halo: NSWindow) -> NSRect {
+    private func placementFrame(for halo: NSWindow) -> NSRect {
+        let resolvedAnchor = anchorRectProvider?(halo)
+        let anchorFrame: NSRect
+        if let resolvedAnchor,
+           !resolvedAnchor.isNull,
+           !resolvedAnchor.isInfinite,
+           resolvedAnchor.origin.x.isFinite,
+           resolvedAnchor.origin.y.isFinite,
+           resolvedAnchor.size.width.isFinite,
+           resolvedAnchor.size.height.isFinite,
+           resolvedAnchor.size.width > 0,
+           resolvedAnchor.size.height > 0,
+           resolvedAnchor.midX.isFinite,
+           resolvedAnchor.midY.isFinite,
+           resolvedAnchor.maxX.isFinite,
+           resolvedAnchor.maxY.isFinite {
+            anchorFrame = resolvedAnchor
+        } else {
+            anchorFrame = halo.frame
+        }
         let screens = NSScreen.screens
-        let haloCenter = CGPoint(x: halo.frame.midX, y: halo.frame.midY)
+        let haloCenter = CGPoint(x: anchorFrame.midX, y: anchorFrame.midY)
         let targetScreen: NSScreen?
         if let containingIndex = RadialPanelFrame.screenIndex(
             containing: haloCenter,
@@ -236,11 +332,11 @@ public final class OnboardingOverlay {
         } else {
             targetScreen = NSScreen.main ?? screens.first
         }
-        return chipFrame(
-            forHalo: halo.frame,
+        return Self.chipFrame(
+            forHalo: anchorFrame,
             in: targetScreen?.visibleFrame ?? .zero,
-            chipSize: chipSize,
-            panelSize: panelSize
+            chipSize: Self.chipSize,
+            panelSize: Self.panelSize
         )
     }
 
@@ -251,7 +347,7 @@ public final class OnboardingOverlay {
               let anchor = anchorWindow
         else { return }
         refitCount &+= 1
-        let targetFrame = Self.placementFrame(for: anchor)
+        let targetFrame = placementFrame(for: anchor)
         if !Self.framesMatch(panel.frame, targetFrame) {
             panel.setFrame(targetFrame, display: true)
         }
@@ -269,7 +365,11 @@ public final class OnboardingOverlay {
         return NSWindow.Level(rawValue: max(NSWindow.Level.floating.rawValue + 1, aboveHalo))
     }
 
-    func present(over halo: NSWindow, trigger: DoubleTapTrigger) {
+    func present(
+        over halo: NSWindow,
+        trigger: DoubleTapTrigger,
+        anchorRectProvider: (@MainActor (NSWindow) -> NSRect)? = nil
+    ) {
         // Tear down any prior or mid-dismiss panel before bumping the
         // generation so an in-flight fade completion or deadline fallback
         // cannot race with the new presentation.
@@ -278,6 +378,7 @@ public final class OnboardingOverlay {
         autoDismissWorkItem = nil
         removeGeometryObservers()
         anchorWindow = nil
+        self.anchorRectProvider = nil
         if let prior = window {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0
@@ -290,7 +391,8 @@ public final class OnboardingOverlay {
         presentationGeneration &+= 1
         let generation = presentationGeneration
 
-        let frame = Self.placementFrame(for: halo)
+        self.anchorRectProvider = anchorRectProvider
+        let frame = placementFrame(for: halo)
 
         let w = NSPanel(
             contentRect: frame,
