@@ -263,6 +263,7 @@ final class StudioModel: ObservableObject {
     private var revision = UUID()
     nonisolated(unsafe) private var job: Task<Void, Never>?
     nonisolated(unsafe) private var importTask: Task<Void, Never>?
+    nonisolated(unsafe) private var exportTask: Task<Void, Never>?
     nonisolated(unsafe) private var assetTask: Task<Void, Never>?
     private var inFlightAssetRequest: InFlightAssetRequest?
     private var assetTaskGeneration: UInt64 = 0
@@ -403,6 +404,7 @@ final class StudioModel: ObservableObject {
     deinit {
         job?.cancel()
         importTask?.cancel()
+        exportTask?.cancel()
         assetTask?.cancel()
         pulseClearTask?.cancel()
         colorWarmupTask?.cancel()
@@ -861,6 +863,7 @@ final class StudioModel: ObservableObject {
             )
         )
         cancelInFlightOperations(clearMessage: true)
+        cancelInFlightExport()
         if StudioWindowLifecyclePolicy.shouldReleaseDecodedArtworkOnClose() {
             setArtwork(
                 preserveTheme ? StudioArtwork(theme: draft.theme) : StudioArtwork(),
@@ -1402,6 +1405,23 @@ final class StudioModel: ObservableObject {
             clearedMutation = true
         }
         if clearMessage { message = "" }
+        if clearedMutation {
+            Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
+        }
+    }
+
+    private func cancelInFlightExport() {
+        let shouldCancel = StudioExportLifecyclePolicy.shouldCancelExportOnClose(
+            isExporting: exporting,
+            hasActiveExportTask: exportTask != nil
+        )
+        guard shouldCancel || !activeExportAssets.isEmpty || activeExportID != nil else { return }
+        let clearedMutation = exporting || !activeExportAssets.isEmpty
+        exportTask?.cancel()
+        exportTask = nil
+        activeExportID = nil
+        exporting = false
+        activeExportAssets.removeAll()
         if clearedMutation {
             Self.drainAssetPruneIfIdle(storage: storage, prefs: prefs)
         }
@@ -2183,11 +2203,12 @@ final class StudioModel: ObservableObject {
         handedOffToTask = true
         exporting = true
         activeExportID = exportID
-        Task { [weak self, storage, prefs] in
+        exportTask = Task { [weak self, storage, prefs] in
             defer {
                 if let self {
                     if self.activeExportID == exportID {
                         self.activeExportID = nil
+                        self.exportTask = nil
                         self.exporting = false
                     }
                     self.activeExportAssets.removeValue(forKey: exportID)
@@ -2196,8 +2217,10 @@ final class StudioModel: ObservableObject {
             }
             do {
                 await Self.waitForActiveAssetPrune()
+                try Task.checkCancellation()
                 try await storage.exportTheme(exportSource, apps: ids, includeImages: includeImages, to: url)
-                guard let self,
+                guard !Task.isCancelled,
+                      let self,
                       StudioExportFeedbackPolicy.shouldPublishCompletionMessage(
                           isWindowOpen: self.isWindowOpen,
                           isSameProfile: self.profileID == targetProfile,
@@ -2205,9 +2228,12 @@ final class StudioModel: ObservableObject {
                       )
                 else { return }
                 self.message = NSLocalizedString("Theme exported.", comment: "")
+            } catch is CancellationError {
+                return
             } catch {
                 guard let self,
-                      StudioExportFeedbackPolicy.shouldPublishCompletionMessage(
+                      StudioExportLifecyclePolicy.shouldPublishExportFailure(
+                          isCancellationError: error is CancellationError,
                           isWindowOpen: self.isWindowOpen,
                           isSameProfile: self.profileID == targetProfile,
                           isSameFeedbackEpoch: self.exportFeedbackEpoch == feedbackEpoch

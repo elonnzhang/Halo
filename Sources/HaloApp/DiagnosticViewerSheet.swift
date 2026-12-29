@@ -4,6 +4,240 @@ import UniformTypeIdentifiers
 import HaloCore
 import HaloUI
 
+/// Shared window-scoped coordinator for `DiagnosticViewerSheet` debug snapshot
+/// exports so confirmed writes survive sheet dismissal while Settings remains
+/// open, keep busy state live across sheet reopen, and cancel immediately when
+/// Settings closes.
+@MainActor
+private final class DiagnosticSnapshotExportCoordinator: ObservableObject {
+    static let shared = DiagnosticSnapshotExportCoordinator()
+
+    @Published private(set) var isExporting = false
+    private var task: Task<Void, Never>?
+    private var taskID = UUID()
+    private var visibleSheetIDs: Set<UUID> = []
+    private var confirmingClearUsageSheetIDs: Set<UUID> = []
+    private var presentingSavePanelSheetIDs: Set<UUID> = []
+
+    private init() {}
+
+    var isAnySheetVisible: Bool {
+        !visibleSheetIDs.isEmpty
+    }
+
+    var isAnySheetConfirmingClearUsage: Bool {
+        !confirmingClearUsageSheetIDs.isEmpty
+    }
+
+    var isAnySheetPresentingSavePanel: Bool {
+        !presentingSavePanelSheetIDs.isEmpty
+    }
+
+    func sheetDidAppear(id: UUID) {
+        visibleSheetIDs.insert(id)
+    }
+
+    func sheetDidDisappear(id: UUID) {
+        visibleSheetIDs.remove(id)
+        confirmingClearUsageSheetIDs.remove(id)
+        presentingSavePanelSheetIDs.remove(id)
+    }
+
+    func setConfirmingClearUsage(_ confirming: Bool, sheetID: UUID) {
+        if confirming {
+            confirmingClearUsageSheetIDs.insert(sheetID)
+        } else {
+            confirmingClearUsageSheetIDs.remove(sheetID)
+        }
+    }
+
+    func setPresentingSavePanel(_ presenting: Bool, sheetID: UUID) {
+        if presenting {
+            presentingSavePanelSheetIDs.insert(sheetID)
+        } else {
+            presentingSavePanelSheetIDs.remove(sheetID)
+        }
+    }
+
+    func startExport(
+        url: URL,
+        profiles: [BindingProfile],
+        activeProfileID: UUID,
+        actions: [String: [HaloAction]],
+        settings: SnapshotSettings,
+        usageStore: UsageStore,
+        now: Date,
+        startEpoch: UInt64,
+        isWindowOpen: Bool
+    ) {
+        let toast = SettingsToastCenter.shared
+        guard isWindowOpen,
+              toast.isHostVisible,
+              !isExporting,
+              !SettingsDiagnosticsState.shared.isExporting,
+              SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                  isWindowOpen: toast.isHostVisible,
+                  isTaskCancelled: false,
+                  startEpoch: startEpoch,
+                  currentEpoch: toast.hostSessionEpoch
+              ) else { return }
+
+        toast.unregisterWindowScopedTask(id: taskID)
+        task?.cancel()
+        let currentID = UUID()
+        taskID = currentID
+        isExporting = true
+
+        let exportTask = Task { @MainActor [weak self] in
+            defer {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: currentID)
+                if let self, self.taskID == currentID {
+                    self.isExporting = false
+                    self.task = nil
+                }
+            }
+
+            guard let self,
+                  SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+                      isWindowOpen: SettingsToastCenter.shared.isHostVisible,
+                      isTaskCancelled: Task.isCancelled,
+                      isMatchingTaskID: self.taskID == currentID,
+                      startEpoch: startEpoch,
+                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  ) else { return }
+
+            let worker = Task.detached(priority: .userInitiated) { () throws -> Void in
+                try Task.checkCancellation()
+                let usageRecords = usageStore.allRecords().filter {
+                    !UsageInsights.systemBundleBlocklist.contains(
+                        $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                }
+                try Task.checkCancellation()
+                let snapshot = DebugSessionSnapshot.make(
+                    profiles: profiles,
+                    activeProfileID: activeProfileID,
+                    actions: actions,
+                    usageRecords: usageRecords,
+                    settings: settings,
+                    anonymize: true,
+                    now: now
+                )
+                try Task.checkCancellation()
+                let data = try snapshot.encodedJSON()
+                try Task.checkCancellation()
+                try data.write(to: url, options: .atomic)
+            }
+
+            do {
+                try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                HaloLog.settings.info("Debug snapshot exported")
+                let toast = SettingsToastCenter.shared
+                guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: self.taskID == currentID,
+                    isWindowOpen: toast.isHostVisible,
+                    startEpoch: startEpoch,
+                    currentEpoch: toast.hostSessionEpoch
+                ) else { return }
+                if SettingsWindowVisibilityPolicy.shouldRevealExportInFinder(
+                    isWindowOpen: toast.isHostVisible,
+                    isSheetVisible: self.isAnySheetVisible,
+                    isMiniaturized: toast.isHostMiniaturized,
+                    isSystemSuspended: toast.isHostSystemSuspended
+                ) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    let message = String(
+                        format: NSLocalizedString(
+                            "Exported “%@”.",
+                            comment: "Toast shown after exporting a debug snapshot"
+                        ),
+                        url.lastPathComponent
+                    )
+                    toast.show(
+                        message,
+                        systemImage: "checkmark.circle.fill",
+                        tone: .success,
+                        duration: 3.5
+                    )
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                let toast = SettingsToastCenter.shared
+                guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: self.taskID == currentID,
+                    isWindowOpen: toast.isHostVisible,
+                    startEpoch: startEpoch,
+                    currentEpoch: toast.hostSessionEpoch
+                ) else { return }
+                let nsError = error as NSError
+                HaloLog.settings.error(
+                    "Failed to export debug snapshot (domain=\(nsError.domain) code=\(nsError.code))"
+                )
+                self.presentDebugSnapshotError(error)
+            }
+        }
+        task = exportTask
+        toast.registerWindowScopedTask(id: currentID) { [weak self] in
+            exportTask.cancel()
+            if let self, self.taskID == currentID {
+                self.isExporting = false
+                self.task = nil
+                self.taskID = UUID()
+            }
+        }
+    }
+
+    func cancel() {
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
+        task?.cancel()
+        task = nil
+        taskID = UUID()
+        isExporting = false
+    }
+
+    private func presentDebugSnapshotError(_ error: Error) {
+        let toast = SettingsToastCenter.shared
+        guard !isAnySheetConfirmingClearUsage,
+              ModalAlertPresentationPolicy.shouldPresentModalAlert(
+                  isSheetVisible: isAnySheetVisible && toast.isHostVisible,
+                  isPresentingSavePanel: isAnySheetPresentingSavePanel,
+                  hasActiveModalWindow: NSApp?.modalWindow != nil,
+                  isMiniaturized: toast.isHostMiniaturized,
+                  isSystemSuspended: toast.isHostSystemSuspended
+              ) else {
+            if toast.isHostVisible {
+                toast.show(
+                    NSLocalizedString(
+                        "Could not export debug snapshot",
+                        comment: "Alert title shown when debug snapshot export fails"
+                    ),
+                    systemImage: "exclamationmark.triangle.fill",
+                    tone: .warning,
+                    duration: 4.5
+                )
+            }
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = NSLocalizedString(
+            "Could not export debug snapshot",
+            comment: "Alert title shown when debug snapshot export fails"
+        )
+        alert.informativeText = error.localizedDescription
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+        alert.runModal()
+    }
+}
+
 /// In-app diagnostic sheet presenting 7-day wheel ranking insights alongside a
 /// live-filterable view of Halo's rolling `halo.log`.
 struct DiagnosticViewerSheet: View {
@@ -93,10 +327,11 @@ struct DiagnosticViewerSheet: View {
     @FocusState private var logSearchFocused: Bool
     @State private var justCopied = false
     @State private var copyFeedbackTask: Task<Void, Never>?
+    @ObservedObject private var diagnosticsState = SettingsDiagnosticsState.shared
+    @ObservedObject private var snapshotExporter = DiagnosticSnapshotExportCoordinator.shared
+    @State private var sheetInstanceID = UUID()
     @State private var exportLogHandle: SettingsDiagnostics.ExportHandle?
     @State private var exportLogTaskID = UUID()
-    @State private var exportSnapshotTask: Task<Void, Never>?
-    @State private var exportSnapshotTaskID = UUID()
     @State private var isExportingSnapshot = false
     @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
@@ -145,8 +380,19 @@ struct DiagnosticViewerSheet: View {
         isLoadingLogs = false
     }
 
+    private var isLogExporting: Bool {
+        diagnosticsState.isExporting || exportLogHandle != nil
+    }
+
+    private var isSnapshotExporting: Bool {
+        snapshotExporter.isExporting || isExportingSnapshot
+    }
+
     private var isExportBusy: Bool {
-        isExportingSnapshot || exportLogHandle != nil || exportSnapshotTask != nil
+        DiagnosticExportConcurrencyPolicy.isAnyExportBusy(
+            isLogExporting: isLogExporting,
+            isSnapshotExporting: isSnapshotExporting
+        )
     }
 
     private var canPerformDiagnosticForegroundSideEffectLive: Bool {
@@ -177,16 +423,31 @@ struct DiagnosticViewerSheet: View {
         )
     }
 
-    private var canInitiateDiagnosticLogExportForUI: Bool {
-        SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+    private var canInitiateFullLogExportForUI: Bool {
+        DiagnosticExportConcurrencyPolicy.canInitiateFullLogExport(
             isWindowOpen: isWindowOpen && isHostWindowOpen,
             isSheetVisible: isSheetVisible,
             isMiniaturized: isWindowMiniaturized,
             isSystemSuspended: isSystemSuspended,
             hasActiveModalWindow: false,
             isPresentingSavePanel: isPresentingSavePanel,
-            isExportBusy: isExportBusy,
-            isConfirmingReset: confirmingClearUsage
+            isLogExporting: isLogExporting,
+            isSnapshotExporting: isSnapshotExporting,
+            isConfirmingClearUsage: confirmingClearUsage
+        )
+    }
+
+    private var canInitiateSnapshotExportForUI: Bool {
+        DiagnosticExportConcurrencyPolicy.canInitiateSnapshotExport(
+            isWindowOpen: isWindowOpen && isHostWindowOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasActiveModalWindow: false,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isLogExporting: isLogExporting,
+            isSnapshotExporting: isSnapshotExporting,
+            isConfirmingClearUsage: confirmingClearUsage
         )
     }
 
@@ -261,10 +522,7 @@ struct DiagnosticViewerSheet: View {
         exportLogHandle = nil
         exportLogTaskID = UUID()
         logHandle?.cancel()
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportSnapshotTaskID)
-        exportSnapshotTask?.cancel()
-        exportSnapshotTask = nil
-        exportSnapshotTaskID = UUID()
+        snapshotExporter.cancel()
         isExportingSnapshot = false
     }
 
@@ -347,6 +605,7 @@ struct DiagnosticViewerSheet: View {
         .onExitCommand(perform: handleEscape)
         .onAppear {
             isSheetVisible = true
+            snapshotExporter.sheetDidAppear(id: sheetInstanceID)
             isHostWindowOpen = isWindowOpen
             isHostCanLoadLogs = canLoadLogs
             isHostCanRunInsights = canRunLiveInsights
@@ -361,6 +620,7 @@ struct DiagnosticViewerSheet: View {
         }
         .onDisappear {
             isSheetVisible = false
+            snapshotExporter.sheetDidDisappear(id: sheetInstanceID)
             isHostCanLoadLogs = false
             isHostCanRunInsights = false
             confirmingClearUsage = false
@@ -440,12 +700,14 @@ struct DiagnosticViewerSheet: View {
             }
         }
         .compatOnChange(of: confirmingClearUsage) { confirming in
+            snapshotExporter.setConfirmingClearUsage(confirming, sheetID: sheetInstanceID)
             if confirming {
                 pendingLogSearchFocus = false
                 logSearchFocused = false
             }
         }
         .compatOnChange(of: isPresentingSavePanel) { presenting in
+            snapshotExporter.setPresentingSavePanel(presenting, sheetID: sheetInstanceID)
             if presenting {
                 pendingLogSearchFocus = false
                 logSearchFocused = false
@@ -515,7 +777,7 @@ struct DiagnosticViewerSheet: View {
                             .labelStyle(.iconOnly)
                     }
                     .compatGlassButtonStyle()
-                    .disabled(!canInitiateDiagnosticLogExportForUI)
+                    .disabled(!canInitiateSnapshotExportForUI)
                     .help(Text("Export Debug Snapshot…"))
                     .accessibilityLabel(Text("Export Debug Snapshot…"))
 
@@ -1453,7 +1715,7 @@ struct DiagnosticViewerSheet: View {
             }
             .compatGlassButtonStyle()
             .controlSize(.small)
-            .disabled(!canInitiateDiagnosticLogExportForUI)
+            .disabled(!canInitiateFullLogExportForUI)
         }
         .compatGlassEffectContainer(spacing: 8)
         .fixedSize()
@@ -1969,15 +2231,16 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func exportFullLog() {
-        guard SettingsWindowVisibilityPolicy.canInitiateDiagnosticLogExport(
+        guard DiagnosticExportConcurrencyPolicy.canInitiateFullLogExport(
             isWindowOpen: isWindowCurrentlyOpen,
             isSheetVisible: isSheetVisible,
             isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
             isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
             hasActiveModalWindow: NSApp?.modalWindow != nil,
             isPresentingSavePanel: isPresentingSavePanel,
-            isExportBusy: isExportBusy,
-            isConfirmingReset: confirmingClearUsage
+            isLogExporting: isLogExporting,
+            isSnapshotExporting: isSnapshotExporting,
+            isConfirmingClearUsage: confirmingClearUsage
         ) else { return }
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
         let taskID = UUID()
@@ -1989,6 +2252,7 @@ struct DiagnosticViewerSheet: View {
                 }
             },
             completion: { result in
+                let coordinator = DiagnosticSnapshotExportCoordinator.shared
                 guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
                     isTaskCancelled: Task.isCancelled,
                     isMatchingTaskID: exportLogTaskID == taskID,
@@ -1996,11 +2260,12 @@ struct DiagnosticViewerSheet: View {
                     startEpoch: startEpoch,
                     currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
                 ) else { return }
+                let sheetCurrentlyVisible = isSheetVisible || coordinator.isAnySheetVisible
                 switch result {
                 case .success(let url):
                     if SettingsWindowVisibilityPolicy.shouldRevealExportInFinder(
                         isWindowOpen: isWindowCurrentlyOpen,
-                        isSheetVisible: isSheetVisible,
+                        isSheetVisible: sheetCurrentlyVisible,
                         isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
                         isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
                     ) {
@@ -2021,10 +2286,10 @@ struct DiagnosticViewerSheet: View {
                     HaloLog.settings.error(
                         "Failed to export diagnostic log (domain=\(nsError.domain) code=\(nsError.code))"
                     )
-                    if !confirmingClearUsage
+                    if !(confirmingClearUsage || coordinator.isAnySheetConfirmingClearUsage)
                         && ModalAlertPresentationPolicy.shouldPresentModalAlert(
-                            isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
-                            isPresentingSavePanel: isPresentingSavePanel,
+                            isSheetVisible: sheetCurrentlyVisible && isWindowCurrentlyOpen,
+                            isPresentingSavePanel: isPresentingSavePanel || coordinator.isAnySheetPresentingSavePanel,
                             hasActiveModalWindow: NSApp?.modalWindow != nil,
                             isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
                             isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
@@ -2066,17 +2331,19 @@ struct DiagnosticViewerSheet: View {
     /// Writes an anonymized `DebugSessionSnapshot` to a user-chosen local file
     /// without blocking `@MainActor` on JSON encoding or atomic disk I/O.
     private func exportDebugSnapshot() {
-        guard isWindowCurrentlyOpen,
-              !isExportBusy,
-              !confirmingClearUsage,
-              ModalAlertPresentationPolicy.canPresentSavePanel(
-                  isPresentingSavePanel: isPresentingSavePanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil,
-                  isSheetVisible: isSheetVisible,
-                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
-                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
-              ) else { return }
+        guard DiagnosticExportConcurrencyPolicy.canInitiateSnapshotExport(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isLogExporting: isLogExporting,
+            isSnapshotExporting: isSnapshotExporting,
+            isConfirmingClearUsage: confirmingClearUsage
+        ) else { return }
         isExportingSnapshot = true
+        defer { isExportingSnapshot = false }
         let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
 
         let panel = NSSavePanel()
@@ -2091,7 +2358,11 @@ struct DiagnosticViewerSheet: View {
 
         let response: NSApplication.ModalResponse = {
             isPresentingSavePanel = true
-            defer { isPresentingSavePanel = false }
+            snapshotExporter.setPresentingSavePanel(true, sheetID: sheetInstanceID)
+            defer {
+                isPresentingSavePanel = false
+                snapshotExporter.setPresentingSavePanel(false, sheetID: sheetInstanceID)
+            }
             return panel.runModal()
         }()
 
@@ -2103,151 +2374,20 @@ struct DiagnosticViewerSheet: View {
                   startEpoch: startEpoch,
                   currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
               ) else {
-            isExportingSnapshot = false
             return
         }
 
-        let profiles = prefs.profiles
-        let activeProfileID = prefs.activeProfileID
-        let actions = prefs.allActionBindings
-        let settings = SnapshotSettings(preferences: prefs)
-        let usageStore = resolvedUsageStore
-        let now = Date()
-
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: exportSnapshotTaskID)
-        exportSnapshotTask?.cancel()
-        let currentID = UUID()
-        exportSnapshotTaskID = currentID
-        let task = Task { @MainActor in
-            defer {
-                SettingsToastCenter.shared.unregisterWindowScopedTask(id: currentID)
-                if exportSnapshotTaskID == currentID {
-                    isExportingSnapshot = false
-                    exportSnapshotTask = nil
-                }
-            }
-
-            guard exportSnapshotTaskID == currentID,
-                  SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                      isWindowOpen: isWindowCurrentlyOpen,
-                      isTaskCancelled: Task.isCancelled,
-                      startEpoch: startEpoch,
-                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-                  ) else { return }
-
-            let worker = Task.detached(priority: .userInitiated) { () throws -> Void in
-                try Task.checkCancellation()
-                let usageRecords = usageStore.allRecords().filter {
-                    !UsageInsights.systemBundleBlocklist.contains(
-                        $0.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    )
-                }
-                try Task.checkCancellation()
-                let snapshot = DebugSessionSnapshot.make(
-                    profiles: profiles,
-                    activeProfileID: activeProfileID,
-                    actions: actions,
-                    usageRecords: usageRecords,
-                    settings: settings,
-                    anonymize: true,
-                    now: now
-                )
-                try Task.checkCancellation()
-                let data = try snapshot.encodedJSON()
-                try Task.checkCancellation()
-                try data.write(to: url, options: .atomic)
-            }
-
-            do {
-                try await withTaskCancellationHandler {
-                    try await worker.value
-                } onCancel: {
-                    worker.cancel()
-                }
-                HaloLog.settings.info("Debug snapshot exported")
-                guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
-                    isTaskCancelled: Task.isCancelled,
-                    isMatchingTaskID: exportSnapshotTaskID == currentID,
-                    isWindowOpen: isWindowCurrentlyOpen,
-                    startEpoch: startEpoch,
-                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-                ) else { return }
-                if SettingsWindowVisibilityPolicy.shouldRevealExportInFinder(
-                    isWindowOpen: isWindowCurrentlyOpen,
-                    isSheetVisible: isSheetVisible,
-                    isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
-                    isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
-                ) {
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                } else {
-                    let message = String(
-                        format: NSLocalizedString(
-                            "Exported “%@”.",
-                            comment: "Toast shown after exporting a debug snapshot"
-                        ),
-                        url.lastPathComponent
-                    )
-                    SettingsToastCenter.shared.show(
-                        message,
-                        systemImage: "checkmark.circle.fill",
-                        tone: .success,
-                        duration: 3.5
-                    )
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                guard SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
-                    isTaskCancelled: Task.isCancelled,
-                    isMatchingTaskID: exportSnapshotTaskID == currentID,
-                    isWindowOpen: isWindowCurrentlyOpen,
-                    startEpoch: startEpoch,
-                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-                ) else { return }
-                let nsError = error as NSError
-                HaloLog.settings.error(
-                    "Failed to export debug snapshot (domain=\(nsError.domain) code=\(nsError.code))"
-                )
-                presentDebugSnapshotError(error)
-            }
-        }
-        exportSnapshotTask = task
-        SettingsToastCenter.shared.registerWindowScopedTask(id: currentID) {
-            task.cancel()
-        }
-    }
-
-    private func presentDebugSnapshotError(_ error: Error) {
-        guard !confirmingClearUsage,
-              ModalAlertPresentationPolicy.shouldPresentModalAlert(
-                  isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
-                  isPresentingSavePanel: isPresentingSavePanel,
-                  hasActiveModalWindow: NSApp?.modalWindow != nil,
-                  isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
-                  isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
-              ) else {
-            if isWindowCurrentlyOpen {
-                SettingsToastCenter.shared.show(
-                    NSLocalizedString(
-                        "Could not export debug snapshot",
-                        comment: "Alert title shown when debug snapshot export fails"
-                    ),
-                    systemImage: "exclamationmark.triangle.fill",
-                    tone: .warning,
-                    duration: 4.5
-                )
-            }
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = NSLocalizedString(
-            "Could not export debug snapshot",
-            comment: "Alert title shown when debug snapshot export fails"
+        snapshotExporter.startExport(
+            url: url,
+            profiles: prefs.profiles,
+            activeProfileID: prefs.activeProfileID,
+            actions: prefs.allActionBindings,
+            settings: SnapshotSettings(preferences: prefs),
+            usageStore: resolvedUsageStore,
+            now: Date(),
+            startEpoch: startEpoch,
+            isWindowOpen: isWindowCurrentlyOpen
         )
-        alert.informativeText = error.localizedDescription
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-        alert.runModal()
     }
 
     private nonisolated static func resolveAppInfoOffMain(for bundleID: String) -> (name: String, url: URL)? {

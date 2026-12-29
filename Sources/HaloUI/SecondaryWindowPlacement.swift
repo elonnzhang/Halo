@@ -1338,15 +1338,19 @@ public enum SettingsWindowVisibilityPolicy {
         isTaskCancelled: Bool,
         isMatchingGeneration: Bool,
         startEpoch: UInt64,
-        currentEpoch: UInt64
+        currentEpoch: UInt64,
+        isMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) -> Bool {
-        shouldApplyWindowScopedSideEffect(
-            isWindowOpen: isWindowOpen,
-            isTaskCancelled: isTaskCancelled,
-            isMatchingTaskID: isMatchingGeneration,
-            startEpoch: startEpoch,
-            currentEpoch: currentEpoch
-        )
+        !isMiniaturized
+            && !isSystemSuspended
+            && shouldApplyWindowScopedSideEffect(
+                isWindowOpen: isWindowOpen,
+                isTaskCancelled: isTaskCancelled,
+                isMatchingTaskID: isMatchingGeneration,
+                startEpoch: startEpoch,
+                currentEpoch: currentEpoch
+            )
     }
 
     public static func shouldCancelImportScanOnLifecycleChange(

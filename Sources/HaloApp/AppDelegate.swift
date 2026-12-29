@@ -305,7 +305,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             arcExecutor: arcExecutor,
             accessibilityGuide: accessibilityGuide,
             openActionEditor: { [weak self] bundleID in
-                self?.openActionEditor(forBundleID: bundleID)
+                self?.openActionEditor(forBundleID: bundleID) ?? false
+            },
+            canOpenSecondaryWindow: { [weak self] in
+                guard let self else { return false }
+                return LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+                    hasModalWindow: NSApp?.modalWindow != nil,
+                    isCapturingHotkey: self.isCapturingHotkey
+                )
             },
             isSystemSuspended: { [weak self] in
                 self?.isSystemSuspended ?? false
@@ -368,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         menuBar = MenuBarController(
             onSummon: { [weak self] in self?.summonFromMenu() },
-            onSettings: { [weak self] in self?.openSettings() },
+            onSettings: { [weak self] in _ = self?.openSettings() },
             onProfileSelect: { [weak self] id in
                 guard let self else { return }
                 self.autoSwitcher.noteManualSwitch(whileFrontmost: self.currentNonHaloFrontmostBundleID())
@@ -409,7 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.welcome.isPresented ?? false
             },
             onOpenSettings: { [weak self] in
-                self?.openSettings()
+                _ = self?.openSettings()
             }
         )
 
@@ -1035,16 +1042,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ),
               prefs.profiles.contains(where: { $0.id == profileID })
         else { return }
-        if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
-            lastFrontmostBundleID = front
+        let canOpenSecondary = LauncherSecondaryWindowGate.canOpenSecondaryWindow(
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isCapturingHotkey: isCapturingHotkey
+        )
+        switch LauncherSecondaryWindowActionPolicy.resolveWheelProfileEdit(
+            canOpenSecondaryWindow: canOpenSecondary
+        ) {
+        case .cancelAndRestoreFocus:
+            cancel()
+        case .openSettings:
+            if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
+                lastFrontmostBundleID = front
+            }
+            if prefs.activeProfileID != profileID {
+                autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
+                prefs.switchToProfile(profileID)
+            }
+            let fallbackApp = dismissWheelForProfileMenuAction()
+            if !openSettings(focusing: .apps) {
+                window.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+            }
         }
-        if prefs.activeProfileID != profileID {
-            autoSwitcher.noteManualSwitch(whileFrontmost: currentNonHaloFrontmostBundleID())
-            prefs.switchToProfile(profileID)
-        }
-        dismissWheelForProfileMenuAction()
-        SettingsFocusCoordinator.shared.requestFocus(.apps)
-        openSettings()
     }
 
     // MARK: - Focus-aware menu bar
@@ -2595,11 +2614,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PracticeWindowController.shared.show(prefs: prefs)
     }
 
-    func openSettings() {
+    @discardableResult
+    func openSettings(
+        focusing section: SettingsSection? = nil,
+        actionsBundleID: String? = nil
+    ) -> Bool {
         guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
             hasModalWindow: NSApp?.modalWindow != nil,
             isCapturingHotkey: isCapturingHotkey
-        ) else { return }
+        ) else { return false }
         handleSystemForegroundRecoveryIfNeeded()
         if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
             lastFrontmostBundleID = front
@@ -2608,7 +2631,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(prefs: prefs)
         }
+        if let section,
+           LauncherSecondaryWindowActionPolicy.shouldRequestSettingsFocus(didOpenSecondaryWindow: true) {
+            SettingsFocusCoordinator.shared.requestFocus(section, bundleID: actionsBundleID)
+        }
         settingsWindowController?.show()
+        return true
     }
 
     /// Route Dock/Finder reopens through `LauncherReopenPolicy` so an active
@@ -2844,13 +2872,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.slots[idx] = s
     }
 
-    private func openActionEditor(forBundleID bundleID: String) {
-        guard LauncherSecondaryWindowGate.canOpenSecondaryWindow(
-            hasModalWindow: NSApp?.modalWindow != nil,
-            isCapturingHotkey: isCapturingHotkey
-        ) else { return }
-        openSettings()
-        settingsWindowController?.focusActionsTab(bundleID: bundleID)
+    @discardableResult
+    private func openActionEditor(forBundleID bundleID: String) -> Bool {
+        openSettings(focusing: .actions, actionsBundleID: bundleID)
     }
 
     private func cancel() {

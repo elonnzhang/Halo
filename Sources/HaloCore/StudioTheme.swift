@@ -291,6 +291,31 @@ public enum StudioExportFeedbackPolicy {
     }
 }
 
+/// Pure policy governing Studio theme export task cancellation when Halo Studio
+/// closes and suppressing cancellation or stale errors from `StudioModel.message`.
+public enum StudioExportLifecyclePolicy {
+    public static func shouldCancelExportOnClose(
+        isExporting: Bool,
+        hasActiveExportTask: Bool
+    ) -> Bool {
+        isExporting || hasActiveExportTask
+    }
+
+    public static func shouldPublishExportFailure(
+        isCancellationError: Bool,
+        isWindowOpen: Bool,
+        isSameProfile: Bool,
+        isSameFeedbackEpoch: Bool
+    ) -> Bool {
+        guard !isCancellationError else { return false }
+        return StudioExportFeedbackPolicy.shouldPublishCompletionMessage(
+            isWindowOpen: isWindowOpen,
+            isSameProfile: isSameProfile,
+            isSameFeedbackEpoch: isSameFeedbackEpoch
+        )
+    }
+}
+
 /// Pure policy gating Studio CLI subprocess probes and resumption of cancelled
 /// probes on window visibility and system-active state so probes never spawn
 /// or continue while Halo Studio is closed, Dock-miniaturized, or

@@ -68,3 +68,62 @@ public enum DiagnosticSummaryLayoutPolicy: Sendable {
         return availableWidth < threshold
     }
 }
+
+/// Pure concurrency and foreground-initiation guards for `DiagnosticViewerSheet`
+/// exports (full diagnostic log export and anonymized debug snapshot export).
+public enum DiagnosticExportConcurrencyPolicy: Sendable {
+    public static func isAnyExportBusy(
+        isLogExporting: Bool,
+        isSnapshotExporting: Bool
+    ) -> Bool {
+        isLogExporting || isSnapshotExporting
+    }
+
+    public static func canInitiateFullLogExport(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasActiveModalWindow: Bool,
+        isPresentingSavePanel: Bool,
+        isLogExporting: Bool,
+        isSnapshotExporting: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        isWindowOpen
+            && isSheetVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasActiveModalWindow
+            && !isPresentingSavePanel
+            && !isAnyExportBusy(
+                isLogExporting: isLogExporting,
+                isSnapshotExporting: isSnapshotExporting
+            )
+            && !isConfirmingClearUsage
+    }
+
+    public static func canInitiateSnapshotExport(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasActiveModalWindow: Bool,
+        isPresentingSavePanel: Bool,
+        isLogExporting: Bool,
+        isSnapshotExporting: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        canInitiateFullLogExport(
+            isWindowOpen: isWindowOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            hasActiveModalWindow: hasActiveModalWindow,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isLogExporting: isLogExporting,
+            isSnapshotExporting: isSnapshotExporting,
+            isConfirmingClearUsage: isConfirmingClearUsage
+        )
+    }
+}

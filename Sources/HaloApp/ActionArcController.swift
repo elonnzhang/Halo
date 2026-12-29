@@ -20,8 +20,12 @@ final class ActionArcController {
     private let arcExecutor: ArcExecutor
     private let accessibilityGuide: AccessibilityGuide
     /// Opens Settings → Actions focused on the given bundleID. Supplied by
-    /// `AppDelegate`, which owns the Settings window.
-    private let openActionEditor: @MainActor (String) -> Void
+    /// `AppDelegate`, which owns the Settings window. Returns `false` if the
+    /// secondary-window gate blocked navigation.
+    private let openActionEditor: @MainActor (String) -> Bool
+    /// Evaluates `LauncherSecondaryWindowGate` before dismissing the Wheel so
+    /// a blocked `+ Add` action cancels cleanly and restores focus.
+    private let canOpenSecondaryWindow: @MainActor () -> Bool
     /// Reports whether the system is currently sleeping, display-asleep,
     /// screen-locked, or switched away so delayed Accessibility guidance
     /// never launches System Settings behind the lock screen.
@@ -46,7 +50,8 @@ final class ActionArcController {
         wheel: HaloWindow,
         arcExecutor: ArcExecutor,
         accessibilityGuide: AccessibilityGuide,
-        openActionEditor: @escaping @MainActor (String) -> Void,
+        openActionEditor: @escaping @MainActor (String) -> Bool,
+        canOpenSecondaryWindow: @escaping @MainActor () -> Bool = { true },
         isSystemSuspended: @escaping @MainActor () -> Bool = { false },
         onBeforeWindowCommit: (@MainActor () -> Void)? = nil
     ) {
@@ -56,6 +61,7 @@ final class ActionArcController {
         self.arcExecutor = arcExecutor
         self.accessibilityGuide = accessibilityGuide
         self.openActionEditor = openActionEditor
+        self.canOpenSecondaryWindow = canOpenSecondaryWindow
         self.isSystemSuspended = isSystemSuspended
         self.onBeforeWindowCommit = onBeforeWindowCommit
         state.onSelectArcWindow = { [weak self] windowID, bundleID in
@@ -326,9 +332,19 @@ final class ActionArcController {
 
         // Empty custom chip → open Settings, pre-target this bundleID.
         if case .emptyCustom = chip {
-            hideArc()
-            wheel.dismiss(animated: false)
-            openActionEditor(arc.bundleID)
+            switch LauncherSecondaryWindowActionPolicy.resolveArcEmptyCustom(
+                canOpenSecondaryWindow: canOpenSecondaryWindow()
+            ) {
+            case .cancelAndRestoreFocus:
+                hideArc()
+                wheel.dismiss(animated: true, restorePreviousFront: true)
+            case .openActionEditor:
+                hideArc()
+                let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
+                if !openActionEditor(arc.bundleID) {
+                    wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
+                }
+            }
             return
         }
 

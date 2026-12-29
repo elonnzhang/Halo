@@ -3729,6 +3729,79 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
     }
 
+    func test_settingsWindowVisibilityPolicy_shouldApplyDoctorCleanup_exhaustive64PauseTruthTable() {
+        // Explicit 4-case pause matrix when foreground window/task/generation/epoch all hold.
+        for isMiniaturized in [false, true] {
+            for isSystemSuspended in [false, true] {
+                let expected = !isMiniaturized && !isSystemSuspended
+                XCTAssertEqual(
+                    SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
+                        isWindowOpen: true,
+                        isTaskCancelled: false,
+                        isMatchingGeneration: true,
+                        startEpoch: 42,
+                        currentEpoch: 42,
+                        isMiniaturized: isMiniaturized,
+                        isSystemSuspended: isSystemSuspended
+                    ),
+                    expected,
+                    "Pause matrix mismatch for miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                )
+            }
+        }
+
+        // Exhaustive 64-combination truth table covering pause + lifecycle/epoch flags.
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isTaskCancelled in [false, true] {
+                for isMatchingGeneration in [false, true] {
+                    for sameEpoch in [false, true] {
+                        for isMiniaturized in [false, true] {
+                            for isSystemSuspended in [false, true] {
+                                let mask = (isWindowOpen ? 32 : 0)
+                                    | (isTaskCancelled ? 16 : 0)
+                                    | (isMatchingGeneration ? 8 : 0)
+                                    | (sameEpoch ? 4 : 0)
+                                    | (isMiniaturized ? 2 : 0)
+                                    | (isSystemSuspended ? 1 : 0)
+                                seenMasks.insert(mask)
+                                let startEpoch: UInt64 = 99
+                                let currentEpoch: UInt64 = sameEpoch ? 99 : 100
+                                let expected = isWindowOpen
+                                    && !isTaskCancelled
+                                    && isMatchingGeneration
+                                    && sameEpoch
+                                    && !isMiniaturized
+                                    && !isSystemSuspended
+                                let actual = SettingsWindowVisibilityPolicy.shouldApplyDoctorCleanup(
+                                    isWindowOpen: isWindowOpen,
+                                    isTaskCancelled: isTaskCancelled,
+                                    isMatchingGeneration: isMatchingGeneration,
+                                    startEpoch: startEpoch,
+                                    currentEpoch: currentEpoch,
+                                    isMiniaturized: isMiniaturized,
+                                    isSystemSuspended: isSystemSuspended
+                                )
+                                XCTAssertEqual(
+                                    actual,
+                                    expected,
+                                    "Mismatch for open=\(isWindowOpen) cancelled=\(isTaskCancelled) gen=\(isMatchingGeneration) sameEpoch=\(sameEpoch) min=\(isMiniaturized) susp=\(isSystemSuspended)"
+                                )
+                                if isMiniaturized || isSystemSuspended {
+                                    XCTAssertFalse(
+                                        actual,
+                                        "Cleanup must never apply while miniaturized or system suspended"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 64, "Truth table must cover all 64 combinations")
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

@@ -1989,8 +1989,7 @@ final class PracticeArenaModel: ObservableObject {
 
     func openAppsSettings() {
         guard canHandleWindowCommand else { return }
-        SettingsFocusCoordinator.shared.requestFocus(.apps)
-        (NSApp?.delegate as? AppDelegate)?.openSettings()
+        (NSApp?.delegate as? AppDelegate)?.openSettings(focusing: .apps)
     }
 
     func stop() {

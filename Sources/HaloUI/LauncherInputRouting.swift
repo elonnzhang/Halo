@@ -474,6 +474,44 @@ public enum LauncherEmptySlotCommitPolicy {
     }
 }
 
+/// Pure policy evaluated before Wheel profile-menu "Edit in Settings…" and
+/// Layer-2 Action Arc `.emptyCustom` (`+ Add`) actions dismiss the launcher or
+/// mutate active profile / `SettingsFocusCoordinator` state.
+///
+/// Mirrors `LauncherEmptySlotCommitPolicy`: when `LauncherSecondaryWindowGate`
+/// blocks secondary windows (an app-modal panel or hotkey capture session is
+/// active), the launcher cancels and restores the pre-summon frontmost app
+/// without switching profiles or polluting `SettingsFocusCoordinator`.
+public enum LauncherSecondaryWindowActionPolicy {
+    public enum WheelSettingsActionDecision: Equatable, Sendable {
+        case openSettings
+        case cancelAndRestoreFocus
+    }
+
+    public enum ArcEmptyCustomDecision: Equatable, Sendable {
+        case openActionEditor
+        case cancelAndRestoreFocus
+    }
+
+    public static func resolveWheelProfileEdit(
+        canOpenSecondaryWindow: Bool
+    ) -> WheelSettingsActionDecision {
+        canOpenSecondaryWindow ? .openSettings : .cancelAndRestoreFocus
+    }
+
+    public static func resolveArcEmptyCustom(
+        canOpenSecondaryWindow: Bool
+    ) -> ArcEmptyCustomDecision {
+        canOpenSecondaryWindow ? .openActionEditor : .cancelAndRestoreFocus
+    }
+
+    public static func shouldRequestSettingsFocus(
+        didOpenSecondaryWindow: Bool
+    ) -> Bool {
+        didOpenSecondaryWindow
+    }
+}
+
 /// Pure commit-resolution policy for `GridModeController.commitSelection` and
 /// `AppDelegate.commitSelection()`.
 ///

@@ -1440,7 +1440,16 @@ struct ConfigDoctorSheet: View {
             scanGeneration &+= 1
             isScanning = false
         }
-        if isWindowOpen && (hadInFlightScan || !hasCompletedInitialScan) {
+        let hadInFlightCleanup = cleanupTask != nil || isApplyingCleanup
+        if hadInFlightCleanup {
+            SettingsToastCenter.shared.unregisterWindowScopedTask(id: cleanupTaskID)
+            cleanupTask?.cancel()
+            cleanupTask = nil
+            cleanupTaskID = UUID()
+            scanGeneration &+= 1
+            isApplyingCleanup = false
+        }
+        if isWindowOpen && (hadInFlightScan || hadInFlightCleanup || !hasCompletedInitialScan) {
             needsRescanOnResume = true
         }
     }
@@ -1469,7 +1478,9 @@ struct ConfigDoctorSheet: View {
                   isTaskCancelled: false,
                   isMatchingGeneration: true,
                   startEpoch: startEpoch,
-                  currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  currentEpoch: SettingsToastCenter.shared.hostSessionEpoch,
+                  isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                  isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
               ) else { return }
         let currentReport = report
         let candidateInstallBundleIDs = ConfigDoctor.candidateInstallCheckBundleIDs(
@@ -1502,7 +1513,9 @@ struct ConfigDoctorSheet: View {
                 isTaskCancelled: false,
                 isMatchingGeneration: true,
                 startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch,
+                isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
             ) else { return }
             let result = ConfigDoctor.applyCleanup(
                 report: currentReport,
@@ -1554,7 +1567,9 @@ struct ConfigDoctorSheet: View {
                 isTaskCancelled: Task.isCancelled,
                 isMatchingGeneration: scanGeneration == generation && cleanupTaskID == taskID,
                 startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch,
+                isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
             ) else { return }
             let probeWorker = Task.detached(priority: .userInitiated) { () -> (installStatus: [String: Bool], pathStatus: [String: Bool]) in
                 var installStatus: [String: Bool] = [:]
@@ -1582,7 +1597,9 @@ struct ConfigDoctorSheet: View {
                 isTaskCancelled: Task.isCancelled,
                 isMatchingGeneration: scanGeneration == generation && cleanupTaskID == taskID,
                 startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch,
+                isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended
             ) else { return }
             let result = ConfigDoctor.applyCleanup(
                 report: currentReport,
@@ -1592,8 +1609,10 @@ struct ConfigDoctorSheet: View {
                 doesPathExist: { probeResult.pathStatus[$0] ?? true }
             )
             lastCleanupCount = result.totalFixed
-            isApplyingCleanup = false
-            cleanupTask = nil
+            if cleanupTaskID == taskID {
+                isApplyingCleanup = false
+                cleanupTask = nil
+            }
             guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
                 isWindowOpen: isWindowCurrentlyOpen,
                 isTaskCancelled: Task.isCancelled,
