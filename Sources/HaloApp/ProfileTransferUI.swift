@@ -257,8 +257,10 @@ enum ProfileTransferUI {
         startEpoch: UInt64? = nil
     ) async -> PendingProfileImport? {
         let sessionEpoch = startEpoch ?? SettingsToastCenter.shared.hostSessionEpoch
-        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+        guard SettingsWindowVisibilityPolicy.shouldDeliverImportScanOutcome(
             isWindowOpen: isHostWindowOpen(),
+            isMiniaturized: isHostWindowMiniaturized(),
+            isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended,
             isTaskCancelled: Task.isCancelled,
             startEpoch: sessionEpoch,
             currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
@@ -280,8 +282,10 @@ enum ProfileTransferUI {
         panel.canChooseFiles = true
 
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+        guard SettingsWindowVisibilityPolicy.shouldDeliverImportScanOutcome(
             isWindowOpen: isHostWindowOpen(),
+            isMiniaturized: isHostWindowMiniaturized(),
+            isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended,
             isTaskCancelled: Task.isCancelled,
             startEpoch: sessionEpoch,
             currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
@@ -350,8 +354,10 @@ enum ProfileTransferUI {
             releaseImportFromCancel(token: importToken)
         }
 
-        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+        guard SettingsWindowVisibilityPolicy.shouldDeliverImportScanOutcome(
             isWindowOpen: isHostWindowOpen(),
+            isMiniaturized: isHostWindowMiniaturized(),
+            isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended,
             isTaskCancelled: Task.isCancelled,
             startEpoch: sessionEpoch,
             currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
@@ -399,6 +405,10 @@ enum ProfileTransferUI {
 
     private static func isHostWindowOpen() -> Bool {
         SettingsToastCenter.shared.isHostVisible
+    }
+
+    private static func isHostWindowMiniaturized() -> Bool {
+        SettingsToastCenter.shared.isHostMiniaturized || (settingsWindow?.isMiniaturized ?? false)
     }
 
     private static var settingsWindow: NSWindow? {

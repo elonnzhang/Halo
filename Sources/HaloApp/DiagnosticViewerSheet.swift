@@ -150,24 +150,30 @@ struct DiagnosticViewerSheet: View {
     }
 
     private var canPerformDiagnosticForegroundSideEffectLive: Bool {
-        SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
-            isWindowOpen: isWindowCurrentlyOpen,
-            isSheetVisible: isSheetVisible,
-            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
-            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
-            hasActiveModalWindow: NSApp?.modalWindow != nil,
-            isPresentingSavePanel: isPresentingSavePanel
+        DiagnosticSheetInteractionPolicy.canPerformForegroundSideEffect(
+            canHostPerformSideEffect: SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: isWindowCurrentlyOpen,
+                isSheetVisible: isSheetVisible,
+                isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+                isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+                hasActiveModalWindow: NSApp?.modalWindow != nil,
+                isPresentingSavePanel: isPresentingSavePanel
+            ),
+            isConfirmingClearUsage: confirmingClearUsage
         )
     }
 
     private var canPerformDiagnosticForegroundSideEffectForUI: Bool {
-        SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
-            isWindowOpen: isWindowOpen && isHostWindowOpen,
-            isSheetVisible: isSheetVisible,
-            isMiniaturized: isWindowMiniaturized,
-            isSystemSuspended: isSystemSuspended,
-            hasActiveModalWindow: false,
-            isPresentingSavePanel: isPresentingSavePanel
+        DiagnosticSheetInteractionPolicy.canPerformForegroundSideEffect(
+            canHostPerformSideEffect: SettingsWindowVisibilityPolicy.canPerformDiagnosticForegroundSideEffect(
+                isWindowOpen: isWindowOpen && isHostWindowOpen,
+                isSheetVisible: isSheetVisible,
+                isMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                hasActiveModalWindow: false,
+                isPresentingSavePanel: isPresentingSavePanel
+            ),
+            isConfirmingClearUsage: confirmingClearUsage
         )
     }
 
@@ -181,6 +187,46 @@ struct DiagnosticViewerSheet: View {
             isPresentingSavePanel: isPresentingSavePanel,
             isExportBusy: isExportBusy,
             isConfirmingReset: confirmingClearUsage
+        )
+    }
+
+    private var canInitiateClearUsageForUI: Bool {
+        DiagnosticSheetInteractionPolicy.canInitiateClearUsage(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+            hasActiveModalWindow: false,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isExportBusy: isExportBusy,
+            isConfirmingClearUsage: confirmingClearUsage
+        )
+    }
+
+    private var canInitiateClearUsageLive: Bool {
+        DiagnosticSheetInteractionPolicy.canInitiateClearUsage(
+            isWindowOpen: isWindowCurrentlyOpen,
+            isSheetVisible: isSheetVisible,
+            isMiniaturized: isWindowMiniaturized || SettingsToastCenter.shared.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || SettingsToastCenter.shared.isHostSystemSuspended,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isExportBusy: isExportBusy,
+            isConfirmingClearUsage: confirmingClearUsage
+        )
+    }
+
+    private var canDismissDiagnosticsSheet: Bool {
+        DiagnosticSheetInteractionPolicy.canDismissSheet(
+            isPresentingSavePanel: isPresentingSavePanel,
+            isConfirmingClearUsage: confirmingClearUsage
+        )
+    }
+
+    private var canHandleDiagnosticsKeyboardShortcut: Bool {
+        DiagnosticSheetInteractionPolicy.canHandleKeyboardShortcut(
+            isPresentingSavePanel: isPresentingSavePanel,
+            isConfirmingClearUsage: confirmingClearUsage
         )
     }
 
@@ -246,7 +292,7 @@ struct DiagnosticViewerSheet: View {
                 }) {
                     Color.clear.frame(width: 1, height: 1)
                 }
-                .keyboardShortcut(confirmingClearUsage ? nil : KeyboardShortcut("f", modifiers: .command))
+                .keyboardShortcut(canHandleDiagnosticsKeyboardShortcut ? KeyboardShortcut("f", modifiers: .command) : nil)
                 .buttonStyle(.plain)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -266,12 +312,13 @@ struct DiagnosticViewerSheet: View {
                 }) {
                     Color.clear.frame(width: 1, height: 1)
                 }
-                .keyboardShortcut((confirmingClearUsage || logSearchFocused) ? nil : .cancelAction)
+                .keyboardShortcut((!canHandleDiagnosticsKeyboardShortcut || logSearchFocused) ? nil : .cancelAction)
                 .buttonStyle(.plain)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
         }
+        .interactiveDismissDisabled(!canDismissDiagnosticsSheet)
         .onExitCommand(perform: handleEscape)
         .onAppear {
             isSheetVisible = true
@@ -427,9 +474,11 @@ struct DiagnosticViewerSheet: View {
                     .accessibilityLabel(Text("Export Debug Snapshot…"))
 
                     Button("Done") {
+                        guard canDismissDiagnosticsSheet else { return }
                         dismiss()
                     }
                     .compatGlassButtonStyle()
+                    .disabled(!canDismissDiagnosticsSheet)
                 }
                 .compatGlassEffectContainer(spacing: 8)
             }
@@ -531,14 +580,14 @@ struct DiagnosticViewerSheet: View {
 
                 if report.trackedAppCount > 0 {
                     Button {
-                        guard !isExportBusy, !confirmingClearUsage else { return }
+                        guard canInitiateClearUsageLive else { return }
                         confirmingClearUsage = true
                     } label: {
                         Image(systemName: "trash")
                     }
                     .compatGlassButtonStyle()
                     .controlSize(.small)
-                    .disabled(isExportBusy || confirmingClearUsage)
+                    .disabled(!canInitiateClearUsageForUI)
                     .help("Clear 7-day usage…")
                     .accessibilityLabel(Text("Clear 7-day usage…"))
                 }
@@ -1218,7 +1267,7 @@ struct DiagnosticViewerSheet: View {
     private var canToggleSelectedConstellationPin: Bool {
         guard selectedTab == .insights,
               constellationExpanded,
-              !confirmingClearUsage,
+              canHandleDiagnosticsKeyboardShortcut,
               prefs.slotSource == .usageAndPins,
               let selected = selectedConstellationBundleID
         else { return false }
@@ -1230,6 +1279,7 @@ struct DiagnosticViewerSheet: View {
             ($0.type == .keyDown || $0.type == .keyUp) && $0.isARepeat
         } ?? false
         guard !isKeyRepeat,
+              canHandleDiagnosticsKeyboardShortcut,
               canToggleSelectedConstellationPin,
               let bundleID = selectedConstellationBundleID
         else { return }
@@ -1237,7 +1287,7 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func focusLogSearch() {
-        guard !confirmingClearUsage else { return }
+        guard canHandleDiagnosticsKeyboardShortcut else { return }
         if selectedTab != .log {
             pendingLogSearchFocus = true
             selectedTab = .log
@@ -1247,7 +1297,7 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func handleEscape() {
-        guard !confirmingClearUsage else { return }
+        guard canHandleDiagnosticsKeyboardShortcut else { return }
         let hasSelectedConstellationNode = constellationExpanded
             && (selectedConstellationBundleID.map { id in
                 constellationNodes.contains { $0.id == id }
@@ -1263,6 +1313,7 @@ struct DiagnosticViewerSheet: View {
             selectedConstellationBundleID = nil
             constellationResetToken &+= 1
         case .dismiss:
+            guard canDismissDiagnosticsSheet else { return }
             dismiss()
         }
     }

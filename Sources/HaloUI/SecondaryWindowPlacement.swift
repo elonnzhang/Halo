@@ -1112,6 +1112,43 @@ public enum SettingsWindowVisibilityPolicy {
         )
     }
 
+    public static func shouldCancelImportScanOnLifecycleChange(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        !isWindowOpen || isMiniaturized || isSystemSuspended
+    }
+
+    public static func shouldDeliverImportScanOutcome(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        isTaskCancelled: Bool,
+        startEpoch: UInt64,
+        currentEpoch: UInt64
+    ) -> Bool {
+        isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !isTaskCancelled
+            && startEpoch == currentEpoch
+    }
+
+    public static func canInitiateSceneLaunch(
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        isLaunching: Bool,
+        hasLaunchableApps: Bool
+    ) -> Bool {
+        isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !isLaunching
+            && hasLaunchableApps
+    }
+
     public static func shouldDeliverSceneLaunchSummary(
         isWindowOpen: Bool,
         isTaskCancelled: Bool,

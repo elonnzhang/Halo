@@ -781,6 +781,31 @@ public struct PracticeSession: Equatable, Sendable {
         !showsSummary
     }
 
+    /// Whether Practice Arena's summary-screen actions (`Play Again` / `⌘R`,
+    /// `Copy result` / `⌘C`, `Switch Mode`, and Return/Enter replay) may run.
+    /// Blocked whenever the summary is not visible, the window is paused
+    /// (Dock-miniaturized or system-suspended), or a reset-confirmation dialog
+    /// is active.
+    public static func allowsSummaryAction(
+        showsSummary: Bool,
+        isPaused: Bool,
+        isConfirmingReset: Bool
+    ) -> Bool {
+        showsSummary && !isPaused && !isConfirmingReset
+    }
+
+    /// Whether Practice Arena's window-level commands (`⌘1`/`⌘2`/`⌘3` mode
+    /// switches, `⌘[`/`⌘]` profile cycling, `⌘R` restart, `Esc` window close,
+    /// wheel key handling, and header mode/profile selectors) may run. Blocked
+    /// while paused (Dock-miniaturized or system-suspended) or while a
+    /// reset-confirmation dialog is active.
+    public static func allowsWindowCommand(
+        isPaused: Bool,
+        isConfirmingReset: Bool
+    ) -> Bool {
+        !isPaused && !isConfirmingReset
+    }
+
     /// Whether Practice Arena should actively run background refreshes (Dock
     /// scans, running-state probes, icon/colour warmups, and Studio artwork
     /// reloads). Returns `false` while the window is Dock-miniaturized or the

@@ -70,24 +70,42 @@ public enum KeyboardLayoutResolver {
     }
 
     /// Resolve Practice Arena mode shortcut `⌘1` / `⌘2` / `⌘3` to mode indices
-    /// `0`, `1`, `2`, preferring layout characters first and falling back to
-    /// ANSI top-row keyCodes `18`, `19`, `20` (for AZERTY unshifted digits and
-    /// non-ASCII input sources).
+    /// `0`, `1`, `2`.
+    ///
+    /// Resolution order:
+    /// 1. Prefer non-empty `characters` over `charactersIgnoringModifiers` (so
+    ///    `Dvorak - QWERTY ⌘` Command-layer characters always win). If the
+    ///    effective character is an ASCII digit (`"1"`…`"9"`), return `digit - 1`
+    ///    when in `0...2`, or `nil` when out of range.
+    /// 2. Numpad hardware keyCodes (`83` → `0`, `84` → `1`, `85` → `2`) resolve
+    ///    directly even under non-ASCII IMEs.
+    /// 3. Before falling back to ANSI top-row keyCodes (`18`, `19`, `20` for
+    ///    French AZERTY unshifted `& é "`, Czech/Slovak unshifted `+ ě š`, and
+    ///    Cyrillic/Pinyin/empty IMEs), reject conflicting ASCII command
+    ///    characters (`[`, `]`, `/`, `?`, `=`, `-`, `+` on non-`18` keys, `0`,
+    ///    out-of-range ASCII digits, and ASCII letters) so Programmer Dvorak
+    ///    `⌘[` (keyCode `19`) and top-row `⌘/` / `⌘?` / `⌘-` / `⌘0` / letter
+    ///    shortcuts are never hijacked while Czech/Slovak `⌘1` (`+` on
+    ///    keyCode `18`) continues to resolve to mode `0`.
     public static func practiceModeIndex(
         characters: String?,
         charactersIgnoringModifiers: String?,
         keyCode: Int
     ) -> Int? {
-        let primary = characters?.lowercased()
-        let candidate = (primary?.isEmpty == false)
-            ? primary
-            : charactersIgnoringModifiers?.lowercased()
-        if let index = modeIndex(forCharacter: candidate) {
-            return index
+        let effective = (characters?.isEmpty == false)
+            ? characters
+            : charactersIgnoringModifiers
+        if let index = asciiDigitTabIndex(effective) {
+            return index < 3 ? index : nil
         }
-        if let fallback = charactersIgnoringModifiers?.lowercased(),
-           let index = modeIndex(forCharacter: fallback) {
-            return index
+        switch keyCode {
+        case 83: return 0
+        case 84: return 1
+        case 85: return 2
+        default: break
+        }
+        if let effective, isConflictingTopRowDigitCommandCharacter(effective, keyCode: keyCode) {
+            return nil
         }
         switch keyCode {
         case 18: return 0
@@ -152,13 +170,24 @@ public enum KeyboardLayoutResolver {
 
     /// Resolve Settings tab navigation shortcuts `⌘1`…`⌘<maxCount>` to a
     /// 0-based tab index (`0..<maxCount`) across US, French AZERTY (unshifted
-    /// top-row symbols `& é " ' ( § è ! ç`), German QWERTZ, Dvorak, Colemak,
+    /// top-row symbols `& é " ' ( § è ! ç`), Czech/Slovak accented top rows,
+    /// German QWERTZ, Dvorak, Dvorak - QWERTY ⌘, Programmer Dvorak, Colemak,
     /// JIS, non-Latin IMEs (Cyrillic / Pinyin), and numeric keypads.
     ///
-    /// Prefers an ASCII digit character (`"1"`…`"9"`) from `characters` or
-    /// `charactersIgnoringModifiers` first, falling back to ANSI top-row digit
-    /// keyCodes (`18, 19, 20, 21, 23, 22, 26, 28, 25`) and numpad digit
-    /// keyCodes (`83…89, 91, 92`).
+    /// Resolution order:
+    /// 1. Prefer non-empty `characters` over `charactersIgnoringModifiers` (so
+    ///    `Dvorak - QWERTY ⌘` Command-layer characters always win). If the
+    ///    effective character is an ASCII digit (`"1"`…`"9"`), return `digit - 1`
+    ///    when `< maxCount`, or `nil` when out of range.
+    /// 2. Numpad digit keyCodes (`83…89, 91, 92`) resolve directly (bounded by
+    ///    `maxCount`) even under non-ASCII IMEs.
+    /// 3. Before falling back to ANSI top-row digit keyCodes (`18, 19, 20, 21,
+    ///    23, 22, 26, 28, 25`), reject conflicting ASCII command characters
+    ///    (`[`, `]`, `/`, `?`, `=`, `-`, `+` on non-`18` keys, `0`,
+    ///    out-of-range ASCII digits, and ASCII letters) so Programmer Dvorak
+    ///    `⌘[` (`19`), `⌘=` (`22`), `⌘+` (`25`), and top-row `⌘/` / `⌘?` /
+    ///    `⌘-` / `⌘0` / letter shortcuts are never hijacked while Czech/Slovak
+    ///    `⌘1` (`+` on keyCode `18`) continues to resolve to tab `0`.
     public static func settingsTabIndex(
         characters: String?,
         charactersIgnoringModifiers: String?,
@@ -166,15 +195,23 @@ public enum KeyboardLayoutResolver {
         maxCount: Int
     ) -> Int? {
         guard maxCount > 0 else { return nil }
-        let index: Int?
-        if let charIndex = asciiDigitTabIndex(characters)
-            ?? asciiDigitTabIndex(charactersIgnoringModifiers) {
-            index = charIndex
-        } else {
-            index = hardwareDigitTabIndex(forKeyCode: keyCode)
+        let effective = (characters?.isEmpty == false)
+            ? characters
+            : charactersIgnoringModifiers
+        if let charIndex = asciiDigitTabIndex(effective) {
+            return charIndex < maxCount ? charIndex : nil
         }
-        guard let index, index < maxCount else { return nil }
-        return index
+        if let numpadIndex = numpadDigitTabIndex(forKeyCode: keyCode) {
+            return numpadIndex < maxCount ? numpadIndex : nil
+        }
+        if let effective, isConflictingTopRowDigitCommandCharacter(effective, keyCode: Int(keyCode)) {
+            return nil
+        }
+        guard let topRowIndex = topRowDigitTabIndex(forKeyCode: keyCode),
+              topRowIndex < maxCount else {
+            return nil
+        }
+        return topRowIndex
     }
 
     /// Zoom command resolved for the ALL honeycomb grid (`⌘+`/`⌘=`, `⌘-`, `⌘0`).
@@ -262,8 +299,31 @@ public enum KeyboardLayoutResolver {
         }
     }
 
+    private static func isConflictingTopRowDigitCommandCharacter(_ chars: String, keyCode: Int) -> Bool {
+        guard chars.unicodeScalars.count == 1,
+              let scalar = chars.unicodeScalars.first else {
+            return false
+        }
+        switch scalar.value {
+        case 0x2B: // "+" (allow Czech/Slovak top-row ⌘1 on keyCode 18; block Programmer Dvorak ⌘+ on keyCode 25 and other non-18 keys)
+            return keyCode != 18
+        case 0x5B, // "["
+             0x5D, // "]"
+             0x2F, // "/"
+             0x3F, // "?"
+             0x3D, // "="
+             0x2D, // "-"
+             0x30...0x39, // "0"..."9"
+             0x41...0x5A, // "A"..."Z"
+             0x61...0x7A: // "a"..."z"
+            return true
+        default:
+            return false
+        }
+    }
+
     private static func asciiDigitTabIndex(_ chars: String?) -> Int? {
-        guard let chars, chars.count == 1,
+        guard let chars, chars.unicodeScalars.count == 1,
               let scalar = chars.unicodeScalars.first,
               scalar.value >= 0x31 && scalar.value <= 0x39 else {
             return nil
@@ -271,26 +331,32 @@ public enum KeyboardLayoutResolver {
         return Int(scalar.value - 0x31)
     }
 
-    private static func hardwareDigitTabIndex(forKeyCode keyCode: UInt16) -> Int? {
+    private static func numpadDigitTabIndex(forKeyCode keyCode: UInt16) -> Int? {
         switch keyCode {
-        case 18, 83: return 0  // 1 / KP1
-        case 19, 84: return 1  // 2 / KP2
-        case 20, 85: return 2  // 3 / KP3
-        case 21, 86: return 3  // 4 / KP4
-        case 23, 87: return 4  // 5 / KP5
-        case 22, 88: return 5  // 6 / KP6
-        case 26, 89: return 6  // 7 / KP7
-        case 28, 91: return 7  // 8 / KP8
-        case 25, 92: return 8  // 9 / KP9
+        case 83: return 0  // KP1
+        case 84: return 1  // KP2
+        case 85: return 2  // KP3
+        case 86: return 3  // KP4
+        case 87: return 4  // KP5
+        case 88: return 5  // KP6
+        case 89: return 6  // KP7
+        case 91: return 7  // KP8
+        case 92: return 8  // KP9
         default: return nil
         }
     }
 
-    private static func modeIndex(forCharacter chars: String?) -> Int? {
-        switch chars {
-        case "1": return 0
-        case "2": return 1
-        case "3": return 2
+    private static func topRowDigitTabIndex(forKeyCode keyCode: UInt16) -> Int? {
+        switch keyCode {
+        case 18: return 0  // 1
+        case 19: return 1  // 2
+        case 20: return 2  // 3
+        case 21: return 3  // 4
+        case 23: return 4  // 5
+        case 22: return 5  // 6
+        case 26: return 6  // 7
+        case 28: return 7  // 8
+        case 25: return 8  // 9
         default: return nil
         }
     }

@@ -720,3 +720,60 @@ public enum DiagnosticEscapeAction: Equatable, Sendable {
         return hasSelectedConstellationNode ? .clearConstellationSelection : .dismiss
     }
 }
+
+/// Pure interaction-gating policies for the Diagnostics & Insights sheet so
+/// destructive confirmation alerts, save panels, and paused/backgrounded host
+/// windows never overlap with foreground side effects, sheet dismissal, or
+/// sheet-level keyboard shortcuts.
+public enum DiagnosticSheetInteractionPolicy: Sendable {
+    /// Whether the sheet may initiate the "Clear 7-day usage…" confirmation alert.
+    public static func canInitiateClearUsage(
+        isWindowOpen: Bool,
+        isSheetVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasActiveModalWindow: Bool,
+        isPresentingSavePanel: Bool,
+        isExportBusy: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        isWindowOpen
+            && isSheetVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasActiveModalWindow
+            && !isPresentingSavePanel
+            && !isExportBusy
+            && !isConfirmingClearUsage
+    }
+
+    /// Whether foreground side effects (Reveal in Finder, Copy) may run right
+    /// now. Blocked whenever the host window cannot perform foreground side
+    /// effects or while the Clear Usage confirmation alert is active.
+    public static func canPerformForegroundSideEffect(
+        canHostPerformSideEffect: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        canHostPerformSideEffect && !isConfirmingClearUsage
+    }
+
+    /// Whether the Diagnostics sheet may be dismissed (`Done`, interactive
+    /// dismiss, or `Esc` dismissal). Blocked while a save panel or the Clear
+    /// Usage confirmation alert is active.
+    public static func canDismissSheet(
+        isPresentingSavePanel: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        !isPresentingSavePanel && !isConfirmingClearUsage
+    }
+
+    /// Whether sheet-level keyboard shortcuts (`⌘F`, `⌘P`, `Esc`) may be
+    /// handled by the sheet. Blocked while a save panel or the Clear Usage
+    /// confirmation alert is active.
+    public static func canHandleKeyboardShortcut(
+        isPresentingSavePanel: Bool,
+        isConfirmingClearUsage: Bool
+    ) -> Bool {
+        !isPresentingSavePanel && !isConfirmingClearUsage
+    }
+}

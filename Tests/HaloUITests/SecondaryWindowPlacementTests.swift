@@ -3589,6 +3589,110 @@ final class SecondaryWindowPlacementTests: XCTestCase {
         XCTAssertEqual(seenMasks.count, 64, "Truth table must cover all 64 combinations")
     }
 
+    // MARK: - SettingsWindowVisibilityPolicy Import Scan Lifecycle & Scene Launch Initiation
+
+    func test_settingsWindowVisibilityPolicy_shouldCancelImportScanOnLifecycleChange_exhaustive8TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    let mask = (isWindowOpen ? 4 : 0)
+                        | (isMiniaturized ? 2 : 0)
+                        | (isSystemSuspended ? 1 : 0)
+                    seenMasks.insert(mask)
+                    let expected = !isWindowOpen || isMiniaturized || isSystemSuspended
+                    XCTAssertEqual(
+                        SettingsWindowVisibilityPolicy.shouldCancelImportScanOnLifecycleChange(
+                            isWindowOpen: isWindowOpen,
+                            isMiniaturized: isMiniaturized,
+                            isSystemSuspended: isSystemSuspended
+                        ),
+                        expected,
+                        "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 8, "Truth table must cover all 8 combinations")
+    }
+
+    func test_settingsWindowVisibilityPolicy_shouldDeliverImportScanOutcome_exhaustive32TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    for isTaskCancelled in [false, true] {
+                        for isSameEpoch in [false, true] {
+                            let mask = (isWindowOpen ? 16 : 0)
+                                | (isMiniaturized ? 8 : 0)
+                                | (isSystemSuspended ? 4 : 0)
+                                | (isTaskCancelled ? 2 : 0)
+                                | (isSameEpoch ? 1 : 0)
+                            seenMasks.insert(mask)
+                            let startEpoch: UInt64 = 7
+                            let currentEpoch: UInt64 = isSameEpoch ? 7 : 8
+                            let expected = isWindowOpen
+                                && !isMiniaturized
+                                && !isSystemSuspended
+                                && !isTaskCancelled
+                                && isSameEpoch
+                            XCTAssertEqual(
+                                SettingsWindowVisibilityPolicy.shouldDeliverImportScanOutcome(
+                                    isWindowOpen: isWindowOpen,
+                                    isMiniaturized: isMiniaturized,
+                                    isSystemSuspended: isSystemSuspended,
+                                    isTaskCancelled: isTaskCancelled,
+                                    startEpoch: startEpoch,
+                                    currentEpoch: currentEpoch
+                                ),
+                                expected,
+                                "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) cancelled=\(isTaskCancelled) sameEpoch=\(isSameEpoch)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
+    }
+
+    func test_settingsWindowVisibilityPolicy_canInitiateSceneLaunch_exhaustive32TruthTable() {
+        var seenMasks = Set<Int>()
+        for isWindowOpen in [false, true] {
+            for isMiniaturized in [false, true] {
+                for isSystemSuspended in [false, true] {
+                    for isLaunching in [false, true] {
+                        for hasLaunchableApps in [false, true] {
+                            let mask = (isWindowOpen ? 16 : 0)
+                                | (isMiniaturized ? 8 : 0)
+                                | (isSystemSuspended ? 4 : 0)
+                                | (isLaunching ? 2 : 0)
+                                | (hasLaunchableApps ? 1 : 0)
+                            seenMasks.insert(mask)
+                            let expected = isWindowOpen
+                                && !isMiniaturized
+                                && !isSystemSuspended
+                                && !isLaunching
+                                && hasLaunchableApps
+                            XCTAssertEqual(
+                                SettingsWindowVisibilityPolicy.canInitiateSceneLaunch(
+                                    isWindowOpen: isWindowOpen,
+                                    isMiniaturized: isMiniaturized,
+                                    isSystemSuspended: isSystemSuspended,
+                                    isLaunching: isLaunching,
+                                    hasLaunchableApps: hasLaunchableApps
+                                ),
+                                expected,
+                                "Mismatch for open=\(isWindowOpen) miniaturized=\(isMiniaturized) suspended=\(isSystemSuspended) launching=\(isLaunching) hasApps=\(hasLaunchableApps)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(seenMasks.count, 32, "Truth table must cover all 32 combinations")
+    }
+
     // MARK: - Helpers
 
     private func assertFinite(_ rect: CGRect, file: StaticString = #filePath, line: UInt = #line) {

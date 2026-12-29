@@ -37,10 +37,18 @@ private final class ProfileSceneLaunchCoordinator: ObservableObject {
     func launch(
         bundleIDs: [String],
         profileName: String,
-        isWindowOpen: Bool
+        isWindowOpen: Bool,
+        isWindowMiniaturized: Bool = false,
+        isSystemSuspended: Bool = false
     ) {
         let toast = SettingsToastCenter.shared
-        guard isWindowOpen, toast.isHostVisible, !isLaunching, !bundleIDs.isEmpty else { return }
+        guard SettingsWindowVisibilityPolicy.canInitiateSceneLaunch(
+            isWindowOpen: isWindowOpen && toast.isHostVisible,
+            isMiniaturized: isWindowMiniaturized || toast.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || toast.isHostSystemSuspended,
+            isLaunching: isLaunching,
+            hasLaunchableApps: !bundleIDs.isEmpty
+        ) else { return }
         let startEpoch = toast.hostSessionEpoch
         toast.unregisterWindowScopedTask(id: taskID)
         task?.cancel()
@@ -318,6 +326,14 @@ struct ProfileBar<Page: View>: View {
         )
     }
 
+    private var shouldCancelImportScan: Bool {
+        SettingsWindowVisibilityPolicy.shouldCancelImportScanOnLifecycleChange(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
+
     private var shouldWatchExternalDropRelease: Bool {
         WheelDragDropPolicy.shouldWatchExternalDropRelease(
             hasActiveDrag: draggedID != nil,
@@ -394,6 +410,11 @@ struct ProfileBar<Page: View>: View {
         .compatOnChange(of: shouldClearDragForLifecycle) { shouldClear in
             if shouldClear {
                 clearDragState()
+            }
+        }
+        .compatOnChange(of: shouldCancelImportScan) { shouldCancel in
+            if shouldCancel {
+                cancelInFlightImport()
             }
         }
         .compatOnChange(of: controlActiveState) { state in
@@ -612,7 +633,13 @@ struct ProfileBar<Page: View>: View {
         } else {
             let isActive = profile.id == prefs.activeProfileID
             let pinnedIDs = profile.launchablePinnedBundleIDs
-            let canLaunchScene = !pinnedIDs.isEmpty && !isLaunchingScene
+            let canLaunchScene = SettingsWindowVisibilityPolicy.canInitiateSceneLaunch(
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isWindowMiniaturized,
+                isSystemSuspended: isSystemSuspended,
+                isLaunching: isLaunchingScene,
+                hasLaunchableApps: !pinnedIDs.isEmpty
+            )
             let canDelete = prefs.profiles.count > 1
             Button { select(profile) } label: {
                 SceneChip(
@@ -761,7 +788,13 @@ struct ProfileBar<Page: View>: View {
         } label: {
             Label("Launch Scene", systemImage: "play.circle")
         }
-        .disabled(pinnedIDs.isEmpty || isLaunchingScene)
+        .disabled(!SettingsWindowVisibilityPolicy.canInitiateSceneLaunch(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            isLaunching: isLaunchingScene,
+            hasLaunchableApps: !pinnedIDs.isEmpty
+        ))
         Divider()
         Button("Rename…") { startRename(profile) }
         Button("Duplicate") { duplicate(profile) }
@@ -904,13 +937,22 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func launchScene(for profile: BindingProfile, bundleIDs: [String]) {
+        let toast = SettingsToastCenter.shared
+        guard SettingsWindowVisibilityPolicy.canInitiateSceneLaunch(
+            isWindowOpen: isWindowOpen && toast.isHostVisible,
+            isMiniaturized: isWindowMiniaturized || toast.isHostMiniaturized,
+            isSystemSuspended: isSystemSuspended || toast.isHostSystemSuspended,
+            isLaunching: isLaunchingScene,
+            hasLaunchableApps: !bundleIDs.isEmpty
+        ) else { return }
         commitActiveRenameIfNeeded()
-        guard isWindowCurrentlyOpen, !isLaunchingScene, !bundleIDs.isEmpty else { return }
         let liveProfile = prefs.profiles.first(where: { $0.id == profile.id }) ?? profile
         sceneLauncher.launch(
             bundleIDs: bundleIDs,
             profileName: liveProfile.name,
-            isWindowOpen: isWindowOpen
+            isWindowOpen: isWindowOpen,
+            isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
         )
     }
 
@@ -951,15 +993,20 @@ struct ProfileBar<Page: View>: View {
     }
 
     private func startImportProfile() {
+        let toast = SettingsToastCenter.shared
         guard isWindowCurrentlyOpen,
+              !isWindowMiniaturized,
+              !isSystemSuspended,
+              !toast.isHostMiniaturized,
+              !toast.isHostSystemSuspended,
               SettingsModalPresentationPolicy.canPresentLocalModal(
                   hasLocalModal: hasActiveModal,
                   isBusy: isTransferBusy,
                   canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
               ) else { return }
         commitActiveRenameIfNeeded()
-        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: importTaskID)
+        let startEpoch = toast.hostSessionEpoch
+        toast.unregisterWindowScopedTask(id: importTaskID)
         importTask?.cancel()
         let currentID = UUID()
         importTaskID = currentID
@@ -972,34 +1019,40 @@ struct ProfileBar<Page: View>: View {
                     importTask = nil
                 }
             }
-            guard SettingsWindowVisibilityPolicy.shouldPresentImportPreview(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: importTaskID == currentID,
-                canPresentLocalModal: SettingsModalPresentationPolicy.canPresentLocalModal(
-                    hasLocalModal: hasActiveModal,
-                    isBusy: profileExporter.isExporting || ProfileTransferUI.isTransferBusy,
-                    canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
-                ),
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
+            guard !shouldCancelImportScan,
+                  !SettingsToastCenter.shared.isHostMiniaturized,
+                  !SettingsToastCenter.shared.isHostSystemSuspended,
+                  SettingsWindowVisibilityPolicy.shouldPresentImportPreview(
+                      isWindowOpen: isWindowCurrentlyOpen,
+                      isTaskCancelled: Task.isCancelled,
+                      isMatchingTaskID: importTaskID == currentID,
+                      canPresentLocalModal: SettingsModalPresentationPolicy.canPresentLocalModal(
+                          hasLocalModal: hasActiveModal,
+                          isBusy: profileExporter.isExporting || ProfileTransferUI.isTransferBusy,
+                          canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                      ),
+                      startEpoch: startEpoch,
+                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  ) else { return }
             let result = await ProfileTransferUI.chooseImportFileAsync(
                 prefs: prefs,
                 startEpoch: startEpoch
             )
-            guard SettingsWindowVisibilityPolicy.shouldPresentImportPreview(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: importTaskID == currentID,
-                canPresentLocalModal: SettingsModalPresentationPolicy.canPresentLocalModal(
-                    hasLocalModal: hasActiveModal,
-                    isBusy: profileExporter.isExporting || ProfileTransferUI.isTransferBusy,
-                    canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
-                ),
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
+            guard !shouldCancelImportScan,
+                  !SettingsToastCenter.shared.isHostMiniaturized,
+                  !SettingsToastCenter.shared.isHostSystemSuspended,
+                  SettingsWindowVisibilityPolicy.shouldPresentImportPreview(
+                      isWindowOpen: isWindowCurrentlyOpen,
+                      isTaskCancelled: Task.isCancelled,
+                      isMatchingTaskID: importTaskID == currentID,
+                      canPresentLocalModal: SettingsModalPresentationPolicy.canPresentLocalModal(
+                          hasLocalModal: hasActiveModal,
+                          isBusy: profileExporter.isExporting || ProfileTransferUI.isTransferBusy,
+                          canPresentSettingsModal: ProfileTransferUI.canPresentSettingsModal
+                      ),
+                      startEpoch: startEpoch,
+                      currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
+                  ) else { return }
             if let result {
                 activeSheet = .importPreview(result)
             }

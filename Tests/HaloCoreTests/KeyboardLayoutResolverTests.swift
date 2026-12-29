@@ -420,6 +420,127 @@ final class KeyboardLayoutResolverTests: XCTestCase {
         )
     }
 
+    func test_practiceModeIndex_programmerDvorakConflictingCommandsDvorakQwertyCmdAndNumpad() {
+        // Programmer Dvorak `⌘[` on keyCode 19 must not switch Practice mode.
+        XCTAssertNil(
+            KeyboardLayoutResolver.practiceModeIndex(characters: "[", charactersIgnoringModifiers: "[", keyCode: 19)
+        )
+
+        // Conflicting top-row ASCII commands never fall back to ANSI top-row 18/19/20.
+        for conflicting in ["[", "]", "/", "?", "=", "-", "0", "4", "9", "a", "p", "Z"] {
+            for keyCode in [18, 19, 20] {
+                XCTAssertNil(
+                    KeyboardLayoutResolver.practiceModeIndex(
+                        characters: conflicting,
+                        charactersIgnoringModifiers: conflicting,
+                        keyCode: keyCode
+                    ),
+                    "Conflicting ASCII '\(conflicting)' on keyCode \(keyCode) must return nil"
+                )
+            }
+        }
+        // "+" is blocked on non-18 top-row keys, while Czech/Slovak `⌘1` ("+" on keyCode 18) resolves to 0.
+        for keyCode in [19, 20] {
+            XCTAssertNil(
+                KeyboardLayoutResolver.practiceModeIndex(
+                    characters: "+",
+                    charactersIgnoringModifiers: "+",
+                    keyCode: keyCode
+                ),
+                "Conflicting ASCII '+' on keyCode \(keyCode) must return nil"
+            )
+        }
+        XCTAssertEqual(
+            KeyboardLayoutResolver.practiceModeIndex(characters: "+", charactersIgnoringModifiers: "+", keyCode: 18),
+            0
+        )
+
+        // Dvorak - QWERTY ⌘: non-empty `characters` always takes precedence over `charactersIgnoringModifiers`.
+        XCTAssertNil(
+            KeyboardLayoutResolver.practiceModeIndex(
+                characters: "[",
+                charactersIgnoringModifiers: "2",
+                keyCode: 19
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.practiceModeIndex(
+                characters: "/",
+                charactersIgnoringModifiers: "1",
+                keyCode: 18
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.practiceModeIndex(
+                characters: "4",
+                charactersIgnoringModifiers: "1",
+                keyCode: 18
+            )
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.practiceModeIndex(
+                characters: "2",
+                charactersIgnoringModifiers: "[",
+                keyCode: 19
+            ),
+            1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.practiceModeIndex(
+                characters: "1",
+                charactersIgnoringModifiers: "&",
+                keyCode: 18
+            ),
+            0
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.practiceModeIndex(
+                characters: "",
+                charactersIgnoringModifiers: "2",
+                keyCode: 19
+            ),
+            1
+        )
+
+        // Numpad hardware keyCodes 83/84/85 resolve directly even under non-ASCII/Pinyin/empty IMEs.
+        for (keyCode, expected) in [(83, 0), (84, 1), (85, 2)] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.practiceModeIndex(characters: nil, charactersIgnoringModifiers: nil, keyCode: keyCode),
+                expected
+            )
+            XCTAssertEqual(
+                KeyboardLayoutResolver.practiceModeIndex(characters: "", charactersIgnoringModifiers: "", keyCode: keyCode),
+                expected
+            )
+            XCTAssertEqual(
+                KeyboardLayoutResolver.practiceModeIndex(characters: "１", charactersIgnoringModifiers: "１", keyCode: keyCode),
+                expected
+            )
+        }
+        // Out-of-range numpad keyCode 86 (KP4) stays nil.
+        XCTAssertNil(
+            KeyboardLayoutResolver.practiceModeIndex(characters: nil, charactersIgnoringModifiers: nil, keyCode: 86)
+        )
+
+        // Cyrillic / Pinyin / Czech accented top-row keys still fall back cleanly to 18/19/20.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.practiceModeIndex(characters: "１", charactersIgnoringModifiers: "１", keyCode: 18),
+            0
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.practiceModeIndex(characters: "ě", charactersIgnoringModifiers: "ě", keyCode: 19),
+            1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.practiceModeIndex(characters: "š", charactersIgnoringModifiers: "š", keyCode: 20),
+            2
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.practiceModeIndex(characters: nil, charactersIgnoringModifiers: nil, keyCode: 18),
+            0
+        )
+    }
+
     // MARK: - profileCycleDelta
 
     func test_profileCycleDelta_usGermanFrenchAndCustomLayouts() {
@@ -869,6 +990,180 @@ final class KeyboardLayoutResolverTests: XCTestCase {
                 characters: "a",
                 charactersIgnoringModifiers: "a",
                 keyCode: 0,
+                maxCount: 7
+            )
+        )
+    }
+
+    func test_settingsTabIndex_programmerDvorakConflictingCommandsDvorakQwertyCmdAndIME() {
+        // Programmer Dvorak top-row commands: ⌘[ (keyCode 19), ⌘= (keyCode 22), ⌘+ (keyCode 25)
+        // must NOT hijack Settings tabs.
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "[",
+                charactersIgnoringModifiers: "[",
+                keyCode: 19,
+                maxCount: 9
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "=",
+                charactersIgnoringModifiers: "=",
+                keyCode: 22,
+                maxCount: 9
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "+",
+                charactersIgnoringModifiers: "+",
+                keyCode: 25,
+                maxCount: 9
+            )
+        )
+
+        // Conflicting ASCII commands across all ANSI top-row digit keyCodes return nil.
+        let topRowCodes: [UInt16] = [18, 19, 20, 21, 23, 22, 26, 28, 25]
+        for conflicting in ["[", "]", "/", "?", "=", "-", "0", "8", "9", "a", "p", "Z"] {
+            for code in topRowCodes {
+                XCTAssertNil(
+                    KeyboardLayoutResolver.settingsTabIndex(
+                        characters: conflicting,
+                        charactersIgnoringModifiers: conflicting,
+                        keyCode: code,
+                        maxCount: 7
+                    ),
+                    "Conflicting ASCII '\(conflicting)' on keyCode \(code) must return nil"
+                )
+            }
+        }
+        // "+" is blocked on all non-18 top-row keys (including Programmer Dvorak keyCode 25),
+        // while Czech/Slovak `⌘1` ("+" on keyCode 18) resolves to tab 0.
+        let nonKey18TopRowCodes: [UInt16] = [19, 20, 21, 23, 22, 26, 28, 25]
+        for code in nonKey18TopRowCodes {
+            XCTAssertNil(
+                KeyboardLayoutResolver.settingsTabIndex(
+                    characters: "+",
+                    charactersIgnoringModifiers: "+",
+                    keyCode: code,
+                    maxCount: 9
+                ),
+                "Conflicting ASCII '+' on keyCode \(code) must return nil"
+            )
+        }
+
+        // Dvorak - QWERTY ⌘: non-empty `characters` always wins over `charactersIgnoringModifiers`.
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "[",
+                charactersIgnoringModifiers: "2",
+                keyCode: 19,
+                maxCount: 7
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "=",
+                charactersIgnoringModifiers: "6",
+                keyCode: 22,
+                maxCount: 7
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "8",
+                charactersIgnoringModifiers: "1",
+                keyCode: 18,
+                maxCount: 7
+            )
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "2",
+                charactersIgnoringModifiers: "[",
+                keyCode: 19,
+                maxCount: 7
+            ),
+            1
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "6",
+                charactersIgnoringModifiers: "=",
+                keyCode: 22,
+                maxCount: 7
+            ),
+            5
+        )
+        // Empty/nil `characters` still falls back to `charactersIgnoringModifiers`, including conflict checks.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "",
+                charactersIgnoringModifiers: "5",
+                keyCode: 23,
+                maxCount: 7
+            ),
+            4
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: nil,
+                charactersIgnoringModifiers: "/",
+                keyCode: 19,
+                maxCount: 7
+            )
+        )
+
+        // Czech/Slovak unshifted top row (+ ě š č ř ž ý á í) falls back cleanly to top-row keyCodes.
+        let czechAccentedTopRow: [(String, UInt16, Int)] = [
+            ("+", 18, 0),
+            ("ě", 19, 1),
+            ("š", 20, 2),
+            ("č", 21, 3),
+            ("ř", 23, 4),
+            ("ž", 22, 5),
+            ("ý", 26, 6),
+            ("á", 28, 7),
+            ("í", 25, 8),
+        ]
+        for (symbol, code, expected) in czechAccentedTopRow {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.settingsTabIndex(
+                    characters: symbol,
+                    charactersIgnoringModifiers: symbol,
+                    keyCode: code,
+                    maxCount: 9
+                ),
+                expected,
+                "Czech/Slovak '\(symbol)' (keyCode \(code)) should resolve to tab \(expected)"
+            )
+        }
+
+        // Numpad under non-ASCII/Pinyin IME resolves directly and respects maxCount.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "１",
+                charactersIgnoringModifiers: "１",
+                keyCode: 83,
+                maxCount: 7
+            ),
+            0
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "７",
+                charactersIgnoringModifiers: "７",
+                keyCode: 89,
+                maxCount: 7
+            ),
+            6
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.settingsTabIndex(
+                characters: "８",
+                charactersIgnoringModifiers: "８",
+                keyCode: 91,
                 maxCount: 7
             )
         )

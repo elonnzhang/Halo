@@ -412,6 +412,17 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                   !self.hasBlockingChildWindow(on: window)
             else { return event }
 
+            // While paused (miniaturized/system-suspended) or presenting the
+            // reset-confirmation dialog, pass key events (including Esc to
+            // dismiss the confirmation dialog) through to AppKit/SwiftUI.
+            if let model = self.model,
+               !PracticeSession.allowsWindowCommand(
+                   isPaused: !model.isLiveRefreshAllowed,
+                   isConfirmingReset: model.isConfirmingReset
+               ) {
+                return event
+            }
+
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
             if mods == .command {
@@ -667,10 +678,25 @@ final class PracticeArenaModel: ObservableObject {
         )
     }
 
-    private var isLiveRefreshAllowed: Bool {
+    var isLiveRefreshAllowed: Bool {
         PracticeSession.shouldProcessLiveRefresh(
             isMiniaturized: isMiniaturized,
             isSystemSuspended: isSystemSuspended
+        )
+    }
+
+    var canHandleWindowCommand: Bool {
+        PracticeSession.allowsWindowCommand(
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset
+        )
+    }
+
+    var canPerformSummaryAction: Bool {
+        PracticeSession.allowsSummaryAction(
+            showsSummary: showsSummary,
+            isPaused: !isLiveRefreshAllowed,
+            isConfirmingReset: isConfirmingReset
         )
     }
 
@@ -1940,6 +1966,13 @@ final class PracticeArenaModel: ObservableObject {
         let suppressRepeat = isRepeat
             && !(UInt16(exactly: keyCode).map(PracticeSession.allowsKeyRepeat(forKeyCode:)) ?? false)
         if showsSummary {
+            guard PracticeSession.allowsSummaryAction(
+                showsSummary: showsSummary,
+                isPaused: !isLiveRefreshAllowed,
+                isConfirmingReset: isConfirmingReset
+            ) else {
+                return false
+            }
             if keyCode == 36 || keyCode == 76 {
                 if !suppressRepeat { playAgain() }
                 return true
@@ -2306,10 +2339,14 @@ private struct PracticeArenaView: View {
     }
 
     private var modePicker: some View {
-        VStack(spacing: 6) {
+        let canSwitchModeOrProfile = model.canHandleWindowCommand
+        return VStack(spacing: 6) {
             Picker("Mode", selection: Binding(
                 get: { model.mode },
-                set: { model.start(mode: $0) }
+                set: { newMode in
+                    guard model.canHandleWindowCommand else { return }
+                    model.start(mode: newMode)
+                }
             )) {
                 ForEach(PracticeMode.allCases, id: \.self) { mode in
                     Text(mode.title).tag(mode)
@@ -2318,6 +2355,7 @@ private struct PracticeArenaView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
+            .disabled(!canSwitchModeOrProfile)
             .help(Text(verbatim: "\(NSLocalizedString("Guided", comment: "Practice mode Guided")) (⌘1) · \(NSLocalizedString("Speed Drill", comment: "Practice mode Speed Drill")) (⌘2) · \(NSLocalizedString("Color Memory", comment: "Practice mode Color Memory")) (⌘3)"))
             Text(model.mode.blurb)
                 .font(HaloFont.pageSubtitle)
@@ -2334,6 +2372,7 @@ private struct PracticeArenaView: View {
                     Menu {
                         ForEach(prefs.profiles) { profile in
                             Button {
+                                guard model.canHandleWindowCommand else { return }
                                 model.selectProfile(profile.id)
                             } label: {
                                 if profile.id == model.practicedProfile.id {
@@ -2359,6 +2398,7 @@ private struct PracticeArenaView: View {
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
+                    .disabled(!canSwitchModeOrProfile)
                     .help(Text("Switch practiced profile (⌘[ / ⌘])"))
                     .accessibilityLabel(Text("Practiced profile"))
                     .accessibilityValue(Text(verbatim: summaryText))
@@ -3487,9 +3527,12 @@ private struct PracticeSummaryView: View {
                 PracticeWeakestDirectionStrip(insight: weakest)
             }
 
+            let canPerformSummaryAction = model.canPerformSummaryAction
+
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
                     Button {
+                        guard model.canPerformSummaryAction else { return }
                         model.playAgain()
                     } label: {
                         Label("Play Again", systemImage: "arrow.counterclockwise")
@@ -3497,11 +3540,13 @@ private struct PracticeSummaryView: View {
                     }
                     .compatGlassProminentButtonStyle()
                     .controlSize(.large)
+                    .disabled(!canPerformSummaryAction)
                     .keyboardShortcut("r", modifiers: .command)
                     .help(Text(verbatim: "\(NSLocalizedString("Play Again", comment: "Practice summary replay button")) (⌘R)"))
 
                     if isCompetitiveDrill {
                         Button {
+                            guard model.canPerformSummaryAction else { return }
                             copySummaryResult()
                         } label: {
                             Label(
@@ -3511,6 +3556,7 @@ private struct PracticeSummaryView: View {
                         }
                         .compatGlassButtonStyle()
                         .controlSize(.large)
+                        .disabled(!canPerformSummaryAction)
                         .keyboardShortcut("c", modifiers: .command)
                         .help(Text(verbatim: "\(NSLocalizedString("Copy result", comment: "Practice summary copy result button")) (⌘C)"))
                     }
@@ -3519,7 +3565,10 @@ private struct PracticeSummaryView: View {
 
                 Menu {
                     ForEach(PracticeMode.allCases.filter { $0 != summary.mode }, id: \.self) { mode in
-                        Button { model.start(mode: mode) } label: { Text(mode.title) }
+                        Button {
+                            guard model.canPerformSummaryAction else { return }
+                            model.start(mode: mode)
+                        } label: { Text(mode.title) }
                     }
                 } label: {
                     Text("Switch Mode")
@@ -3527,6 +3576,7 @@ private struct PracticeSummaryView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .controlSize(.large)
+                .disabled(!canPerformSummaryAction)
             }
         }
         .onDisappear {
@@ -3536,6 +3586,7 @@ private struct PracticeSummaryView: View {
     }
 
     private func copySummaryResult() {
+        guard model.canPerformSummaryAction else { return }
         let payload = model.session.shareableSummaryText(modeLabel: summary.mode.englishTitle)
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(payload, forType: .string)

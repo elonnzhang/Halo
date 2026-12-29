@@ -1964,4 +1964,47 @@ final class PracticeSessionTests: XCTestCase {
         }
         XCTAssertEqual(combinationsChecked, 64)
     }
+
+    // MARK: - Batch 292 / Wave-131: Summary actions & window command policies
+
+    func test_allowsSummaryAction_coversAllCombinations() {
+        var combinationsChecked = 0
+        for showsSummary in [false, true] {
+            for isPaused in [false, true] {
+                for isConfirmingReset in [false, true] {
+                    combinationsChecked += 1
+                    let expected = showsSummary && !isPaused && !isConfirmingReset
+                    XCTAssertEqual(
+                        PracticeSession.allowsSummaryAction(
+                            showsSummary: showsSummary,
+                            isPaused: isPaused,
+                            isConfirmingReset: isConfirmingReset
+                        ),
+                        expected,
+                        "showsSummary=\(showsSummary) isPaused=\(isPaused) isConfirmingReset=\(isConfirmingReset)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 8)
+    }
+
+    func test_allowsWindowCommand_coversAllCombinations() {
+        var combinationsChecked = 0
+        for isPaused in [false, true] {
+            for isConfirmingReset in [false, true] {
+                combinationsChecked += 1
+                let expected = !isPaused && !isConfirmingReset
+                XCTAssertEqual(
+                    PracticeSession.allowsWindowCommand(
+                        isPaused: isPaused,
+                        isConfirmingReset: isConfirmingReset
+                    ),
+                    expected,
+                    "isPaused=\(isPaused) isConfirmingReset=\(isConfirmingReset)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 4)
+    }
 }

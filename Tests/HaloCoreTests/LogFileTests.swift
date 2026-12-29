@@ -1363,4 +1363,107 @@ final class LogFileTests: XCTestCase {
         XCTAssertEqual(errRC, -1)
         XCTAssertEqual(errVal, EACCES)
     }
+
+    // MARK: - Batch 292 / Wave-131: DiagnosticSheetInteractionPolicy
+
+    func test_diagnosticSheetInteractionPolicy_canInitiateClearUsage_coversAll256Combinations() {
+        var combinationsChecked = 0
+        for isWindowOpen in [false, true] {
+            for isSheetVisible in [false, true] {
+                for isMiniaturized in [false, true] {
+                    for isSystemSuspended in [false, true] {
+                        for hasActiveModalWindow in [false, true] {
+                            for isPresentingSavePanel in [false, true] {
+                                for isExportBusy in [false, true] {
+                                    for isConfirmingClearUsage in [false, true] {
+                                        combinationsChecked += 1
+                                        let expected = isWindowOpen
+                                            && isSheetVisible
+                                            && !isMiniaturized
+                                            && !isSystemSuspended
+                                            && !hasActiveModalWindow
+                                            && !isPresentingSavePanel
+                                            && !isExportBusy
+                                            && !isConfirmingClearUsage
+                                        XCTAssertEqual(
+                                            DiagnosticSheetInteractionPolicy.canInitiateClearUsage(
+                                                isWindowOpen: isWindowOpen,
+                                                isSheetVisible: isSheetVisible,
+                                                isMiniaturized: isMiniaturized,
+                                                isSystemSuspended: isSystemSuspended,
+                                                hasActiveModalWindow: hasActiveModalWindow,
+                                                isPresentingSavePanel: isPresentingSavePanel,
+                                                isExportBusy: isExportBusy,
+                                                isConfirmingClearUsage: isConfirmingClearUsage
+                                            ),
+                                            expected,
+                                            "open=\(isWindowOpen) visible=\(isSheetVisible) mini=\(isMiniaturized) suspended=\(isSystemSuspended) modal=\(hasActiveModalWindow) savePanel=\(isPresentingSavePanel) exportBusy=\(isExportBusy) confirmingClear=\(isConfirmingClearUsage)"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 256)
+    }
+
+    func test_diagnosticSheetInteractionPolicy_canPerformForegroundSideEffect_coversAllCombinations() {
+        var combinationsChecked = 0
+        for canHostPerformSideEffect in [false, true] {
+            for isConfirmingClearUsage in [false, true] {
+                combinationsChecked += 1
+                let expected = canHostPerformSideEffect && !isConfirmingClearUsage
+                XCTAssertEqual(
+                    DiagnosticSheetInteractionPolicy.canPerformForegroundSideEffect(
+                        canHostPerformSideEffect: canHostPerformSideEffect,
+                        isConfirmingClearUsage: isConfirmingClearUsage
+                    ),
+                    expected,
+                    "host=\(canHostPerformSideEffect) confirmingClear=\(isConfirmingClearUsage)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 4)
+    }
+
+    func test_diagnosticSheetInteractionPolicy_canDismissSheet_coversAllCombinations() {
+        var combinationsChecked = 0
+        for isPresentingSavePanel in [false, true] {
+            for isConfirmingClearUsage in [false, true] {
+                combinationsChecked += 1
+                let expected = !isPresentingSavePanel && !isConfirmingClearUsage
+                XCTAssertEqual(
+                    DiagnosticSheetInteractionPolicy.canDismissSheet(
+                        isPresentingSavePanel: isPresentingSavePanel,
+                        isConfirmingClearUsage: isConfirmingClearUsage
+                    ),
+                    expected,
+                    "savePanel=\(isPresentingSavePanel) confirmingClear=\(isConfirmingClearUsage)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 4)
+    }
+
+    func test_diagnosticSheetInteractionPolicy_canHandleKeyboardShortcut_coversAllCombinations() {
+        var combinationsChecked = 0
+        for isPresentingSavePanel in [false, true] {
+            for isConfirmingClearUsage in [false, true] {
+                combinationsChecked += 1
+                let expected = !isPresentingSavePanel && !isConfirmingClearUsage
+                XCTAssertEqual(
+                    DiagnosticSheetInteractionPolicy.canHandleKeyboardShortcut(
+                        isPresentingSavePanel: isPresentingSavePanel,
+                        isConfirmingClearUsage: isConfirmingClearUsage
+                    ),
+                    expected,
+                    "savePanel=\(isPresentingSavePanel) confirmingClear=\(isConfirmingClearUsage)"
+                )
+            }
+        }
+        XCTAssertEqual(combinationsChecked, 4)
+    }
 }
