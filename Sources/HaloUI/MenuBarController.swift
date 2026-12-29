@@ -110,12 +110,17 @@ public enum MenuBarWhitelist {
 }
 
 /// Pure policy governing when status-bar menu items remain interactive.
-/// App-modal panels (`NSOpenPanel`, `NSSavePanel`, `NSAlert`) leave
-/// `NSStatusItem` menus clickable, so non-Quit actions stay disabled until
-/// the modal session ends.
+/// App-modal panels (`NSOpenPanel`, `NSSavePanel`, `NSAlert`) and active
+/// hotkey-capture sessions in Settings → Controls leave `NSStatusItem` menus
+/// clickable, so non-Quit actions stay disabled until the modal or capture
+/// session ends.
 public enum MenuBarActionPolicy {
-    public static func isActionEnabled(isQuit: Bool, hasModalWindow: Bool) -> Bool {
-        isQuit || !hasModalWindow
+    public static func isActionEnabled(
+        isQuit: Bool,
+        hasModalWindow: Bool,
+        isCapturingHotkey: Bool = false
+    ) -> Bool {
+        isQuit || (!hasModalWindow && !isCapturingHotkey)
     }
 }
 
@@ -130,6 +135,7 @@ public final class MenuBarController {
     nonisolated(unsafe) private var statusItemForCleanup: NSStatusItem?
     nonisolated(unsafe) internal var onDidRemoveStatusItemForTesting: (@MainActor (NSStatusItem) -> Void)?
     internal var hasModalWindowOverride: (() -> Bool)?
+    public var isCapturingHotkey: (() -> Bool)?
     let menu = NSMenu()
     let profileMenu = NSMenu()
     let summonItem: NSMenuItem
@@ -282,6 +288,9 @@ public final class MenuBarController {
         box.hasModalWindow = { [weak self] in
             self?.hasModalWindow ?? (NSApp?.modalWindow != nil)
         }
+        box.isCapturingHotkey = { [weak self] in
+            self?.isCapturingHotkey?() ?? false
+        }
 
         applyFocusState(nil)
     }
@@ -431,6 +440,7 @@ private final class MenuBox: NSObject, NSMenuItemValidation {
     let onOpenPractice: (() -> Void)?
     let onQuit: () -> Void
     var hasModalWindow: () -> Bool = { NSApp?.modalWindow != nil }
+    var isCapturingHotkey: () -> Bool = { false }
 
     init(onSummon: @escaping () -> Void,
          onSettings: @escaping () -> Void,
@@ -455,6 +465,7 @@ private final class MenuBox: NSObject, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let modalActive = hasModalWindow()
+        let capturingHotkey = isCapturingHotkey()
         switch menuItem.action {
         case #selector(fire(_:)):
             guard let action = menuItem.representedObject as? HaloMenuAction else {
@@ -462,7 +473,8 @@ private final class MenuBox: NSObject, NSMenuItemValidation {
             }
             guard MenuBarActionPolicy.isActionEnabled(
                 isQuit: action == .quit,
-                hasModalWindow: modalActive
+                hasModalWindow: modalActive,
+                isCapturingHotkey: capturingHotkey
             ) else {
                 return false
             }
@@ -480,10 +492,18 @@ private final class MenuBox: NSObject, NSMenuItemValidation {
             }
         case #selector(fireProfile(_:)):
             guard menuItem.representedObject is UUID else { return false }
-            return MenuBarActionPolicy.isActionEnabled(isQuit: false, hasModalWindow: modalActive)
+            return MenuBarActionPolicy.isActionEnabled(
+                isQuit: false,
+                hasModalWindow: modalActive,
+                isCapturingHotkey: capturingHotkey
+            )
         case #selector(fireFocusToggle(_:)):
             guard menuItem.representedObject is String else { return false }
-            return MenuBarActionPolicy.isActionEnabled(isQuit: false, hasModalWindow: modalActive)
+            return MenuBarActionPolicy.isActionEnabled(
+                isQuit: false,
+                hasModalWindow: modalActive,
+                isCapturingHotkey: capturingHotkey
+            )
         default:
             return false
         }
@@ -493,7 +513,8 @@ private final class MenuBox: NSObject, NSMenuItemValidation {
         guard let action = sender.representedObject as? HaloMenuAction else { return }
         guard MenuBarActionPolicy.isActionEnabled(
             isQuit: action == .quit,
-            hasModalWindow: hasModalWindow()
+            hasModalWindow: hasModalWindow(),
+            isCapturingHotkey: isCapturingHotkey()
         ) else { return }
         switch action {
         case .summon: onSummon()
@@ -509,7 +530,8 @@ private final class MenuBox: NSObject, NSMenuItemValidation {
     @objc func fireProfile(_ sender: NSMenuItem) {
         guard MenuBarActionPolicy.isActionEnabled(
             isQuit: false,
-            hasModalWindow: hasModalWindow()
+            hasModalWindow: hasModalWindow(),
+            isCapturingHotkey: isCapturingHotkey()
         ) else { return }
         guard let id = sender.representedObject as? UUID else { return }
         onProfileSelect(id)
@@ -518,7 +540,8 @@ private final class MenuBox: NSObject, NSMenuItemValidation {
     @objc func fireFocusToggle(_ sender: NSMenuItem) {
         guard MenuBarActionPolicy.isActionEnabled(
             isQuit: false,
-            hasModalWindow: hasModalWindow()
+            hasModalWindow: hasModalWindow(),
+            isCapturingHotkey: isCapturingHotkey()
         ) else { return }
         guard let bundleID = sender.representedObject as? String else { return }
         onToggleSuppressFocusApp(bundleID)

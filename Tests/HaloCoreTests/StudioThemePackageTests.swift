@@ -1404,7 +1404,24 @@ final class StudioThemePackageTests: XCTestCase {
             XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
         }
 
-        // 6. Mid-loop cancellation on a multi-chunk (>128 KiB) file throws CancellationError
+        // 6. Cancellation right before fstat (after open succeeds) throws CancellationError
+        var fstatChecks = 0
+        XCTAssertThrowsError(
+            try StudioThemePackage.readBoundedImportFile(
+                at: validFile,
+                maxBytes: 1024,
+                isCancelled: {
+                    fstatChecks += 1
+                    // 1: entry, 2: open, 3: fstat -> cancel
+                    return fstatChecks >= 3
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is CancellationError, "Expected pre-fstat CancellationError, got \(error)")
+        }
+        XCTAssertEqual(fstatChecks, 3)
+
+        // 7. Mid-loop cancellation on a multi-chunk (>128 KiB) file throws CancellationError
         let multiChunkFile = dir.appendingPathComponent("cancel-mid-read.bin", isDirectory: false)
         let payload = Data(repeating: 0x5A, count: 192 * 1024)
         try payload.write(to: multiChunkFile)
@@ -1415,14 +1432,14 @@ final class StudioThemePackageTests: XCTestCase {
                 maxBytes: payload.count,
                 isCancelled: {
                     checks += 1
-                    // Allow entry check (1), pre-open check (2), and first 64 KiB chunk (3),
-                    // then cancel on the second read chunk iteration (4).
-                    return checks >= 4
+                    // Allow entry check (1), pre-open check (2), pre-fstat check (3),
+                    // and first 64 KiB chunk (4), then cancel on the second read chunk iteration (5).
+                    return checks >= 5
                 }
             )
         ) { error in
             XCTAssertTrue(error is CancellationError, "Expected mid-loop CancellationError, got \(error)")
         }
-        XCTAssertEqual(checks, 4)
+        XCTAssertEqual(checks, 5)
     }
 }

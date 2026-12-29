@@ -263,6 +263,7 @@ final class ActionArcController {
         ) else { return }
         guard arc.chips.indices.contains(chipIdx) else { return }
         cancelInFlightWindowRaise()
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         let chip = arc.chips[chipIdx]
 
         // AX gate: if the chip needs AX and we don't have it, guide the user
@@ -342,6 +343,7 @@ final class ActionArcController {
         arc.bundleID == bundleID else { return }
         let expectedTitle = arc.windows.first(where: { $0.id == windowID })?.title
         cancelInFlightWindowRaise()
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         onBeforeWindowCommit?()
         SoundEffectPlayer.shared.play(.commit)
         state.phase = .committing(arc.slotIndex)

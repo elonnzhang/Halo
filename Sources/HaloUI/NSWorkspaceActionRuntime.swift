@@ -63,6 +63,30 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
     /// `shortcut.modifierMask` without leaking physically held summon keys.
     internal static let keystrokeEventSourceStateID: CGEventSourceStateID = .privateState
 
+    private static let keystrokeGenerationLock = NSLock()
+    nonisolated(unsafe) private static var keystrokeGeneration: UInt64 = 0
+
+    internal static func nextKeystrokeGeneration() -> UInt64 {
+        keystrokeGenerationLock.lock()
+        defer { keystrokeGenerationLock.unlock() }
+        keystrokeGeneration &+= 1
+        return keystrokeGeneration
+    }
+
+    internal static func isCurrentKeystrokeGeneration(_ generation: UInt64) -> Bool {
+        keystrokeGenerationLock.lock()
+        defer { keystrokeGenerationLock.unlock() }
+        return keystrokeGeneration == generation
+    }
+
+    /// Invalidates any in-flight `postKeystroke(_:toBundleID:)` activation or
+    /// delayed keystroke timer so a superseded, cancelled, suspended, or
+    /// re-summoned session never fires synthetic keystrokes into a background
+    /// app or yields Halo activation unexpectedly.
+    public static func cancelPendingKeystrokes() {
+        _ = nextKeystrokeGeneration()
+    }
+
     internal static func isAllowedKeystrokeTarget(
         bundleID: String,
         selfBundleID: String?
@@ -148,15 +172,23 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
         guard let url = AppIconResolver.liveApplicationURL(for: trimmedBundleID) else {
             return false
         }
+        let generation = Self.nextKeystrokeGeneration()
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
+            guard Self.isCurrentKeystrokeGeneration(generation) else {
+                HaloLog.switcher.info(
+                    "action shortcut cancelled before activation completed bundleID=\(trimmedBundleID)"
+                )
+                return
+            }
             if let error {
                 let nsError = error as NSError
                 HaloLog.switcher.info(
                     "action shortcut activation failed bundleID=\(trimmedBundleID) domain=\(nsError.domain) code=\(nsError.code)"
                 )
                 Task { @MainActor in
+                    guard Self.isCurrentKeystrokeGeneration(generation) else { return }
                     Self.yieldHaloActivationIfWindowless()
                 }
                 return
@@ -164,33 +196,58 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
             guard let app else {
                 HaloLog.switcher.info("action shortcut activation returned nil app bundleID=\(trimmedBundleID)")
                 Task { @MainActor in
+                    guard Self.isCurrentKeystrokeGeneration(generation) else { return }
                     Self.yieldHaloActivationIfWindowless()
                 }
                 return
             }
             let expectedBundleID = app.bundleIdentifier ?? trimmedBundleID
-            Self.scheduleKeystrokeIfFrontmost(
-                shortcut,
-                targetBundleID: expectedBundleID,
-                onAbort: {
-                    Task { @MainActor in
-                        Self.yieldHaloActivationIfWindowless()
-                    }
+            Task { @MainActor in
+                guard Self.isCurrentKeystrokeGeneration(generation) else { return }
+                if Self.hasVisibleLauncherWindow() {
+                    HaloLog.switcher.info(
+                        "action shortcut skipped: launcher overlay visible bundleID=\(expectedBundleID)"
+                    )
+                    return
                 }
-            )
+                Self.scheduleKeystrokeIfFrontmost(
+                    shortcut,
+                    targetBundleID: expectedBundleID,
+                    isCancelled: { !Self.isCurrentKeystrokeGeneration(generation) },
+                    isLauncherVisible: {
+                        if Thread.isMainThread {
+                            return MainActor.assumeIsolated { Self.hasVisibleLauncherWindow() }
+                        }
+                        return DispatchQueue.main.sync {
+                            MainActor.assumeIsolated { Self.hasVisibleLauncherWindow() }
+                        }
+                    },
+                    onAbort: {
+                        Task { @MainActor in
+                            guard Self.isCurrentKeystrokeGeneration(generation) else { return }
+                            Self.yieldHaloActivationIfWindowless()
+                        }
+                    }
+                )
+            }
         }
         return true   // optimistic — the activate completion is async
     }
 
     /// Schedules a guarded keystroke post for `targetBundleID`.
     ///
-    /// - Aborts immediately if `targetBundleID` is blank or Accessibility is not trusted.
-    /// - After `initialDelay`, checks `isAXTrusted()` and case-insensitive frontmost
-    ///   bundle ID match; posts immediately on match.
+    /// - Returns silently without firing or calling `onAbort` if `isCancelled()`
+    ///   or `isLauncherVisible()` becomes true before posting.
+    /// - Aborts immediately (calling `onAbort`) if `targetBundleID` is blank or
+    ///   Accessibility is not trusted.
+    /// - After `initialDelay`, checks cancellation, launcher visibility,
+    ///   `isAXTrusted()`, and case-insensitive frontmost bundle ID match; posts
+    ///   immediately on match.
     /// - If not yet frontmost, waits one `retryDelay` for slow Space/activation
-    ///   transitions and re-checks both conditions; aborts without posting if
+    ///   transitions and re-checks all conditions; aborts without posting if
     ///   still mismatched or untrusted.
-    /// - Invokes `onAbort` once on every abort path and never when `post` runs.
+    /// - Invokes `onAbort` once on every non-cancelled, non-launcher-visible
+    ///   abort path and never when `post` runs.
     internal static func scheduleKeystrokeIfFrontmost(
         _ shortcut: KeyboardShortcut,
         targetBundleID: String,
@@ -206,12 +263,28 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
             }
             return front.bundleIdentifier
         },
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        isLauncherVisible: @escaping @Sendable () -> Bool = {
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated { Self.hasVisibleLauncherWindow() }
+            }
+            return DispatchQueue.main.sync {
+                MainActor.assumeIsolated { Self.hasVisibleLauncherWindow() }
+            }
+        },
         post: @escaping @Sendable (KeyboardShortcut) -> Void = {
             postKeystrokeNow($0)
         },
         onAbort: (@Sendable () -> Void)? = nil
     ) {
+        guard !isCancelled() else { return }
         let normalizedTarget = targetBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isLauncherVisible() else {
+            HaloLog.switcher.info(
+                "action shortcut skipped: launcher overlay visible bundleID=\(normalizedTarget)"
+            )
+            return
+        }
         guard !normalizedTarget.isEmpty else {
             onAbort?()
             return
@@ -230,6 +303,13 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
             return actual.caseInsensitiveCompare(normalizedTarget) == .orderedSame
         }
         scheduleAfter(initialDelay) {
+            guard !isCancelled() else { return }
+            guard !isLauncherVisible() else {
+                HaloLog.switcher.info(
+                    "action shortcut skipped on initial check: launcher overlay visible bundleID=\(normalizedTarget)"
+                )
+                return
+            }
             guard isAXTrusted() else {
                 HaloLog.switcher.info(
                     "action shortcut aborted on initial check: Accessibility untrusted bundleID=\(normalizedTarget)"
@@ -242,6 +322,13 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                 return
             }
             scheduleAfter(retryDelay) {
+                guard !isCancelled() else { return }
+                guard !isLauncherVisible() else {
+                    HaloLog.switcher.info(
+                        "action shortcut skipped on retry: launcher overlay visible bundleID=\(normalizedTarget)"
+                    )
+                    return
+                }
                 guard isAXTrusted() else {
                     HaloLog.switcher.info(
                         "action shortcut aborted on retry: Accessibility untrusted bundleID=\(normalizedTarget)"

@@ -1360,4 +1360,40 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(tail.map(\.message), ["clean-one", "clean-two"])
         XCTAssertTrue(tail.allSatisfy { $0.timestamp != nil && $0.level != .unknown })
     }
+
+    func test_parser_regularLogFileExistsAndReadTail_handlesEmptyMissingAndSymlinkedParent() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("halo-parser-eintr-regression-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let emptyURL = dir.appendingPathComponent("empty.log")
+        try Data().write(to: emptyURL, options: .atomic)
+        XCTAssertTrue(DiagnosticLogParser.regularLogFileExists(at: emptyURL))
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: emptyURL, limit: 10, flush: false).isEmpty)
+
+        let missingURL = dir.appendingPathComponent("missing.log")
+        XCTAssertFalse(DiagnosticLogParser.regularLogFileExists(at: missingURL))
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: missingURL, limit: 10, flush: false).isEmpty)
+
+        let realSubdir = dir.appendingPathComponent("real-dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: realSubdir, withIntermediateDirectories: true)
+        let realLogURL = realSubdir.appendingPathComponent("halo.log")
+        try "2026-06-15T08:30:00.000Z [INFO ] [usage] real-entry\n".write(
+            to: realLogURL,
+            atomically: true,
+            encoding: .utf8
+        )
+        let symlinkParent = dir.appendingPathComponent("symlink-dir", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symlinkParent, withDestinationURL: realSubdir)
+        let viaSymlinkParent = symlinkParent.appendingPathComponent("halo.log")
+
+        XCTAssertTrue(DiagnosticLogParser.regularLogFileExists(at: realLogURL))
+        XCTAssertEqual(
+            DiagnosticLogParser.readTail(from: realLogURL, limit: 5, flush: false).map(\.message),
+            ["real-entry"]
+        )
+        XCTAssertFalse(DiagnosticLogParser.regularLogFileExists(at: viaSymlinkParent))
+        XCTAssertTrue(DiagnosticLogParser.readTail(from: viaSymlinkParent, limit: 5, flush: false).isEmpty)
+    }
 }

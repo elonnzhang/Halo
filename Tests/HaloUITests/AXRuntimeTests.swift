@@ -1791,12 +1791,228 @@ final class AXRuntimeTests: XCTestCase {
         }
     }
 
+    func testScheduleKeystrokeIfFrontmostSkipsSilentlyWhenCancelled() {
+        let shortcut = KeyboardShortcut(keyCode: 13, modifierMask: 0x100000)
+
+        // (a) Already cancelled before scheduling: no timer, no post, no onAbort.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { false },
+                frontmostBundleID: { "com.example.target" },
+                isCancelled: { true },
+                isLauncherVisible: { false },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertTrue(scheduler.delays.isEmpty)
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 0)
+        }
+
+        // (b) Cancelled before initial timer fires: no post, no retry, no onAbort.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            let cancelChecks = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { "com.example.target" },
+                isCancelled: { cancelChecks.increment() >= 2 },
+                isLauncherVisible: { false },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(scheduler.delays, [NSWorkspaceActionRuntime.keystrokeInitialDelay])
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 0)
+        }
+    }
+
+    func testScheduleKeystrokeIfFrontmostSkipsSilentlyWhenLauncherVisible() {
+        let shortcut = KeyboardShortcut(keyCode: 13, modifierMask: 0x100000)
+
+        // (a) Launcher already visible before scheduling: no timer, no post, no onAbort.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { "com.example.target" },
+                isCancelled: { false },
+                isLauncherVisible: { true },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertTrue(scheduler.delays.isEmpty)
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 0)
+        }
+
+        // (b) Launcher re-summoned before initial fire (frontmost is still target app):
+        //     skips post AND skips onAbort.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            let visibilityChecks = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { "com.example.target" },
+                isCancelled: { false },
+                isLauncherVisible: { visibilityChecks.increment() >= 2 },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(scheduler.delays, [NSWorkspaceActionRuntime.keystrokeInitialDelay])
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 0)
+        }
+
+        // (c) Launcher re-summoned mid-retry (initial miss -> visible at retry):
+        //     skips post AND skips onAbort.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            let visibilityChecks = LockedCounter()
+            let frontmostChecks = FrontmostSequence(["com.example.other", "com.example.target"])
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { frontmostChecks.next() },
+                isCancelled: { false },
+                isLauncherVisible: { visibilityChecks.increment() >= 3 },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(
+                scheduler.delays,
+                [
+                    NSWorkspaceActionRuntime.keystrokeInitialDelay,
+                    NSWorkspaceActionRuntime.keystrokeRetryDelay,
+                ]
+            )
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 0)
+        }
+    }
+
+    func testScheduleKeystrokeIfFrontmostSkipsSilentlyOnMidRetryCancellation() {
+        let shortcut = KeyboardShortcut(keyCode: 13, modifierMask: 0x100000)
+        let scheduler = DeferredScheduler()
+        let posted = PostedShortcuts()
+        let aborts = LockedCounter()
+        let frontmostChecks = FrontmostSequence(["com.example.other", "com.example.target"])
+        let generation = NSWorkspaceActionRuntime.nextKeystrokeGeneration()
+
+        NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+            shortcut,
+            targetBundleID: "com.example.target",
+            scheduleAfter: scheduler.schedule,
+            isAXTrusted: { true },
+            frontmostBundleID: { frontmostChecks.next() },
+            isCancelled: { !NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(generation) },
+            isLauncherVisible: { false },
+            post: { posted.append($0) },
+            onAbort: { _ = aborts.increment() }
+        )
+
+        XCTAssertEqual(scheduler.delays, [NSWorkspaceActionRuntime.keystrokeInitialDelay])
+        XCTAssertTrue(scheduler.runNext())
+
+        // Initial check missed frontmost and queued the retry timer.
+        XCTAssertEqual(
+            scheduler.delays,
+            [
+                NSWorkspaceActionRuntime.keystrokeInitialDelay,
+                NSWorkspaceActionRuntime.keystrokeRetryDelay,
+            ]
+        )
+        XCTAssertTrue(posted.items.isEmpty)
+        XCTAssertEqual(aborts.value, 0)
+
+        // Cancel before retry fires (simulating re-summon, sleep/lock, or newer action).
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
+        XCTAssertTrue(scheduler.runNext())
+
+        XCTAssertTrue(posted.items.isEmpty, "Cancelled retry must not post keystroke")
+        XCTAssertEqual(aborts.value, 0, "Cancelled retry must not invoke onAbort")
+    }
+
+    func testKeystrokeGenerationCancellationInvalidatesPriorGenerations() {
+        let first = NSWorkspaceActionRuntime.nextKeystrokeGeneration()
+        XCTAssertTrue(NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(first))
+
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
+        XCTAssertFalse(NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(first))
+
+        let second = NSWorkspaceActionRuntime.nextKeystrokeGeneration()
+        XCTAssertGreaterThan(second, first)
+        XCTAssertTrue(NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(second))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(first))
+
+        let third = NSWorkspaceActionRuntime.nextKeystrokeGeneration()
+        XCTAssertGreaterThan(third, second)
+        XCTAssertTrue(NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(third))
+        XCTAssertFalse(NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(second))
+    }
+
     // MARK: - Helpers
 
     private func makeSignalStream() -> (AsyncStream<Void>, AsyncStream<Void>.Continuation) {
         var continuation: AsyncStream<Void>.Continuation!
         let stream = AsyncStream<Void> { continuation = $0 }
         return (stream, continuation)
+    }
+}
+
+private final class DeferredScheduler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedDelays: [TimeInterval] = []
+    private var pending: [@Sendable () -> Void] = []
+
+    var delays: [TimeInterval] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedDelays
+    }
+
+    func schedule(_ delay: TimeInterval, _ work: @escaping @Sendable () -> Void) {
+        lock.lock()
+        recordedDelays.append(delay)
+        pending.append(work)
+        lock.unlock()
+    }
+
+    func runNext() -> Bool {
+        lock.lock()
+        guard !pending.isEmpty else {
+            lock.unlock()
+            return false
+        }
+        let work = pending.removeFirst()
+        lock.unlock()
+        work()
+        return true
     }
 }
 

@@ -2264,4 +2264,45 @@ final class StudioCLITests: XCTestCase {
         XCTAssertTrue(StudioCLI.registerProcessGroupForTesting(healthyPid))
         XCTAssertEqual(Darwin.kill(healthyPid, 0), 0, "Healthy child must remain alive after reset registration")
     }
+
+    func test_eintrWrappedPOSIXPaths_fastExitingSubprocessAndLocalWeightsValidation() async throws {
+        // 1. `hasLocalWeights` validates regular non-empty files and rejects empty/symlink/missing paths.
+        let weightsFile = testRoot.appendingPathComponent("weights.gguf")
+        try Data("GGUF-WEIGHTS".utf8).write(to: weightsFile, options: [.atomic])
+        XCTAssertTrue(StudioCLI.hasLocalWeights("FROM \"\(weightsFile.path)\"\n"))
+
+        let emptyWeights = testRoot.appendingPathComponent("empty-weights.gguf")
+        try Data().write(to: emptyWeights, options: [.atomic])
+        XCTAssertFalse(StudioCLI.hasLocalWeights("FROM \"\(emptyWeights.path)\"\n"))
+
+        let symlinkWeights = testRoot.appendingPathComponent("symlink-weights.gguf")
+        try FileManager.default.createSymbolicLink(at: symlinkWeights, withDestinationURL: weightsFile)
+        XCTAssertFalse(StudioCLI.hasLocalWeights("FROM \"\(symlinkWeights.path)\"\n"))
+        XCTAssertFalse(StudioCLI.hasLocalWeights("FROM \"\(testRoot.appendingPathComponent("missing.gguf").path)\"\n"))
+
+        // 2. Rapid immediate-exit subprocesses exercise `waitid`, `unlink`, `open`, `fstat`, and workspace `lstat` cleanup.
+        let fastCodex = try writeMockCodex(named: "fast-codex", execBody: """
+        out=""
+        while [ $# -gt 0 ]; do
+          if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi
+          shift
+        done
+        printf '{"ok":true}' > "$out"
+        exit 0
+        """)
+
+        let config = makeConfig(generateTimeout: 5.0)
+        for idx in 0..<3 {
+            let output = try await StudioCLI.generate(
+                .codex,
+                path: fastCodex.path,
+                model: "qwen2.5:7b",
+                prompt: "fast-exit-\(idx)",
+                schema: validSchema,
+                config: config
+            )
+            XCTAssertEqual(String(data: output, encoding: .utf8), #"{"ok":true}"#)
+        }
+        try assertNoWorkspaceLeak()
+    }
 }

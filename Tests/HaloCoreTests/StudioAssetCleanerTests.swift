@@ -1651,4 +1651,92 @@ final class StudioAssetCleanerTests: XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf: fileAsDir), sentinelFileData)
     }
+
+    // MARK: - Batch 289 / Wave-130: Full private lifecycle & descriptor-bound prune regression
+
+    func testPrivateFileLifecycleAndDescriptorBoundPruneWithEINTRWrappedPOSIXPaths() throws {
+        let storageDir = rootDir.appendingPathComponent("eintr-lifecycle", isDirectory: true)
+        let privateThemes = storageDir.appendingPathComponent("themes", isDirectory: true)
+        let privateAssets = storageDir.appendingPathComponent("assets", isDirectory: true)
+
+        try StudioAssetCleaner.ensurePrivateDirectory(privateThemes)
+        try StudioAssetCleaner.ensurePrivateDirectory(privateAssets)
+        XCTAssertEqual(try posixMode(at: privateThemes), 0o700)
+        XCTAssertEqual(try posixMode(at: privateAssets), 0o700)
+
+        let liveProfileID = UUID()
+        let staleProfileID = UUID()
+        let keptAssetID = UUID()
+        let orphanAssetID = UUID()
+
+        var liveTheme = StudioTheme()
+        liveTheme.backdrop = .image
+        liveTheme.picture = keptAssetID
+        let liveThemeData = try StudioThemePackage.encodeSavedTheme(liveTheme)
+        let staleThemeData = try StudioThemePackage.encodeSavedTheme(StudioTheme())
+        let assetBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        try StudioAssetCleaner.writePrivateAtomic(liveThemeData, filename: "\(liveProfileID.uuidString).json", in: privateThemes)
+        try StudioAssetCleaner.writePrivateAtomic(staleThemeData, filename: "\(staleProfileID.uuidString).json", in: privateThemes)
+        try StudioAssetCleaner.writePrivateAtomic(assetBytes, filename: "\(keptAssetID.uuidString).png", in: privateAssets)
+        try StudioAssetCleaner.writePrivateAtomic(assetBytes, filename: "\(orphanAssetID.uuidString).png", in: privateAssets)
+
+        XCTAssertTrue(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: "\(keptAssetID.uuidString).png",
+                in: privateAssets,
+                minBytes: assetBytes.count,
+                maxBytes: assetBytes.count
+            )
+        )
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(
+                named: "\(keptAssetID.uuidString).png",
+                in: privateAssets,
+                maxBytes: 1024
+            ),
+            .data(assetBytes)
+        )
+
+        let report = StudioAssetCleaner.prune(
+            themesDir: privateThemes,
+            assetsDir: privateAssets,
+            activeProfileIDs: [liveProfileID]
+        )
+        XCTAssertEqual(
+            report,
+            StudioAssetPruneReport(
+                removedThemes: 1,
+                removedAssetIDs: [orphanAssetID],
+                abortedDueToUnreadableTheme: false
+            )
+        )
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: "\(staleProfileID.uuidString).json",
+                in: privateThemes
+            )
+        )
+        XCTAssertFalse(
+            StudioAssetCleaner.privateRegularFileExists(
+                named: "\(orphanAssetID.uuidString).png",
+                in: privateAssets
+            )
+        )
+
+        XCTAssertTrue(
+            StudioAssetCleaner.removePrivateRegularFile(
+                named: "\(keptAssetID.uuidString).png",
+                in: privateAssets
+            )
+        )
+        XCTAssertEqual(
+            StudioAssetCleaner.readPrivateRegularFile(
+                named: "\(keptAssetID.uuidString).png",
+                in: privateAssets,
+                maxBytes: 1024
+            ),
+            .missing
+        )
+    }
 }

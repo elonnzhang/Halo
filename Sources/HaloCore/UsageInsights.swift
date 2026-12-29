@@ -717,7 +717,11 @@ public enum DiagnosticLogParser {
         defer { _ = Darwin.close(fd) }
 
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
+        let (statRC, _) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fstat(fd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard statRC == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_size > 0
         else { return [] }

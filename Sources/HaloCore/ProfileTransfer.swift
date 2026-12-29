@@ -629,7 +629,8 @@ public enum ProfileTransfer {
     /// Read up to `maxBytes` from a regular local file without blocking on FIFOs
     /// or loading arbitrarily large files into memory. Captures `errno` atomically
     /// at every POSIX boundary, retries `EINTR`, and checks `isCancelled` before
-    /// opening, before retrying `EINTR`, and on every read chunk iteration.
+    /// opening, before statting, before retrying `EINTR`, and on every read chunk
+    /// iteration.
     public static func readBoundedImportFile(
         at url: URL,
         maxBytes: Int,
@@ -649,27 +650,23 @@ public enum ProfileTransfer {
             throw ProfileTransferImportFileError.readFailed(EINVAL)
         }
 
-        let fd: Int32 = try path.withCString { cPath in
-            while true {
-                if isCancelled() {
-                    throw CancellationError()
-                }
+        let (fd, openErr) = try path.withCString { cPath in
+            try DiagnosticLog.retryOnEINTR(isCancelled: isCancelled) {
                 let descriptor = Darwin.open(cPath, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-                if descriptor >= 0 {
-                    return descriptor
-                }
-                let openErr = errno
-                if openErr == EINTR {
-                    continue
-                }
-                throw ProfileTransferImportFileError.readFailed(openErr)
+                return (descriptor, descriptor < 0 ? errno : 0)
             }
+        }
+        guard fd >= 0 else {
+            throw ProfileTransferImportFileError.readFailed(openErr)
         }
         defer { _ = Darwin.close(fd) }
 
         var st = Darwin.stat()
-        if Darwin.fstat(fd, &st) != 0 {
-            let statErr = errno
+        let (statRC, statErr) = try DiagnosticLog.retryOnEINTR(isCancelled: isCancelled) {
+            let rc = Darwin.fstat(fd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        if statRC != 0 {
             throw ProfileTransferImportFileError.readFailed(statErr)
         }
         guard (st.st_mode & S_IFMT) == S_IFREG else {

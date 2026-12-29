@@ -344,6 +344,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onQuit: { NSApp.terminate(nil) }
         )
+        menuBar.isCapturingHotkey = { [weak self] in
+            self?.isCapturingHotkey ?? false
+        }
         mainMenuCoordinator = HaloMainMenu.install(
             isLauncherOverlayActive: { [weak self] in
                 guard let self else { return false }
@@ -461,6 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingSceneLaunch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         slotIconWarmupTask?.cancel()
         slotIconWarmupTask = nil
         cancelAllIconWarmupTasks()
@@ -482,7 +486,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Public so Settings → General can replay the welcome card on demand.
     func replayWelcome() {
-        guard NSApp?.modalWindow == nil else { return }
+        guard NSApp?.modalWindow == nil, !isCapturingHotkey else { return }
         handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(dismissWelcome: false)
         welcome.showAgain()
@@ -800,7 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Launch every non-running pinned app in the currently active profile.
     private func launchActiveScene() {
-        guard !isLaunchingScene else { return }
+        guard !isLaunchingScene, !isCapturingHotkey else { return }
         handleSystemForegroundRecoveryIfNeeded()
         let fallbackApp = dismissActiveLauncherForLocalWindow()
         let profile = prefs.activeProfile
@@ -1115,7 +1119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isGridContextMenuOpen: state.gridState.isContextMenuOpen,
             frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
             selfBundleID: Bundle.main.bundleIdentifier,
-            whitelist: whitelistSet
+            whitelist: whitelistSet,
+            isCapturingHotkey: isCapturingHotkey
         ) {
         case .allow:
             return false
@@ -1396,6 +1401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingSceneLaunch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         if state.phase != .hidden || state.isGridMode {
             HaloLog.summon.debug("dismiss launcher on system suspend/lock")
             onboarding.dismiss()
@@ -1977,7 +1983,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !LauncherSummonGate.shouldSuppressSummon(
             hasModalWindow: NSApp?.modalWindow != nil,
             isProfileMenuOpen: state.isProfileMenuOpen,
-            isGridContextMenuOpen: state.gridState.isContextMenuOpen
+            isGridContextMenuOpen: state.gridState.isContextMenuOpen,
+            isCapturingHotkey: isCapturingHotkey
         ) else {
             return
         }
@@ -2006,6 +2013,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingRunningCommit()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         // Slots are kept current by the activation observer and by prefs
         // changes; we don't need to re-extract dominant colors here — that
         // burns ~100ms/icon and makes Halo feel sluggish.
@@ -2149,6 +2157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         guard state.phase != .hidden || state.isGridMode else { return nil }
         HaloLog.summon.debug("dismiss launcher for local window interaction")
         cancelPendingLaunchCommit()
@@ -2194,7 +2203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openStudio() {
-        guard NSApp?.modalWindow == nil else { return }
+        guard NSApp?.modalWindow == nil, !isCapturingHotkey else { return }
         handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         if studioWindow == nil {
@@ -2229,14 +2238,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openPractice() {
-        guard NSApp?.modalWindow == nil else { return }
+        guard NSApp?.modalWindow == nil, !isCapturingHotkey else { return }
         handleSystemForegroundRecoveryIfNeeded()
         dismissActiveLauncherForLocalWindow(restoreAccessoryPolicy: false)
         PracticeWindowController.shared.show(prefs: prefs)
     }
 
     func openSettings() {
-        guard NSApp?.modalWindow == nil else { return }
+        guard NSApp?.modalWindow == nil, !isCapturingHotkey else { return }
         handleSystemForegroundRecoveryIfNeeded()
         if lastFrontmostBundleID == nil, let front = currentNonHaloFrontmostBundleID() {
             lastFrontmostBundleID = front
@@ -2469,6 +2478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingRunningIDsPrefetch()
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
+        NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         onboarding.dismiss()
         input.resetScrollAccumulator()
         hotkey?.resetHoldState()

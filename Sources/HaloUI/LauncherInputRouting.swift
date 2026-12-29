@@ -5,9 +5,10 @@ import HaloCore
 /// Pure summon suppression policy evaluated before opening the Wheel.
 ///
 /// While Halo is running an app-modal dialog (`NSApp.modalWindow != nil`, e.g.
-/// an open/save panel or modal alert) or tracking an open Wheel profile menu or
-/// ALL Launchpad context menu, summoning the Wheel is suppressed silently
-/// without recording a frontmost-app whitelist suppression event.
+/// an open/save panel or modal alert), recording a hotkey in Settings → Controls,
+/// or tracking an open Wheel profile menu or ALL Launchpad context menu,
+/// summoning the Wheel is suppressed silently without recording a frontmost-app
+/// whitelist suppression event.
 public enum LauncherSummonGate {
     public enum SummonSuppressionDecision: Equatable, Sendable {
         case allow
@@ -18,9 +19,10 @@ public enum LauncherSummonGate {
     public static func shouldSuppressSummon(
         hasModalWindow: Bool,
         isProfileMenuOpen: Bool,
-        isGridContextMenuOpen: Bool
+        isGridContextMenuOpen: Bool,
+        isCapturingHotkey: Bool = false
     ) -> Bool {
-        hasModalWindow || isProfileMenuOpen || isGridContextMenuOpen
+        hasModalWindow || isProfileMenuOpen || isGridContextMenuOpen || isCapturingHotkey
     }
 
     public static func shouldSuppressForModalSession(hasModalWindow: Bool) -> Bool {
@@ -35,8 +37,8 @@ public enum LauncherSummonGate {
     /// double-tap monitors before opening the Wheel.
     ///
     /// Order of precedence:
-    /// 1. Modal dialog or open launcher context/profile menu → `.suppressSilently`
-    ///    (never records a whitelist suppression event).
+    /// 1. Modal dialog, active hotkey capture, or open launcher context/profile
+    ///    menu → `.suppressSilently` (never records a whitelist suppression event).
     /// 2. Nil or whitespace-only frontmost bundle ID → `.allow`.
     /// 3. Case-insensitive match against Halo's own `selfBundleID` → `.allow`
     ///    (Halo never suppresses itself even if its bundle ID appears in `whitelist`).
@@ -48,12 +50,14 @@ public enum LauncherSummonGate {
         isGridContextMenuOpen: Bool,
         frontmostBundleID: String?,
         selfBundleID: String?,
-        whitelist: Set<String>
+        whitelist: Set<String>,
+        isCapturingHotkey: Bool = false
     ) -> SummonSuppressionDecision {
         if shouldSuppressSummon(
             hasModalWindow: hasModalWindow,
             isProfileMenuOpen: isProfileMenuOpen,
-            isGridContextMenuOpen: isGridContextMenuOpen
+            isGridContextMenuOpen: isGridContextMenuOpen,
+            isCapturingHotkey: isCapturingHotkey
         ) {
             return .suppressSilently
         }

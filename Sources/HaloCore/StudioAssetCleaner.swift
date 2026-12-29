@@ -57,10 +57,13 @@ public enum StudioAssetCleaner {
         defer { _ = Darwin.close(dirfd) }
 
         var st = stat()
-        let ok = filename.withCString { cName in
-            Darwin.fstatat(dirfd, cName, &st, AT_SYMLINK_NOFOLLOW) == 0
+        let (statRC, _) = filename.withCString { cName in
+            DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.fstatat(dirfd, cName, &st, AT_SYMLINK_NOFOLLOW)
+                return (rc, rc < 0 ? errno : 0)
+            }
         }
-        guard ok,
+        guard statRC == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_size >= 0
         else {
@@ -94,9 +97,11 @@ public enum StudioAssetCleaner {
         }
         defer { _ = Darwin.close(dirfd) }
 
-        let (fd, openErr): (Int32, Int32) = filename.withCString { cName in
-            let opened = Darwin.openat(dirfd, cName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-            return (opened, opened < 0 ? errno : 0)
+        let (fd, openErr) = filename.withCString { cName in
+            DiagnosticLog.retryOnEINTR {
+                let opened = Darwin.openat(dirfd, cName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         if fd < 0 {
             return openErr == ENOENT ? .missing : .rejected
@@ -104,7 +109,11 @@ public enum StudioAssetCleaner {
         defer { _ = Darwin.close(fd) }
 
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
+        let (statRC, _) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fstat(fd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard statRC == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_size >= 0,
               st.st_size <= Int64(maxBytes)
@@ -178,9 +187,11 @@ public enum StudioAssetCleaner {
         defer { _ = Darwin.close(dirfd) }
 
         var destStat = stat()
-        let (statResult, statErr): (Int32, Int32) = filename.withCString { cName in
-            let rc = Darwin.fstatat(dirfd, cName, &destStat, AT_SYMLINK_NOFOLLOW)
-            return (rc, rc != 0 ? errno : 0)
+        let (statResult, statErr) = filename.withCString { cName in
+            DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.fstatat(dirfd, cName, &destStat, AT_SYMLINK_NOFOLLOW)
+                return (rc, rc < 0 ? errno : 0)
+            }
         }
         if statResult == 0 {
             let fileType = destStat.st_mode & S_IFMT
@@ -197,14 +208,16 @@ public enum StudioAssetCleaner {
         }
 
         let tmpName = ".\(filename).\(UUID().uuidString).tmp"
-        let (fd, openErr): (Int32, Int32) = tmpName.withCString { cTmp in
-            let opened = Darwin.openat(
-                dirfd,
-                cTmp,
-                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                mode_t(0o600)
-            )
-            return (opened, opened < 0 ? errno : 0)
+        let (fd, openErr) = tmpName.withCString { cTmp in
+            DiagnosticLog.retryOnEINTR {
+                let opened = Darwin.openat(
+                    dirfd,
+                    cTmp,
+                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                    mode_t(0o600)
+                )
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         guard fd >= 0 else {
             throw posixError(openErr)
@@ -217,15 +230,21 @@ public enum StudioAssetCleaner {
                 _ = Darwin.close(fd)
             }
             if !tempRenamed {
-                tmpName.withCString { cTmp in
-                    _ = Darwin.unlinkat(dirfd, cTmp, 0)
+                _ = tmpName.withCString { cTmp in
+                    DiagnosticLog.retryOnEINTR {
+                        let rc = Darwin.unlinkat(dirfd, cTmp, 0)
+                        return (rc, rc < 0 ? errno : 0)
+                    }
                 }
             }
         }
 
-        if Darwin.fchmod(fd, mode_t(0o600)) != 0 {
-            let err = errno
-            throw posixError(err)
+        let (chmodRC, chmodErr) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fchmod(fd, mode_t(0o600))
+            return (rc, rc < 0 ? errno : 0)
+        }
+        if chmodRC != 0 {
+            throw posixError(chmodErr)
         }
 
         if !data.isEmpty {
@@ -257,15 +276,18 @@ public enum StudioAssetCleaner {
         }
 
         fdClosed = true
-        if Darwin.close(fd) != 0 {
-            let err = errno
-            throw posixError(err)
+        let closeRC = Darwin.close(fd)
+        let closeErr = closeRC == 0 ? Int32(0) : errno
+        if DiagnosticLog.isFatalCloseError(rc: closeRC, errnoValue: closeErr) {
+            throw posixError(closeErr)
         }
 
-        let (renameResult, renameErr): (Int32, Int32) = tmpName.withCString { cTmp in
+        let (renameResult, renameErr) = tmpName.withCString { cTmp in
             filename.withCString { cDst in
-                let rc = Darwin.renameat(dirfd, cTmp, dirfd, cDst)
-                return (rc, rc != 0 ? errno : 0)
+                DiagnosticLog.retryOnEINTR {
+                    let rc = Darwin.renameat(dirfd, cTmp, dirfd, cDst)
+                    return (rc, rc < 0 ? errno : 0)
+                }
             }
         }
         guard renameResult == 0 else {
@@ -285,9 +307,11 @@ public enum StudioAssetCleaner {
         guard !path.isEmpty, !path.utf8.contains(0) else {
             throw POSIXError(.EINVAL)
         }
-        var (dirfd, openErr): (Int32, Int32) = path.withCString { cPath in
-            let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-            return (opened, opened < 0 ? errno : 0)
+        var (dirfd, openErr) = path.withCString { cPath in
+            DiagnosticLog.retryOnEINTR {
+                let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         if dirfd < 0 {
             guard openErr == ENOENT else {
@@ -298,9 +322,11 @@ public enum StudioAssetCleaner {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
-            let (reopenedFD, reopenErr): (Int32, Int32) = path.withCString { cPath in
-                let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-                return (opened, opened < 0 ? errno : 0)
+            let (reopenedFD, reopenErr) = path.withCString { cPath in
+                DiagnosticLog.retryOnEINTR {
+                    let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                    return (opened, opened < 0 ? errno : 0)
+                }
             }
             guard reopenedFD >= 0 else {
                 throw posixError(reopenErr)
@@ -309,19 +335,25 @@ public enum StudioAssetCleaner {
         }
 
         var st = stat()
-        guard Darwin.fstat(dirfd, &st) == 0 else {
-            let err = errno
+        let (statRC, statErr) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fstat(dirfd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard statRC == 0 else {
             _ = Darwin.close(dirfd)
-            throw posixError(err)
+            throw posixError(statErr)
         }
         guard (st.st_mode & S_IFMT) == S_IFDIR else {
             _ = Darwin.close(dirfd)
             throw POSIXError(.ENOTDIR)
         }
-        guard Darwin.fchmod(dirfd, mode_t(0o700)) == 0 else {
-            let err = errno
+        let (chmodRC, chmodErr) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fchmod(dirfd, mode_t(0o700))
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard chmodRC == 0 else {
             _ = Darwin.close(dirfd)
-            throw posixError(err)
+            throw posixError(chmodErr)
         }
         return dirfd
     }
@@ -542,15 +574,21 @@ public enum StudioAssetCleaner {
         guard url.isFileURL, !url.path(percentEncoded: false).utf8.contains(0) else { return .other }
         let path = normalizedNoFollowPath(url.standardizedFileURL)
         guard !path.isEmpty, !path.utf8.contains(0) else { return .other }
-        let (fd, openErr): (Int32, Int32) = path.withCString { cPath in
-            let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-            return (opened, opened < 0 ? errno : 0)
+        let (fd, openErr) = path.withCString { cPath in
+            DiagnosticLog.retryOnEINTR {
+                let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         if fd < 0 {
             return openErr == ENOENT ? .missing : .other
         }
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
+        let (statRC, _) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fstat(fd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard statRC == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
             Darwin.close(fd)
             return .other
         }
@@ -560,7 +598,10 @@ public enum StudioAssetCleaner {
     /// Reads all directory entry names (excluding `.` and `..`, including
     /// `UF_HIDDEN` and dot-files) from an already-open directory descriptor.
     private static func readEntryNames(in dirfd: Int32) -> [String]? {
-        let dupFD = Darwin.fcntl(dirfd, F_DUPFD_CLOEXEC, 0)
+        let (dupFD, _) = DiagnosticLog.retryOnEINTR {
+            let fd = Darwin.fcntl(dirfd, F_DUPFD_CLOEXEC, 0)
+            return (fd, fd < 0 ? errno : 0)
+        }
         guard dupFD >= 0 else { return nil }
         guard let dir = Darwin.fdopendir(dupFD) else {
             Darwin.close(dupFD)
@@ -573,6 +614,9 @@ public enum StudioAssetCleaner {
             errno = 0
             guard let entryPtr = Darwin.readdir(dir) else {
                 let err = errno
+                if err == EINTR {
+                    continue
+                }
                 return err == 0 ? names : nil
             }
             var entry = entryPtr.pointee
@@ -602,10 +646,13 @@ public enum StudioAssetCleaner {
     /// `dirfd` is a regular file (never a symlink, directory, or FIFO).
     private static func isRegularEntry(_ name: String, in dirfd: Int32) -> Bool {
         var st = stat()
-        let ok = name.withCString { cName in
-            Darwin.fstatat(dirfd, cName, &st, AT_SYMLINK_NOFOLLOW) == 0
+        let (statRC, _) = name.withCString { cName in
+            DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.fstatat(dirfd, cName, &st, AT_SYMLINK_NOFOLLOW)
+                return (rc, rc < 0 ? errno : 0)
+            }
         }
-        return ok && (st.st_mode & S_IFMT) == S_IFREG
+        return statRC == 0 && (st.st_mode & S_IFMT) == S_IFREG
     }
 
     /// Atomically opens `name` relative to `dirfd` without following symlinks
@@ -613,14 +660,21 @@ public enum StudioAssetCleaner {
     /// reads at most `maxBytes` bytes.
     private static func readRegularEntryData(_ name: String, in dirfd: Int32, maxBytes: Int) -> Data? {
         guard maxBytes > 0 else { return nil }
-        let fd = name.withCString { cName in
-            Darwin.openat(dirfd, cName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        let (fd, _) = name.withCString { cName in
+            DiagnosticLog.retryOnEINTR {
+                let opened = Darwin.openat(dirfd, cName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
 
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
+        let (statRC, _) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fstat(fd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard statRC == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_size >= 0,
               st.st_size <= Int64(maxBytes)
@@ -658,8 +712,12 @@ public enum StudioAssetCleaner {
     /// follows directory symlinks outside `dirfd`.
     private static func unlinkRegularEntry(_ name: String, in dirfd: Int32) -> Bool {
         guard isRegularEntry(name, in: dirfd) else { return false }
-        return name.withCString { cName in
-            Darwin.unlinkat(dirfd, cName, 0) == 0
+        let (rc, _) = name.withCString { cName in
+            DiagnosticLog.retryOnEINTR {
+                let result = Darwin.unlinkat(dirfd, cName, 0)
+                return (result, result < 0 ? errno : 0)
+            }
         }
+        return rc == 0
     }
 }

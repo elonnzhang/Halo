@@ -114,6 +114,26 @@ public enum DiagnosticLog {
         }
     }
 
+    /// Retries a POSIX syscall wrapper returning `(rc, errno)` while it fails
+    /// with `rc < 0 && err == EINTR`, checking `isCancelled` before each
+    /// attempt (including retries) and throwing `CancellationError` if
+    /// cancelled.
+    internal static func retryOnEINTR(
+        isCancelled: () -> Bool,
+        _ body: () -> (Int32, Int32)
+    ) throws -> (Int32, Int32) {
+        while true {
+            if isCancelled() {
+                throw CancellationError()
+            }
+            let (rc, err) = body()
+            if rc < 0 && err == EINTR {
+                continue
+            }
+            return (rc, err)
+        }
+    }
+
     /// On Darwin/macOS, `close(2)` always closes the descriptor even when
     /// interrupted by a signal (`EINTR`), so `close` must not be retried and
     /// `EINTR` is non-fatal.
@@ -155,7 +175,11 @@ public enum DiagnosticLog {
         guard dirfd >= 0 else { return -1 }
 
         var dirStat = stat()
-        guard Darwin.fstat(dirfd, &dirStat) == 0,
+        let (dirStatRC, _) = retryOnEINTR {
+            let rc = Darwin.fstat(dirfd, &dirStat)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard dirStatRC == 0,
               (dirStat.st_mode & S_IFMT) == S_IFDIR
         else {
             _ = Darwin.close(dirfd)
@@ -172,7 +196,11 @@ public enum DiagnosticLog {
         guard fd >= 0 else { return -1 }
 
         var fileStat = stat()
-        guard Darwin.fstat(fd, &fileStat) == 0,
+        let (fileStatRC, _) = retryOnEINTR {
+            let rc = Darwin.fstat(fd, &fileStat)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard fileStatRC == 0,
               (fileStat.st_mode & S_IFMT) == S_IFREG
         else {
             _ = Darwin.close(fd)
@@ -196,7 +224,11 @@ public enum DiagnosticLog {
         defer { _ = Darwin.close(fd) }
 
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
+        let (statRC, _) = retryOnEINTR {
+            let rc = Darwin.fstat(fd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard statRC == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_size >= 0
         else { return nil }
@@ -389,8 +421,11 @@ public enum DiagnosticLog {
         defer { _ = Darwin.close(dirfd) }
 
         var dirStat = stat()
-        if Darwin.fstat(dirfd, &dirStat) != 0 {
-            let statErr = errno
+        let (dirStatRC, statErr) = retryOnEINTR {
+            let rc = Darwin.fstat(dirfd, &dirStat)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        if dirStatRC != 0 {
             throw ExportError.writeFailed(String(cString: strerror(statErr)))
         }
         guard (dirStat.st_mode & S_IFMT) == S_IFDIR else {
@@ -415,7 +450,12 @@ public enum DiagnosticLog {
         var tempMoved = false
         defer {
             if !tempMoved {
-                _ = tempName.withCString { Darwin.unlinkat(dirfd, $0, 0) }
+                _ = tempName.withCString { cTemp in
+                    retryOnEINTR {
+                        let rc = Darwin.unlinkat(dirfd, cTemp, 0)
+                        return (rc, rc < 0 ? errno : 0)
+                    }
+                }
             }
         }
 
@@ -474,7 +514,12 @@ public enum DiagnosticLog {
                     }
                 }
                 if linkResult == 0 {
-                    _ = tempName.withCString { Darwin.unlinkat(dirfd, $0, 0) }
+                    _ = tempName.withCString { cTemp in
+                        retryOnEINTR {
+                            let rc = Darwin.unlinkat(dirfd, cTemp, 0)
+                            return (rc, rc < 0 ? errno : 0)
+                        }
+                    }
                     tempMoved = true
                     return directory.appendingPathComponent(candidateName)
                 }

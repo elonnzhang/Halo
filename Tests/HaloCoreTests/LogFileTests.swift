@@ -1285,4 +1285,82 @@ final class LogFileTests: XCTestCase {
         XCTAssertTrue(DiagnosticLog.isFatalCloseError(rc: -1, errnoValue: EIO))
         XCTAssertTrue(DiagnosticLog.isFatalCloseError(rc: -1, errnoValue: ENOSPC))
     }
+
+    func test_retryOnEINTR_cancellable_handlesPreCancelMidRetryCancelAndRetriesToResult() throws {
+        // 1. Pre-cancelled: throws CancellationError before invoking body.
+        var preCancelBodyCalls = 0
+        var preCancelChecks = 0
+        XCTAssertThrowsError(
+            try DiagnosticLog.retryOnEINTR(
+                isCancelled: {
+                    preCancelChecks += 1
+                    return true
+                },
+                {
+                    preCancelBodyCalls += 1
+                    return (0, 0)
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        XCTAssertEqual(preCancelChecks, 1)
+        XCTAssertEqual(preCancelBodyCalls, 0)
+
+        // 2. Cancelled mid-EINTR retry: allows 2 EINTR attempts then throws on 3rd check.
+        var midCancelBodyCalls = 0
+        var midCancelChecks = 0
+        XCTAssertThrowsError(
+            try DiagnosticLog.retryOnEINTR(
+                isCancelled: {
+                    midCancelChecks += 1
+                    return midCancelChecks >= 3
+                },
+                {
+                    midCancelBodyCalls += 1
+                    return (-1, EINTR)
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+        XCTAssertEqual(midCancelChecks, 3)
+        XCTAssertEqual(midCancelBodyCalls, 2)
+
+        // 3. Retries EINTR to success when not cancelled.
+        var okAttempts = 0
+        var okChecks = 0
+        let (okRC, okErr) = try DiagnosticLog.retryOnEINTR(
+            isCancelled: {
+                okChecks += 1
+                return false
+            },
+            {
+                okAttempts += 1
+                return okAttempts < 3 ? (-1, EINTR) : (7, 0)
+            }
+        )
+        XCTAssertEqual(okAttempts, 3)
+        XCTAssertEqual(okChecks, 3)
+        XCTAssertEqual(okRC, 7)
+        XCTAssertEqual(okErr, 0)
+
+        // 4. Retries EINTR then stops on a real non-EINTR error.
+        var errAttempts = 0
+        var errChecks = 0
+        let (errRC, errVal) = try DiagnosticLog.retryOnEINTR(
+            isCancelled: {
+                errChecks += 1
+                return false
+            },
+            {
+                errAttempts += 1
+                return errAttempts == 1 ? (-1, EINTR) : (-1, EACCES)
+            }
+        )
+        XCTAssertEqual(errAttempts, 2)
+        XCTAssertEqual(errChecks, 2)
+        XCTAssertEqual(errRC, -1)
+        XCTAssertEqual(errVal, EACCES)
+    }
 }

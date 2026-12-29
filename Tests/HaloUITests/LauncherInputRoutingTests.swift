@@ -133,6 +133,87 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
     }
 
+    func test_summonGate_suppressesSilentlyWhileCapturingHotkeyAndPreservesDefaultFalse() {
+        let whitelist: Set<String> = ["com.microsoft.VSCode"]
+
+        // Default `isCapturingHotkey` stays false (allow non-modal/non-menu).
+        XCTAssertFalse(
+            LauncherSummonGate.shouldSuppressSummon(
+                hasModalWindow: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false
+            )
+        )
+        XCTAssertFalse(
+            LauncherSummonGate.shouldSuppressSummon(
+                hasModalWindow: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                isCapturingHotkey: false
+            )
+        )
+
+        // When `isCapturingHotkey == true`, `shouldSuppressSummon` is always true across all 8 base combinations.
+        for modal in [false, true] {
+            for profileMenu in [false, true] {
+                for gridContextMenu in [false, true] {
+                    XCTAssertTrue(
+                        LauncherSummonGate.shouldSuppressSummon(
+                            hasModalWindow: modal,
+                            isProfileMenuOpen: profileMenu,
+                            isGridContextMenuOpen: gridContextMenu,
+                            isCapturingHotkey: true
+                        ),
+                        "Expected suppression while capturing hotkey for modal=\(modal) profileMenu=\(profileMenu) gridContextMenu=\(gridContextMenu)"
+                    )
+                }
+            }
+        }
+
+        // `evaluate` returns `.suppressSilently` while capturing hotkey even if frontmost is whitelisted, self, or non-whitelisted.
+        for frontmost: String? in [nil, "com.apple.Safari", "com.halo.launcher", "com.microsoft.VSCode"] {
+            XCTAssertEqual(
+                LauncherSummonGate.evaluate(
+                    hasModalWindow: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    frontmostBundleID: frontmost,
+                    selfBundleID: "com.halo.launcher",
+                    whitelist: whitelist,
+                    isCapturingHotkey: true
+                ),
+                .suppressSilently,
+                "Expected .suppressSilently during hotkey capture for frontmost \(String(describing: frontmost))"
+            )
+        }
+
+        // Explicit `isCapturingHotkey: false` preserves whitelist suppression and normal allow behavior.
+        XCTAssertEqual(
+            LauncherSummonGate.evaluate(
+                hasModalWindow: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                frontmostBundleID: "com.microsoft.VSCode",
+                selfBundleID: "com.halo.launcher",
+                whitelist: whitelist,
+                isCapturingHotkey: false
+            ),
+            .suppressWhitelisted(bundleID: "com.microsoft.VSCode")
+        )
+        XCTAssertEqual(
+            LauncherSummonGate.evaluate(
+                hasModalWindow: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                frontmostBundleID: "com.apple.Safari",
+                selfBundleID: "com.halo.launcher",
+                whitelist: whitelist,
+                isCapturingHotkey: false
+            ),
+            .allow
+        )
+    }
+
     // MARK: - LauncherLocalClickDismissPolicy
 
     func test_localClickDismiss_returnsTrueForSecondaryHaloWindowWhileVisible() {

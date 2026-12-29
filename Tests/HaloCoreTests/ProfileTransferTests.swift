@@ -2918,10 +2918,27 @@ final class ProfileTransferTests: XCTestCase {
         }
 
         // Mid-multi-chunk cancellation (> 64 KiB read buffer): allow entry, open,
-        // and first chunk read, then cancel before the second chunk iteration.
+        // fstat, and first chunk read, then cancel before the second chunk iteration.
         let multiChunkURL = dir.appendingPathComponent("multi-chunk-cancel.haloprofile")
         let payload = Data((0..<(192 * 1024)).map { UInt8($0 & 0xFF) })
         try payload.write(to: multiChunkURL)
+
+        // Cancellation right before fstat (after open succeeds) throws CancellationError.
+        var fstatChecks = 0
+        XCTAssertThrowsError(
+            try ProfileTransfer.readBoundedImportFile(
+                at: multiChunkURL,
+                maxBytes: payload.count,
+                isCancelled: {
+                    fstatChecks += 1
+                    // 1: entry, 2: open, 3: fstat -> cancel
+                    return fstatChecks >= 3
+                }
+            )
+        ) { error in
+            XCTAssertTrue(error is CancellationError, "Expected pre-fstat CancellationError, got \(error)")
+        }
+        XCTAssertEqual(fstatChecks, 3)
 
         var checks = 0
         XCTAssertThrowsError(
@@ -2930,14 +2947,14 @@ final class ProfileTransferTests: XCTestCase {
                 maxBytes: payload.count,
                 isCancelled: {
                     checks += 1
-                    // 1: entry, 2: open loop, 3: first read chunk, 4: second read chunk -> cancel
-                    return checks >= 4
+                    // 1: entry, 2: open, 3: fstat, 4: first read chunk, 5: second read chunk -> cancel
+                    return checks >= 5
                 }
             )
         ) { error in
             XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
         }
-        XCTAssertEqual(checks, 4)
+        XCTAssertEqual(checks, 5)
     }
 
     // MARK: - Bidirectional /private home folding for openFolder export

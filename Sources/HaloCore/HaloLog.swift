@@ -168,14 +168,19 @@ final class LogFile: @unchecked Sendable {
 
     private static func openExistingDirectoryNoFollow(_ directory: URL) -> (fd: Int32, err: Int32) {
         let path = normalizedNoFollowPath(directory)
-        let (dirfd, openErr): (Int32, Int32) = path.withCString { cPath in
-            let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-            return (opened, opened < 0 ? errno : 0)
+        let (dirfd, openErr) = path.withCString { cPath in
+            DiagnosticLog.retryOnEINTR {
+                let opened = Darwin.open(cPath, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         guard dirfd >= 0 else { return (-1, openErr) }
         var st = stat()
-        if Darwin.fstat(dirfd, &st) != 0 {
-            let statErr = errno
+        let (statRC, statErr) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fstat(dirfd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        if statRC != 0 {
             _ = Darwin.close(dirfd)
             return (-1, statErr)
         }
@@ -193,15 +198,18 @@ final class LogFile: @unchecked Sendable {
         let parentURL = url.deletingLastPathComponent()
 
         func openLogFile(in dirfd: Int32) -> (fd: Int32, err: Int32) {
-            filename.withCString { cName in
-                let opened = Darwin.openat(
-                    dirfd,
-                    cName,
-                    O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
-                    mode_t(0o600)
-                )
-                return (opened, opened < 0 ? errno : 0)
+            let (fd, err) = filename.withCString { cName in
+                DiagnosticLog.retryOnEINTR {
+                    let opened = Darwin.openat(
+                        dirfd,
+                        cName,
+                        O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
+                        mode_t(0o600)
+                    )
+                    return (opened, opened < 0 ? errno : 0)
+                }
             }
+            return (fd, err)
         }
 
         var (dirfd, dirErr) = Self.openExistingDirectoryNoFollow(parentURL)
@@ -240,12 +248,19 @@ final class LogFile: @unchecked Sendable {
         defer { _ = Darwin.close(fd) }
 
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
+        let (statRC, _) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fstat(fd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard statRC == 0,
               (st.st_mode & S_IFMT) == S_IFREG
         else { return }
 
         if (st.st_mode & 0o777) != 0o600 {
-            _ = Darwin.fchmod(fd, mode_t(0o600))
+            _ = DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.fchmod(fd, mode_t(0o600))
+                return (rc, rc < 0 ? errno : 0)
+            }
         }
 
         data.withUnsafeBytes { rawBuffer in
@@ -279,19 +294,24 @@ final class LogFile: @unchecked Sendable {
         defer { _ = Darwin.close(dirfd) }
 
         var currentStat = stat()
-        let currentOK = filename.withCString { cName in
-            Darwin.fstatat(dirfd, cName, &currentStat, AT_SYMLINK_NOFOLLOW) == 0
+        let (currentRC, _) = filename.withCString { cName in
+            DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.fstatat(dirfd, cName, &currentStat, AT_SYMLINK_NOFOLLOW)
+                return (rc, rc < 0 ? errno : 0)
+            }
         }
-        guard currentOK,
+        guard currentRC == 0,
               (currentStat.st_mode & S_IFMT) == S_IFREG,
               currentStat.st_size >= 0,
               UInt64(currentStat.st_size) > maxBytes
         else { return }
 
         var rotatedStat = stat()
-        let (rotatedResult, rotatedErr): (Int32, Int32) = rotatedName.withCString { cName in
-            let rc = Darwin.fstatat(dirfd, cName, &rotatedStat, AT_SYMLINK_NOFOLLOW)
-            return (rc, rc < 0 ? errno : 0)
+        let (rotatedResult, rotatedErr) = rotatedName.withCString { cName in
+            DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.fstatat(dirfd, cName, &rotatedStat, AT_SYMLINK_NOFOLLOW)
+                return (rc, rc < 0 ? errno : 0)
+            }
         }
         if rotatedResult == 0 {
             guard (rotatedStat.st_mode & S_IFMT) == S_IFREG else { return }
@@ -305,7 +325,10 @@ final class LogFile: @unchecked Sendable {
         // zero recursive-delete hazard).
         _ = filename.withCString { cSrc in
             rotatedName.withCString { cDst in
-                Darwin.renameat(dirfd, cSrc, dirfd, cDst)
+                DiagnosticLog.retryOnEINTR {
+                    let rc = Darwin.renameat(dirfd, cSrc, dirfd, cDst)
+                    return (rc, rc < 0 ? errno : 0)
+                }
             }
         }
     }

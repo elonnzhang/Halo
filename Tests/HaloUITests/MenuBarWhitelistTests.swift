@@ -680,10 +680,39 @@ final class MenuBarWhitelistTests: XCTestCase {
     // MARK: - Modal-session menu validation & guards
 
     func testMenuBarActionPolicyTruthTable() {
+        // Backward-compatible 2-argument default (isCapturingHotkey defaults to false).
         XCTAssertTrue(MenuBarActionPolicy.isActionEnabled(isQuit: false, hasModalWindow: false))
         XCTAssertFalse(MenuBarActionPolicy.isActionEnabled(isQuit: false, hasModalWindow: true))
         XCTAssertTrue(MenuBarActionPolicy.isActionEnabled(isQuit: true, hasModalWindow: false))
         XCTAssertTrue(MenuBarActionPolicy.isActionEnabled(isQuit: true, hasModalWindow: true))
+
+        // Exhaustive 8-case truth table for (isQuit, hasModalWindow, isCapturingHotkey).
+        let cases: [(isQuit: Bool, hasModalWindow: Bool, isCapturingHotkey: Bool, expected: Bool)] = [
+            (false, false, false, true),
+            (false, false, true,  false),
+            (false, true,  false, false),
+            (false, true,  true,  false),
+            (true,  false, false, true),
+            (true,  false, true,  true),
+            (true,  true,  false, true),
+            (true,  true,  true,  true),
+        ]
+        XCTAssertEqual(cases.count, 8)
+        var seen = Set<Int>()
+        for c in cases {
+            let mask = (c.isQuit ? 4 : 0) | (c.hasModalWindow ? 2 : 0) | (c.isCapturingHotkey ? 1 : 0)
+            seen.insert(mask)
+            XCTAssertEqual(
+                MenuBarActionPolicy.isActionEnabled(
+                    isQuit: c.isQuit,
+                    hasModalWindow: c.hasModalWindow,
+                    isCapturingHotkey: c.isCapturingHotkey
+                ),
+                c.expected,
+                "Mismatch for isQuit=\(c.isQuit) hasModalWindow=\(c.hasModalWindow) isCapturingHotkey=\(c.isCapturingHotkey)"
+            )
+        }
+        XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
     }
 
     func testValidateMenuItemDisablesNonQuitItemsDuringModalAndRestoresAfter() throws {
@@ -844,6 +873,128 @@ final class MenuBarWhitelistTests: XCTestCase {
         try trigger(guarded.practiceItem)
         try trigger(guarded.settingsItem)
         try trigger(guarded.quitItem)
+
+        XCTAssertEqual(summonCalls, 1)
+        XCTAssertEqual(focusToggles, [figma.bundleID])
+        XCTAssertEqual(profileSelections, [homeID])
+        XCTAssertEqual(sceneCalls, 1)
+        XCTAssertEqual(presenterCalls, 1)
+        XCTAssertEqual(studioCalls, 1)
+        XCTAssertEqual(practiceCalls, 1)
+        XCTAssertEqual(settingsCalls, 1)
+        XCTAssertEqual(quitCalls, 2)
+    }
+
+    func testValidateAndDirectActionsBlockedDuringHotkeyCaptureExceptQuit() throws {
+        var summonCalls = 0
+        var settingsCalls = 0
+        var profileSelections: [UUID] = []
+        var focusToggles: [String] = []
+        var sceneCalls = 0
+        var presenterCalls = 0
+        var studioCalls = 0
+        var practiceCalls = 0
+        var quitCalls = 0
+        var capturing = true
+
+        let guarded = MenuBarController(
+            onSummon: { summonCalls += 1 },
+            onSettings: { settingsCalls += 1 },
+            onProfileSelect: { profileSelections.append($0) },
+            onToggleSuppressFocusApp: { focusToggles.append($0) },
+            onLaunchActiveScene: { sceneCalls += 1 },
+            onTogglePresenterMode: { presenterCalls += 1 },
+            onOpenStudio: { studioCalls += 1 },
+            onOpenPractice: { practiceCalls += 1 },
+            onQuit: { quitCalls += 1 }
+        )
+        defer { guarded.teardown() }
+        guarded.hasModalWindowOverride = { false }
+        guarded.isCapturingHotkey = { capturing }
+        guarded.setFocusApp(figma)
+        guarded.setLaunchScene(profileName: "Work", hasPinnedApps: true)
+        let workID = UUID()
+        let homeID = UUID()
+        guarded.setProfiles([
+            (id: workID, name: "Work", isActive: true),
+            (id: homeID, name: "Home", isActive: false),
+        ])
+
+        let nonQuitItems = [
+            guarded.summonItem,
+            guarded.focusToggleItem,
+            guarded.launchSceneItem,
+            guarded.presenterModeItem,
+            guarded.studioItem,
+            guarded.practiceItem,
+            guarded.settingsItem,
+        ] + guarded.profileMenu.items
+
+        guarded.menu.update()
+        guarded.profileMenu.update()
+
+        for item in nonQuitItems {
+            let validator = try XCTUnwrap(item.target as? NSMenuItemValidation)
+            XCTAssertFalse(validator.validateMenuItem(item), "expected \(item.title) disabled during hotkey capture")
+            XCTAssertFalse(item.isEnabled)
+        }
+        let quitValidator = try XCTUnwrap(guarded.quitItem.target as? NSMenuItemValidation)
+        XCTAssertTrue(quitValidator.validateMenuItem(guarded.quitItem))
+        XCTAssertTrue(guarded.quitItem.isEnabled)
+
+        func trigger(_ item: NSMenuItem) throws {
+            let target = try XCTUnwrap(item.target as? NSObject)
+            let action = try XCTUnwrap(item.action)
+            target.perform(action, with: item)
+        }
+
+        for item in [
+            guarded.summonItem,
+            guarded.focusToggleItem,
+            try XCTUnwrap(guarded.profileMenu.items.last),
+            guarded.launchSceneItem,
+            guarded.presenterModeItem,
+            guarded.studioItem,
+            guarded.practiceItem,
+            guarded.settingsItem,
+            guarded.quitItem,
+        ] {
+            try trigger(item)
+        }
+
+        XCTAssertEqual(summonCalls, 0)
+        XCTAssertEqual(focusToggles, [])
+        XCTAssertEqual(profileSelections, [])
+        XCTAssertEqual(sceneCalls, 0)
+        XCTAssertEqual(presenterCalls, 0)
+        XCTAssertEqual(studioCalls, 0)
+        XCTAssertEqual(practiceCalls, 0)
+        XCTAssertEqual(settingsCalls, 0)
+        XCTAssertEqual(quitCalls, 1, "Quit Halo must remain callable during hotkey capture")
+
+        capturing = false
+        guarded.menu.update()
+        guarded.profileMenu.update()
+
+        for item in nonQuitItems + [guarded.quitItem] {
+            let validator = try XCTUnwrap(item.target as? NSMenuItemValidation)
+            XCTAssertTrue(validator.validateMenuItem(item), "expected \(item.title) re-enabled after hotkey capture")
+            XCTAssertTrue(item.isEnabled)
+        }
+
+        for item in [
+            guarded.summonItem,
+            guarded.focusToggleItem,
+            try XCTUnwrap(guarded.profileMenu.items.last),
+            guarded.launchSceneItem,
+            guarded.presenterModeItem,
+            guarded.studioItem,
+            guarded.practiceItem,
+            guarded.settingsItem,
+            guarded.quitItem,
+        ] {
+            try trigger(item)
+        }
 
         XCTAssertEqual(summonCalls, 1)
         XCTAssertEqual(focusToggles, [figma.bundleID])

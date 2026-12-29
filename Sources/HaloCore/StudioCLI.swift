@@ -508,7 +508,12 @@ public enum StudioCLI {
 
         try Task.checkCancellation()
         try writePrivateFile(schema, to: workspace.schemaFile)
-        _ = Darwin.unlink(workspace.outputFile.path)
+        _ = workspace.outputFile.path.withCString { cPath in
+            DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.unlink(cPath)
+                return (rc, rc < 0 ? errno : 0)
+            }
+        }
 
         let outcome = try await runSandboxedProcess(
             executablePath: executablePath,
@@ -616,7 +621,12 @@ public enum StudioCLI {
         }
 
         try Task.checkCancellation()
-        _ = Darwin.unlink(workspace.imageOutputFile.path)
+        _ = workspace.imageOutputFile.path.withCString { cPath in
+            DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.unlink(cPath)
+                return (rc, rc < 0 ? errno : 0)
+            }
+        }
 
         // Prefer private `--prompt-file` when supported by the binary; otherwise pass the user's
         // image prompt directly as a process argument (`-p` / `--prompt`), never through a shell.
@@ -992,7 +1002,13 @@ public enum StudioCLI {
             }
 
             var st = stat()
-            return Darwin.lstat(file, &st) == 0
+            let (lstatRC, _) = file.withCString { cPath in
+                DiagnosticLog.retryOnEINTR {
+                    let rc = Darwin.lstat(cPath, &st)
+                    return (rc, rc < 0 ? errno : 0)
+                }
+            }
+            return lstatRC == 0
                 && (st.st_mode & S_IFMT) == S_IFREG
                 && st.st_size > 0
         }
@@ -1314,7 +1330,13 @@ public enum StudioCLI {
             }
         }
         var st = stat()
-        guard Darwin.lstat(standardizedRoot.path, &st) == 0,
+        let (lstatRC, _) = standardizedRoot.path.withCString { cPath in
+            DiagnosticLog.retryOnEINTR {
+                let rc = Darwin.lstat(cPath, &st)
+                return (rc, rc < 0 ? errno : 0)
+            }
+        }
+        guard lstatRC == 0,
               (st.st_mode & S_IFMT) == S_IFDIR
         else {
             return
@@ -1347,9 +1369,11 @@ public enum StudioCLI {
         maxBytes: Int,
         invalidFileError: StudioCLIError
     ) throws -> BoundedFileResult {
-        let (fd, openErr): (Int32, Int32) = url.path.withCString { cPath in
-            let opened = Darwin.open(cPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            return (opened, opened < 0 ? errno : 0)
+        let (fd, openErr) = url.path.withCString { cPath in
+            DiagnosticLog.retryOnEINTR {
+                let opened = Darwin.open(cPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                return (opened, opened < 0 ? errno : 0)
+            }
         }
         if fd < 0 {
             if openErr == ENOENT { return .missing }
@@ -1358,7 +1382,11 @@ public enum StudioCLI {
         defer { _ = Darwin.close(fd) }
 
         var st = stat()
-        guard Darwin.fstat(fd, &st) == 0,
+        let (statRC, _) = DiagnosticLog.retryOnEINTR {
+            let rc = Darwin.fstat(fd, &st)
+            return (rc, rc < 0 ? errno : 0)
+        }
+        guard statRC == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_nlink == 1
         else {
@@ -1773,7 +1801,12 @@ public enum StudioCLI {
 
             // Handle immediate exit before the process source was armed, without reaping early.
             var si = siginfo_t()
-            if Darwin.waitid(P_PID, id_t(pid), &si, WEXITED | WNOHANG | WNOWAIT) == 0, si.si_pid == pid {
+            let (waitRC, _) = DiagnosticLog.retryOnEINTR {
+                si = siginfo_t()
+                let rc = Darwin.waitid(P_PID, id_t(pid), &si, WEXITED | WNOHANG | WNOWAIT)
+                return (rc, rc < 0 ? errno : 0)
+            }
+            if waitRC == 0, si.si_pid == pid {
                 onChildExitedOnQueue()
             }
         }
