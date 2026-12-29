@@ -129,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sceneLaunchFallbackGeneration: UInt = 0
     private var sceneLaunchTask: Task<Void, Never>?
     private var slotIconWarmupTask: Task<Void, Never>?
+    private var slotWarmupGeneration: UInt64 = 0
     private var inFlightIconWarmupTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
     private var allWarmupTask: Task<Void, Never>?
     private var systemSuspendState = SystemSuspendState()
@@ -511,8 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
         NSWorkspaceActionRuntime.cancelPendingKeystrokes()
-        slotIconWarmupTask?.cancel()
-        slotIconWarmupTask = nil
+        cancelSlotIconWarmup()
         cancelAllIconWarmupTasks()
         artworkLoad?.cancel()
         artworkLoad = nil
@@ -1451,8 +1451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         allWarmupTask?.cancel()
         allWarmupTask = nil
         cancelPendingRunningIDsPrefetch()
-        slotIconWarmupTask?.cancel()
-        slotIconWarmupTask = nil
+        cancelSlotIconWarmup()
         cancelAllIconWarmupTasks()
         if artworkLoad != nil {
             artworkLoad?.cancel()
@@ -1889,7 +1888,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             || prefs.profiles.contains { $0.slotSource == .runningDockApps }
         let runningAppsSnapshot = needsRunningScan ? NSWorkspace.shared.runningApplications : nil
         let runningDockBundleIDs = runningAppsSnapshot.map { Self.orderedRunningDockBundleIDs(from: $0) } ?? []
-        let snapshot = wheelSnapshot(runningDockBundleIDs: runningDockBundleIDs)
+        let snapshot = wheelSnapshot(
+            runningDockBundleIDs: runningDockBundleIDs,
+            cachedColorsOnly: true
+        )
         let displayN = snapshot.displaySlotCount
 
         if state.slotCount != displayN {
@@ -1927,9 +1929,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.reconcileSelectionAndArcAfterSlotUpdate()
 
-        // Pre-warm any cold wheel slot icons off-main (for example slots with
-        // manual `identityOverride` that skipped `icon(for:)` during color
-        // extraction) so the next summon renders from warm cache.
+        // Pre-warm cold wheel slot icons and uncached OKLCH identity colours
+        // off-main so `refreshSlotsBody()` never blocks `@MainActor` with
+        // synchronous icon decoding or dominant-colour extraction.
+        let missingColorBundleIDs = WheelSlotColorWarmupPolicy.missingColorBundleIDs(
+            in: snapshot,
+            identityOverrides: prefs.activeProfile.identityOverrides,
+            isCached: { self.hasCachedIdentityColor(for: $0) }
+        )
         var seenCold: Set<String> = []
         var coldSlotBundleIDs: [String] = []
         for slot in state.slots {
@@ -1940,18 +1947,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             else { continue }
             coldSlotBundleIDs.append(bid)
         }
-        slotIconWarmupTask?.cancel()
-        if coldSlotBundleIDs.isEmpty
-            || !LauncherSuspendPolicy.shouldStartIconWarmup(isSystemSuspended: isSystemSuspended) {
-            slotIconWarmupTask = nil
-        } else {
-            slotIconWarmupTask = Task.detached(priority: .utility) {
-                for bid in coldSlotBundleIDs {
-                    if Task.isCancelled { return }
-                    AppIconResolver.prefetchIcon(bundleID: bid)
+        cancelSlotIconWarmup()
+        if (!coldSlotBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty)
+            && LauncherSuspendPolicy.shouldStartIconWarmup(isSystemSuspended: isSystemSuspended) {
+            let generation = slotWarmupGeneration
+            let targetProfileID = prefs.activeProfileID
+            let targetRunningDockBundleIDs = runningDockBundleIDs
+            let coldIconsToWarm = coldSlotBundleIDs
+            slotIconWarmupTask = Task { @MainActor [weak self] in
+                let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+                    var extracted: [String: IdentityColor?] = [:]
+                    if !missingColorBundleIDs.isEmpty {
+                        let extractor = DominantColorExtractor()
+                        extracted.reserveCapacity(missingColorBundleIDs.count)
+                        for bid in missingColorBundleIDs {
+                            if Task.isCancelled { return extracted }
+                            guard let cg = AppIconResolver.cachedCGIcon(for: bid)
+                                ?? AppIconResolver.cgIcon(for: bid)
+                            else { continue }
+                            extracted.updateValue(extractor.extract(from: cg), forKey: bid)
+                        }
+                    }
+                    for bid in coldIconsToWarm {
+                        if Task.isCancelled { return extracted }
+                        if AppIconResolver.cachedIcon(for: bid) == nil {
+                            AppIconResolver.prefetchIcon(bundleID: bid)
+                        }
+                    }
+                    return extracted
+                }
+                let extracted = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard let self,
+                      !Task.isCancelled,
+                      self.slotWarmupGeneration == generation,
+                      !self.isSystemSuspended
+                else { return }
+                self.slotIconWarmupTask = nil
+                guard !extracted.isEmpty else { return }
+                self.seedIdentityColorCache(extracted)
+                guard !self.state.isGridMode,
+                      self.prefs.activeProfileID == targetProfileID
+                else { return }
+                let refreshed = self.wheelSnapshot(
+                    runningDockBundleIDs: targetRunningDockBundleIDs,
+                    cachedColorsOnly: true
+                )
+                let currentSlots = self.state.slots.map {
+                    WheelSlotColorWarmupPolicy.SlotColorState(
+                        slotID: $0.id,
+                        bundleID: $0.app?.bundleID,
+                        identityColor: $0.identityColor
+                    )
+                }
+                let updates = WheelSlotColorWarmupPolicy.resolvedColorUpdates(
+                    currentSlots: currentSlots,
+                    refreshedSnapshot: refreshed
+                )
+                guard !updates.isEmpty else { return }
+                var patchedSlots = self.state.slots
+                var changed = false
+                for idx in patchedSlots.indices {
+                    if let updatedColor = updates[patchedSlots[idx].id],
+                       patchedSlots[idx].identityColor != updatedColor {
+                        patchedSlots[idx].identityColor = updatedColor
+                        changed = true
+                    }
+                }
+                if changed {
+                    self.state.slots = patchedSlots
                 }
             }
         }
+    }
+
+    private func cancelSlotIconWarmup() {
+        slotWarmupGeneration &+= 1
+        slotIconWarmupTask?.cancel()
+        slotIconWarmupTask = nil
     }
 
     private func cancelAllIconWarmupTasks() {

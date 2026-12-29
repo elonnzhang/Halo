@@ -45,19 +45,52 @@ public final class HaloState: ObservableObject {
     private var activeArcOriginSlotIndex: Int?
     /// Which chip (0..3) is currently hovered while an arc is up.
     /// `nil` = cursor is not on any chip.
-    /// Chip hover and keyboard window focus are mutually exclusive: a
-    /// non-nil chip clears `arcSelectedWindowIndex`.
+    /// Chip hover, pointer window hover, and keyboard window focus are
+    /// mutually exclusive: a non-nil chip clears both `arcSelectedWindowIndex`
+    /// and `arcHoverWindowIndex`.
     @Published public var arcHoverChip: Int? {
         didSet {
-            if arcHoverChip != nil, arcSelectedWindowIndex != nil {
-                arcSelectedWindowIndex = nil
+            if arcHoverChip != nil {
+                if arcSelectedWindowIndex != nil {
+                    arcSelectedWindowIndex = nil
+                }
+                if arcHoverWindowIndex != nil {
+                    arcHoverWindowIndex = nil
+                }
+            }
+        }
+    }
+    /// Pointer-hovered window capsule, indexing the displayed windows
+    /// `0..<min(activeArc.windows.count, WindowSwitcher.maxDisplayedWindows)`.
+    /// `nil` = cursor is not on any window capsule. Mutually exclusive with
+    /// `arcHoverChip` and `arcSelectedWindowIndex`.
+    @Published public var arcHoverWindowIndex: Int? {
+        didSet {
+            if arcHoverWindowIndex != nil {
+                if arcHoverChip != nil {
+                    arcHoverChip = nil
+                }
+                if arcSelectedWindowIndex != nil {
+                    arcSelectedWindowIndex = nil
+                }
             }
         }
     }
     /// Keyboard-focused window capsule (`↑`/`↓`), indexing the displayed
     /// windows `0..<min(activeArc.windows.count, WindowSwitcher.maxDisplayedWindows)`.
     /// `nil` = no capsule focused.
-    @Published public var arcSelectedWindowIndex: Int?
+    @Published public var arcSelectedWindowIndex: Int? {
+        didSet {
+            if arcSelectedWindowIndex != nil, arcHoverWindowIndex != nil {
+                arcHoverWindowIndex = nil
+            }
+        }
+    }
+    /// Single source of truth for the currently highlighted Action Arc window
+    /// capsule (keyboard focus or pointer hover).
+    public var activeArcWindowIndex: Int? {
+        arcSelectedWindowIndex ?? arcHoverWindowIndex
+    }
     /// Effective slot count for the current draw. Pulled from
     /// `AppPreferences.slotCount` (the user-configured max, 4...12) by
     /// default, shrinking dynamically down to `apps + 1` (and as low as 1)
@@ -263,6 +296,7 @@ public final class HaloState: ObservableObject {
             hideArc()
         } else {
             arcHoverChip = nil
+            arcHoverWindowIndex = nil
             arcSelectedWindowIndex = nil
         }
         phase = .hovering(next)
@@ -296,6 +330,7 @@ public final class HaloState: ObservableObject {
         activeArcOriginSlotIndex = presented.slotIndex
         activeArc = presented
         arcHoverChip = nil
+        arcHoverWindowIndex = nil
         arcSelectedWindowIndex = nil
     }
 
@@ -341,14 +376,42 @@ public final class HaloState: ObservableObject {
               arc.slotIndex == slotIndex || activeArcOriginSlotIndex == slotIndex,
               arc.windows != windows
         else { return }
-        let selectedWindowID = selectedArcWindow?.id
+        let previousWindows = arc.windows
+        let previousDisplayed = Self.displayedArcWindowCount(previousWindows)
+        let selectedWindowID: Int?
+        if let idx = arcSelectedWindowIndex,
+           previousDisplayed >= 2,
+           (0..<previousDisplayed).contains(idx) {
+            selectedWindowID = previousWindows[idx].id
+        } else {
+            selectedWindowID = nil
+        }
+        let hoveredWindowID: Int?
+        if let idx = arcHoverWindowIndex,
+           previousDisplayed >= 2,
+           (0..<previousDisplayed).contains(idx) {
+            hoveredWindowID = previousWindows[idx].id
+        } else {
+            hoveredWindowID = nil
+        }
         activeArc?.windows = windows
-        if let selectedWindowID {
-            let displayed = Self.displayedArcWindowCount(windows)
+        let displayed = Self.displayedArcWindowCount(windows)
+        if arcSelectedWindowIndex != nil {
             if displayed < 2 {
                 arcSelectedWindowIndex = nil
-            } else {
+            } else if let selectedWindowID {
                 arcSelectedWindowIndex = windows.prefix(displayed).firstIndex { $0.id == selectedWindowID }
+            } else {
+                arcSelectedWindowIndex = nil
+            }
+        }
+        if arcHoverWindowIndex != nil {
+            if displayed < 2 {
+                arcHoverWindowIndex = nil
+            } else if let hoveredWindowID {
+                arcHoverWindowIndex = windows.prefix(displayed).firstIndex { $0.id == hoveredWindowID }
+            } else {
+                arcHoverWindowIndex = nil
             }
         }
     }
@@ -359,6 +422,7 @@ public final class HaloState: ObservableObject {
         activeArcOriginSlotIndex = nil
         activeArc = nil
         arcHoverChip = nil
+        arcHoverWindowIndex = nil
         arcSelectedWindowIndex = nil
     }
 
@@ -384,9 +448,10 @@ public final class HaloState: ObservableObject {
                     updated.windows = arc.windows
                     updated.onSelectWindow = arc.onSelectWindow
                     activeArc = updated
-                    // The arc chips relocated to a new bearing, so the pointer
-                    // is no longer over the previously hovered chip.
+                    // The arc chips and window shelf relocated to a new bearing, so
+                    // the pointer is no longer over the previously hovered target.
                     arcHoverChip = nil
+                    arcHoverWindowIndex = nil
                     switch phase {
                     case .hovering(let idx) where idx == arc.slotIndex:
                         phase = .hovering(newSlotID)
@@ -399,6 +464,8 @@ public final class HaloState: ObservableObject {
                     hideArc()
                 }
             }
+        } else if arcHoverWindowIndex != nil {
+            arcHoverWindowIndex = nil
         }
 
         switch phase {
@@ -414,11 +481,14 @@ public final class HaloState: ObservableObject {
         }
     }
 
-    /// The window capsule currently focused by the keyboard, if any.
+    /// The window capsule currently focused by keyboard (`↑`/`↓`) or hovered
+    /// by the pointer, if any.
     public var selectedArcWindow: AppWindowSummary? {
-        guard let arc = activeArc,
-              let index = arcSelectedWindowIndex,
-              (0..<Self.displayedArcWindowCount(arc.windows)).contains(index)
+        guard let arc = activeArc else { return nil }
+        let displayed = Self.displayedArcWindowCount(arc.windows)
+        guard displayed >= 2,
+              let index = activeArcWindowIndex,
+              (0..<displayed).contains(index)
         else { return nil }
         return arc.windows[index]
     }
@@ -441,6 +511,7 @@ public final class HaloState: ObservableObject {
             next = delta >= 0 ? 0 : displayed - 1
         }
         arcHoverChip = nil
+        arcHoverWindowIndex = nil
         arcSelectedWindowIndex = next
         inputSelectionGeneration &+= 1
         SoundEffectPlayer.shared.play(.slide)
@@ -452,19 +523,44 @@ public final class HaloState: ObservableObject {
         min(windows.count, WindowSwitcher.maxDisplayedWindows)
     }
 
-    /// Updates `arcHoverChip` from the pointer while respecting keyboard
-    /// window-capsule focus and keyboard/scroll slot selection: a parked cursor
-    /// (`pointerMoved == false`) leaves keyboard/scroll ownership untouched,
-    /// whereas real pointer movement releases keyboard/scroll focus even when
-    /// the cursor isn't over a chip.
-    public func updateArcPointer(chip: Int?, pointerMoved: Bool) {
+    /// Updates `arcHoverChip` / `arcHoverWindowIndex` from the pointer while
+    /// respecting keyboard window-capsule focus and keyboard/scroll slot
+    /// selection: a parked cursor (`pointerMoved == false`) leaves keyboard /
+    /// scroll ownership untouched, whereas real pointer movement releases
+    /// keyboard/scroll focus even when the cursor isn't over a chip or capsule.
+    public func updateArcPointer(
+        chip: Int?,
+        windowIndex: Int? = nil,
+        pointerMoved: Bool
+    ) {
         if arcSelectedWindowIndex != nil || inputOwnsSelection {
             guard pointerMoved else { return }
             arcSelectedWindowIndex = nil
             inputOwnsSelection = false
         }
-        if arcHoverChip != chip {
-            arcHoverChip = chip
+        if let chip {
+            if arcHoverChip != chip {
+                arcHoverChip = chip
+            } else if arcHoverWindowIndex != nil {
+                arcHoverWindowIndex = nil
+            }
+        } else {
+            if arcHoverChip != nil {
+                arcHoverChip = nil
+            }
+            let validWindowIndex: Int?
+            if let windowIndex,
+               let arc = activeArc {
+                let displayed = Self.displayedArcWindowCount(arc.windows)
+                validWindowIndex = (displayed >= 2 && (0..<displayed).contains(windowIndex))
+                    ? windowIndex
+                    : nil
+            } else {
+                validWindowIndex = nil
+            }
+            if arcHoverWindowIndex != validWindowIndex {
+                arcHoverWindowIndex = validWindowIndex
+            }
         }
     }
 

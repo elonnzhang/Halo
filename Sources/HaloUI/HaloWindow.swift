@@ -72,6 +72,7 @@ public final class HaloWindow {
     private var hapticPhaseObserver: AnyCancellable?
     private var hapticArcObserver: AnyCancellable?
     private var hapticArcChipObserver: AnyCancellable?
+    private var hapticArcWindowObserver: AnyCancellable?
     /// Last hovered slot reported to haptics, so `hovering → previewing`
     /// transitions on the same slot don't double-tick.
     private var lastHapticSlot: Int?
@@ -81,6 +82,8 @@ public final class HaloWindow {
     private var lastHapticArcBundleID: String?
     /// Last hovered Action Arc chip that produced a `selectionTick()`.
     private var lastHapticArcChip: Int?
+    /// Last hovered Action Arc window capsule that produced a `selectionTick()`.
+    private var lastHapticArcWindow: Int?
     internal private(set) var isBackdropPresented = false
     internal private(set) var panelFrameUpdateCount = 0
     internal var hasActiveDismissDeadlineTask: Bool {
@@ -308,6 +311,13 @@ public final class HaloWindow {
                     self?.handleHapticArcChip(chip)
                 }
             }
+        self.hapticArcWindowObserver = state.$arcHoverWindowIndex
+            .removeDuplicates()
+            .sink { [weak self] windowIndex in
+                MainActor.assumeIsolated {
+                    self?.handleHapticArcWindow(windowIndex)
+                }
+            }
 
         self.screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -390,6 +400,16 @@ public final class HaloWindow {
         }
         guard chip != lastHapticArcChip else { return }
         lastHapticArcChip = chip
+        HapticFeedback.selectionTick()
+    }
+
+    private func handleHapticArcWindow(_ windowIndex: Int?) {
+        guard let windowIndex else {
+            lastHapticArcWindow = nil
+            return
+        }
+        guard windowIndex != lastHapticArcWindow else { return }
+        lastHapticArcWindow = windowIndex
         HapticFeedback.selectionTick()
     }
 
@@ -838,6 +858,7 @@ public final class HaloWindow {
         )
 
         let layout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
+        let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
 
         // A parked cursor must not undo a slot or window capsule chosen with
         // the wheel or arrow keys; only real movement hands the highlight back
@@ -848,10 +869,11 @@ public final class HaloWindow {
             generation: state.inputSelectionGeneration
         )
 
-        // Arc active: hit-test chips first. Chips sit outside the wheel's
-        // reach radius and would never register on the slot path. A parked
-        // cursor leaves keyboard window-capsule focus intact; real pointer
-        // movement hands focus back to the pointer even off-chip.
+        // Arc active: hit-test chips first, then window capsules. Both sit
+        // outside the wheel's arc-mode reach radius and would never register
+        // on the slot path. A parked cursor leaves keyboard window-capsule
+        // focus intact; real pointer movement hands focus back to the pointer
+        // even off-chip/off-capsule.
         if let arc = state.activeArc {
             let chipIdx = ActionArcGeometry.chipIndex(
                 forCenteredPoint: centered,
@@ -859,12 +881,38 @@ public final class HaloWindow {
                 layout: layout,
                 chipCount: arc.chips.count
             )
-            state.updateArcPointer(chip: chipIdx, pointerMoved: pointerMoved)
-            // The slot fall-through below still runs intentionally: we want
-            // the underlying slot to stay lit so the user knows which slot
-            // the arc belongs to. Chip hover and slot hover coexist; commit
-            // dispatch in AppDelegate gives the chip priority when both
-            // are set.
+            let windowIdx: Int?
+            if chipIdx == nil && arc.windows.count >= 2 {
+                let angle = layout.bearingRadians(forSlot: arc.slotIndex)
+                let discRadius = layout.visibleOuterRadius
+                let chipCenters = (0..<arc.chips.count).map {
+                    ActionArcGeometry.chipCenter(
+                        chipIndex: $0,
+                        slotIndex: arc.slotIndex,
+                        layout: layout,
+                        chipCount: arc.chips.count
+                    )
+                }
+                windowIdx = ArcWindowShelfLayout.windowIndex(
+                    forCenteredPoint: centered,
+                    slotAngle: angle,
+                    windowCount: arc.windows.count,
+                    canvasDiameter: envelopeLayout.totalDiameter,
+                    visibleBounds: state.visibleCanvasBounds,
+                    discRadius: discRadius,
+                    chipCenters: chipCenters
+                )
+            } else {
+                windowIdx = nil
+            }
+            state.updateArcPointer(
+                chip: chipIdx,
+                windowIndex: windowIdx,
+                pointerMoved: pointerMoved
+            )
+            if chipIdx != nil || windowIdx != nil {
+                return
+            }
         }
 
         // outerRadius uses `reachRadius` (0.75× disc) by default so the
@@ -888,7 +936,6 @@ public final class HaloWindow {
         // sector hover" so the wedge releases before the cursor
         // reaches the pill row. Only kicks in when the strip is
         // actually rendered (≥2 profiles).
-        let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
         let inStripCorridor = RadialGeometry.isInProfileStripCorridor(
             centeredPoint: centered,
             edgeAnchor: state.edgeAnchor,

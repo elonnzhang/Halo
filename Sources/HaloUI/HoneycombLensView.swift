@@ -258,9 +258,10 @@ struct HoneycombLensView: View {
     /// inline Canvas micro-label centered at `(center.x, labelY)`. Sanitizes
     /// non-finite and extreme finite inputs, rounds up measured CoreText sizes
     /// with `ceil` (clamped to `maxTextWidth`) to avoid fractional ULP shrink,
-    /// clamps the pill inside `viewportSize` (respecting `topSafeInset` and
-    /// `edgeMargin`) when provided, and centers `textRect` on the final
-    /// `pillRect` so `pillRect.contains(textRect)` always holds.
+    /// clamps the pill inside `viewportSize` (respecting `topSafeInset`,
+    /// `bottomSafeInset`, and `edgeMargin`) when provided, and centers
+    /// `textRect` on the final `pillRect` so `pillRect.contains(textRect)`
+    /// always holds.
     internal static func microLabelRects(
         textSize: CGSize,
         center: CGPoint,
@@ -268,6 +269,7 @@ struct HoneycombLensView: View {
         maxTextWidth: CGFloat = 136,
         viewportSize: CGSize? = nil,
         topSafeInset: CGFloat = 0,
+        bottomSafeInset: CGFloat = 0,
         edgeMargin: CGFloat = 8
     ) -> (pillRect: CGRect, textRect: CGRect) {
         let safeMaxWidth: CGFloat = maxTextWidth.isFinite ? max(0, maxTextWidth) : 136
@@ -300,6 +302,7 @@ struct HoneycombLensView: View {
            viewportSize.height.isFinite, viewportSize.height > 0 {
             let safeMargin: CGFloat = edgeMargin.isFinite ? max(0, edgeMargin) : 8
             let safeTop: CGFloat = topSafeInset.isFinite ? max(0, topSafeInset) : 0
+            let safeBottom: CGFloat = bottomSafeInset.isFinite ? max(0, bottomSafeInset) : 0
 
             let doubleMargin = 2 * safeMargin
             let requiredWidth = pillW + doubleMargin
@@ -312,7 +315,8 @@ struct HoneycombLensView: View {
             }
 
             let minY = min(safeTop + safeMargin, max(0, viewportSize.height - pillH))
-            let maxY = max(minY, viewportSize.height - safeMargin - pillH)
+            let rawMaxY = viewportSize.height - safeBottom - safeMargin - pillH
+            let maxY = max(minY, min(viewportSize.height - pillH, rawMaxY))
             pillY = min(max(pillY, minY), maxY)
         }
 
@@ -834,6 +838,7 @@ private struct HoneycombLensCanvas: View {
                 // Touch low-frequency triggers so SwiftUI invalidates Canvas
                 // on direct input, async icon/color completion, or selection changes.
                 _ = lens.inputRevision
+                _ = lens.zoomBadgePercent
                 _ = gridState.filteredAppsRevision
                 _ = selection.iconCacheRevision
                 _ = selection.identityColorRevision
@@ -1242,13 +1247,18 @@ private struct HoneycombLensCanvas: View {
             let maxLabelTextWidth: CGFloat = 136
             let textSize = resolvedText.measure(in: CGSize(width: maxLabelTextWidth, height: 20))
             let labelY = drawCenter.y + drawSide * 0.5 + (dotAlpha > 0.02 ? dotSize * 2.2 + 11 : 13)
+            let bottomSafeInset = HoneycombGridView.viewportBottomSafeInset(
+                hasSelectionBadge: selection.selectedBundleID != nil,
+                hasZoomBadge: lens.showZoomBadge
+            )
             let (pillRect, textRect) = HoneycombLensView.microLabelRects(
                 textSize: textSize,
                 center: drawCenter,
                 labelY: labelY,
                 maxTextWidth: maxLabelTextWidth,
                 viewportSize: canvasSize,
-                topSafeInset: topSafeInset
+                topSafeInset: topSafeInset,
+                bottomSafeInset: bottomSafeInset
             )
             var labelCtx = context
             labelCtx.opacity = finalAlpha * labelAlpha

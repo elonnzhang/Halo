@@ -1029,6 +1029,36 @@ public enum SettingsHotkeyCapturePolicy {
     }
 }
 
+/// Pure shortcut-gating policy for `SettingsWindowController.handleKeyDown(_:)`
+/// so window-level shortcuts (`⌘1`–`⌘7`, `⌘/` / `⌘?`) never fire while
+/// Settings is unfocused, closed, minimized, system-suspended, obscured by a
+/// sheet, child window, or app-modal session, capturing a hotkey, or editing text.
+public enum SettingsWindowShortcutPolicy {
+    public static func shouldHandleWindowShortcut(
+        isTargetWindow: Bool,
+        isKeyWindow: Bool,
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasAttachedSheet: Bool,
+        hasBlockingChildWindow: Bool,
+        hasModalWindow: Bool,
+        isCapturingHotkey: Bool,
+        isEditingText: Bool
+    ) -> Bool {
+        isTargetWindow
+            && isKeyWindow
+            && isWindowOpen
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasAttachedSheet
+            && !hasBlockingChildWindow
+            && !hasModalWindow
+            && !isCapturingHotkey
+            && !isEditingText
+    }
+}
+
 /// Pure visibility and idle-pause policy helpers for Halo's reusable Settings
 /// window (`isReleasedWhenClosed = false`).
 public enum SettingsWindowVisibilityPolicy {
@@ -1055,6 +1085,22 @@ public enum SettingsWindowVisibilityPolicy {
         isSystemSuspended: Bool = false
     ) -> Bool {
         isWindowOpen && !isMiniaturized && !isSystemSuspended
+    }
+
+    public static func shouldCommitOverflowMetadataWarmup(
+        isTaskCancelled: Bool,
+        isMatchingKey: Bool,
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        !isTaskCancelled
+            && isMatchingKey
+            && shouldRunWarmup(
+                isWindowOpen: isWindowOpen,
+                isMiniaturized: isMiniaturized,
+                isSystemSuspended: isSystemSuspended
+            )
     }
 
     public static func shouldRunDoctorScan(

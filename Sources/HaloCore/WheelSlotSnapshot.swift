@@ -374,3 +374,68 @@ public enum WheelRingPartition {
         }
     }
 }
+
+/// Pure, UI-free policy for warming uncached wheel-slot OKLCH identity colours
+/// off `@MainActor` and patching only changed, still-matching slots in place.
+public enum WheelSlotColorWarmupPolicy {
+    public struct SlotColorState: Equatable, Sendable {
+        public let slotID: Int
+        public let bundleID: String?
+        public let identityColor: IdentityColor
+
+        public init(slotID: Int, bundleID: String?, identityColor: IdentityColor) {
+            self.slotID = slotID
+            self.bundleID = bundleID
+            self.identityColor = identityColor
+        }
+    }
+
+    /// Returns deduplicated, non-empty bundle IDs in slot order whose icon
+    /// identity colour is neither overridden by `identityOverrides` nor
+    /// already cached (`isCached`).
+    public static func missingColorBundleIDs(
+        in snapshot: WheelSlotSnapshot,
+        identityOverrides: [String: IdentityColor],
+        isCached: (String) -> Bool
+    ) -> [String] {
+        var seen: Set<String> = []
+        var missing: [String] = []
+        for slot in snapshot.slots {
+            guard let rawBundleID = slot.app?.bundleID else { continue }
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty,
+                  identityOverrides[bundleID] == nil,
+                  !isCached(bundleID),
+                  seen.insert(bundleID).inserted
+            else { continue }
+            missing.append(bundleID)
+        }
+        return missing
+    }
+
+    /// Compares `currentSlots` against `refreshedSnapshot` and returns only
+    /// `[slotID: IdentityColor]` entries where the slot still holds the same
+    /// bundle ID and its resolved `identityColor` actually changed.
+    public static func resolvedColorUpdates(
+        currentSlots: [SlotColorState],
+        refreshedSnapshot: WheelSlotSnapshot
+    ) -> [Int: IdentityColor] {
+        var refreshedBySlotID: [Int: WheelResolvedSlot] = [:]
+        refreshedBySlotID.reserveCapacity(refreshedSnapshot.slots.count)
+        for slot in refreshedSnapshot.slots {
+            refreshedBySlotID[slot.index] = slot
+        }
+
+        var updates: [Int: IdentityColor] = [:]
+        for current in currentSlots {
+            guard let refreshed = refreshedBySlotID[current.slotID],
+                  let currentBundleID = current.bundleID,
+                  !currentBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  refreshed.app?.bundleID == currentBundleID,
+                  refreshed.identityColor != current.identityColor
+            else { continue }
+            updates[current.slotID] = refreshed.identityColor
+        }
+        return updates
+    }
+}

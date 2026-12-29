@@ -1058,11 +1058,68 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
             size: CGSize(width: outWidth, height: outHeight)
         )
     }
+
+    /// Returns each displayed window capsule rect (up to
+    /// `WindowSwitcher.maxDisplayedWindows`) in centered `y`-up coordinates
+    /// matching `ActionArcView.windowShelf(canvasDiameter:)`.
+    /// Index `0` is the topmost capsule in the vertical stack.
+    internal static func capsuleRects(
+        for shelf: ArcWindowShelfLayout,
+        windowCount: Int
+    ) -> [CGRect] {
+        let displayed = min(max(0, windowCount), WindowSwitcher.maxDisplayedWindows)
+        guard displayed > 0,
+              shelf.center.x.isFinite, shelf.center.y.isFinite,
+              shelf.size.width.isFinite, shelf.size.height.isFinite,
+              shelf.size.width > 0, shelf.size.height > 0
+        else { return [] }
+        let totalStackHeight = stackHeight(windowCount: displayed)
+        let stackTopY = shelf.center.y + totalStackHeight / 2
+        let minX = shelf.center.x - shelf.size.width / 2
+        let stride = capsuleHeight + capsuleSpacing
+        return (0..<displayed).map { index in
+            let topY = stackTopY - CGFloat(index) * stride
+            return CGRect(
+                x: minX,
+                y: topY - capsuleHeight,
+                width: shelf.size.width,
+                height: capsuleHeight
+            )
+        }
+    }
+
+    /// Hit-tests a centered `y`-up point against the rendered window capsules
+    /// for an Action Arc, returning `0..<min(windowCount, WindowSwitcher.maxDisplayedWindows)`
+    /// or `nil` when fewer than 2 windows are displayed or the point is outside.
+    internal static func windowIndex(
+        forCenteredPoint point: CGPoint,
+        slotAngle: Double,
+        windowCount: Int,
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect? = nil,
+        discRadius: CGFloat = 0,
+        chipCenters: [CGPoint] = []
+    ) -> Int? {
+        guard windowCount >= 2,
+              point.x.isFinite, point.y.isFinite
+        else { return nil }
+        let displayed = min(windowCount, WindowSwitcher.maxDisplayedWindows)
+        let shelf = resolve(
+            slotAngle: slotAngle,
+            windowCount: displayed,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds,
+            discRadius: discRadius,
+            chipCenters: chipCenters
+        )
+        let rects = capsuleRects(for: shelf, windowCount: displayed)
+        return rects.firstIndex { $0.contains(point) }
+    }
 }
 
 /// One clickable window capsule. The title is transient display text and
 /// rendered verbatim (never used as a localization key). Pointer hover and
-/// keyboard focus (`isSelected`, `↑`/`↓`) share the same active styling.
+/// keyboard focus share `isSelected` as the single source of highlight truth.
 struct ArcWindowCapsule: View {
     struct ChromeStyle: Equatable, Sendable {
         let borderWidth: CGFloat
@@ -1101,16 +1158,13 @@ struct ArcWindowCapsule: View {
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
-
-    private var isActive: Bool { isHovered || isSelected }
 
     var body: some View {
         let shape = Capsule(style: .circular)
         let style = Self.chromeStyle(
             highContrast: chrome.highContrast,
             reduceTransparency: chrome.reduceTransparency,
-            isSelected: isActive,
+            isSelected: isSelected,
             isMinimized: window.isMinimized
         )
         let label = HStack(spacing: 5) {
@@ -1123,7 +1177,7 @@ struct ArcWindowCapsule: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .foregroundStyle(isActive ? chrome.labelActive : chrome.labelIdle)
+        .foregroundStyle(isSelected ? chrome.labelActive : chrome.labelIdle)
         .opacity(style.foregroundOpacity)
         .padding(.horizontal, 9)
         .frame(height: ArcWindowShelfLayout.capsuleHeight)
@@ -1136,7 +1190,7 @@ struct ArcWindowCapsule: View {
                         .background {
                             ZStack {
                                 shape.fill(chrome.labelPlateFill)
-                                if isActive {
+                                if isSelected {
                                     shape.fill(activeTint)
                                 }
                             }
@@ -1149,7 +1203,7 @@ struct ArcWindowCapsule: View {
                     // (and keep `.glassEffect` tint-free so AppKit offscreen `cacheDisplay`
                     // stays clean). Layer the adaptive tint or High Contrast backing plate
                     // between `label` and `.glassEffect`.
-                    let subtleTint: Color = isActive
+                    let subtleTint: Color = isSelected
                         ? Color.accentColor.opacity(chrome.isDark ? 0.24 : 0.18)
                         : (chrome.isDark
                             ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.22)
@@ -1165,18 +1219,17 @@ struct ArcWindowCapsule: View {
             }
             .overlay(
                 shape.strokeBorder(
-                    isActive ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
+                    isSelected ? Color.accentColor.opacity(0.85) : chrome.labelPlateStroke,
                     lineWidth: style.borderWidth
                 )
             )
-            .shadow(color: isActive ? Color.accentColor.opacity(0.35) : .clear, radius: 5, x: 0, y: 0)
+            .shadow(color: isSelected ? Color.accentColor.opacity(0.35) : .clear, radius: 5, x: 0, y: 0)
             .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
             .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .scaleEffect(isActive && !reduceMotion ? 1.04 : 1.0)
-        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
-        .onHover { isHovered = $0 }
+        .scaleEffect(isSelected && !reduceMotion ? 1.04 : 1.0)
+        .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isSelected)
         .help(Text(verbatim: window.title))
         .accessibilityLabel(Text(verbatim: String(
             format: window.isMinimized

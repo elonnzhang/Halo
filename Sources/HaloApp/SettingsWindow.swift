@@ -214,12 +214,18 @@ final class SettingsWindowController {
         let hasBlockingChildWindow = (window.childWindows ?? []).contains {
             $0.isVisible && !$0.ignoresMouseEvents && $0.canBecomeKey
         }
-        guard event.window === window,
-              window.isKeyWindow,
-              window.attachedSheet == nil,
-              window.sheets.isEmpty,
-              !hasBlockingChildWindow,
-              !(window.firstResponder is KeyCaptureView) else {
+        guard SettingsWindowShortcutPolicy.shouldHandleWindowShortcut(
+            isTargetWindow: event.window === window,
+            isKeyWindow: window.isKeyWindow,
+            isWindowOpen: lifecycle.isOpen,
+            isMiniaturized: lifecycle.isMiniaturized,
+            isSystemSuspended: lifecycle.isSystemSuspended,
+            hasAttachedSheet: window.attachedSheet != nil || !window.sheets.isEmpty,
+            hasBlockingChildWindow: hasBlockingChildWindow,
+            hasModalWindow: NSApp?.modalWindow != nil,
+            isCapturingHotkey: window.firstResponder is KeyCaptureView,
+            isEditingText: window.firstResponder is NSText
+        ) else {
             return event
         }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -853,6 +859,15 @@ struct AppsTab: View {
         )
     }
 
+    private var overflowWarmupKey: OverflowWarmupKey {
+        OverflowWarmupKey(
+            isWindowOpen: isWindowOpen,
+            isWindowMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            overflowPinnedBundleIDs: prefs.overflowPinnedBundleIDs
+        )
+    }
+
     var body: some View {
         let fingerprint = cacheFingerprint
         let snapshot = snapshotCache.current(for: fingerprint) {
@@ -868,12 +883,7 @@ struct AppsTab: View {
             slotBundleIDs: snapshot.slots.compactMap { $0.app?.bundleID },
             identityOverrideKeys: Set(prefs.activeProfile.identityOverrides.keys)
         )
-        let overflowKey = OverflowWarmupKey(
-            isWindowOpen: isWindowOpen,
-            isWindowMiniaturized: isWindowMiniaturized,
-            isSystemSuspended: isSystemSuspended,
-            overflowPinnedBundleIDs: prefs.overflowPinnedBundleIDs
-        )
+        let overflowKey = overflowWarmupKey
         ProfileBar(
             prefs: prefs,
             isWindowOpen: isWindowOpen,
@@ -936,12 +946,7 @@ struct AppsTab: View {
             await warmupAppsTabAsync(for: warmupKey)
         }
         .task(id: overflowKey) {
-            guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
-                isWindowOpen: overflowKey.isWindowOpen,
-                isMiniaturized: overflowKey.isWindowMiniaturized,
-                isSystemSuspended: overflowKey.isSystemSuspended
-            ) else { return }
-            await loadOverflowPinMetadata(for: overflowKey.overflowPinnedBundleIDs)
+            await loadOverflowPinMetadata(for: overflowKey)
         }
         .compatOnChange(of: cacheFingerprint) { newFingerprint in
             guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
@@ -1476,7 +1481,16 @@ struct AppsTab: View {
         }
     }
 
-    private func loadOverflowPinMetadata(for overflowIDs: [String]) async {
+    private func loadOverflowPinMetadata(for key: OverflowWarmupKey) async {
+        guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
+            isWindowOpen: key.isWindowOpen,
+            isMiniaturized: key.isWindowMiniaturized,
+            isSystemSuspended: key.isSystemSuspended
+        ) else { return }
+        inFlightWarmupCount += 1
+        defer { inFlightWarmupCount = max(0, inFlightWarmupCount - 1) }
+
+        let overflowIDs = key.overflowPinnedBundleIDs
         var seen = Set<String>()
         var uniqueIDs: [String] = []
         uniqueIDs.reserveCapacity(overflowIDs.count)
@@ -1545,7 +1559,13 @@ struct AppsTab: View {
         } onCancel: {
             worker.cancel()
         }
-        guard !Task.isCancelled else { return }
+        guard SettingsWindowVisibilityPolicy.shouldCommitOverflowMetadataWarmup(
+            isTaskCancelled: Task.isCancelled,
+            isMatchingKey: key == overflowWarmupKey,
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        ) else { return }
 
         var updated = overflowDisplayNames.filter { activeSet.contains($0.key) }
         for (id, name) in result.names {

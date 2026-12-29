@@ -273,7 +273,7 @@ public struct RadialView: View {
                     isHighContrast: isHighContrast,
                     reduceTransparencyOverride: isReduceTransparency,
                     visibleBounds: state.visibleCanvasBounds,
-                    selectedWindowIndex: state.arcSelectedWindowIndex,
+                    selectedWindowIndex: state.activeArcWindowIndex,
                     onSelectChip: { idx in
                         Self.handleSelectArcChip(idx, on: state)
                     }
@@ -469,6 +469,7 @@ public struct RadialView: View {
                     isInteractive: practice?.interactive ?? true,
                     isPracticeMode: practice != nil,
                     arcChipIndex: { arc in arcChipIndex(atGestureLocation: value.location, for: arc) },
+                    arcWindowIndex: { arc in arcWindowIndex(atGestureLocation: value.location, for: arc) },
                     sectorIndex: { sectorIndex(at: value.location) }
                 )
             }
@@ -478,6 +479,7 @@ public struct RadialView: View {
                     isInteractive: practice?.interactive ?? true,
                     isPracticeMode: practice != nil,
                     arcChipIndex: { arc in arcChipIndex(atGestureLocation: value.location, for: arc) },
+                    arcWindowIndex: { arc in arcWindowIndex(atGestureLocation: value.location, for: arc) },
                     sectorIndex: { sectorIndex(at: value.location) }
                 )
             }
@@ -531,6 +533,7 @@ public struct RadialView: View {
         isInteractive: Bool = true,
         isPracticeMode: Bool = false,
         arcChipIndex: (ActiveArc) -> Int?,
+        arcWindowIndex: (ActiveArc) -> Int? = { _ in nil },
         sectorIndex: () -> Int?
     ) {
         guard isInteractive, state.phase != .hidden else { return }
@@ -538,7 +541,13 @@ public struct RadialView: View {
         if !isPracticeMode, let arc = state.activeArc {
             if let chip = arcChipIndex(arc) {
                 guard arc.chips.indices.contains(chip) else { return }
-                state.updateArcPointer(chip: chip, pointerMoved: true)
+                state.updateArcPointer(chip: chip, windowIndex: nil, pointerMoved: true)
+                return
+            }
+            if let winIdx = arcWindowIndex(arc) {
+                let displayed = min(arc.windows.count, WindowSwitcher.maxDisplayedWindows)
+                guard displayed >= 2, (0..<displayed).contains(winIdx) else { return }
+                state.updateArcPointer(chip: nil, windowIndex: winIdx, pointerMoved: true)
                 return
             }
             clearStaleArcSelectionForSlotCommit(on: state)
@@ -556,6 +565,7 @@ public struct RadialView: View {
         isInteractive: Bool = true,
         isPracticeMode: Bool = false,
         arcChipIndex: (ActiveArc) -> Int?,
+        arcWindowIndex: (ActiveArc) -> Int? = { _ in nil },
         sectorIndex: () -> Int?
     ) {
         guard isInteractive, state.phase != .hidden else { return }
@@ -564,7 +574,14 @@ public struct RadialView: View {
                 handleSelectArcChip(chip, on: state)
                 return
             }
-            // A stale chip hover or keyboard window focus must not hijack a slot commit.
+            if let winIdx = arcWindowIndex(arc) {
+                let displayed = min(arc.windows.count, WindowSwitcher.maxDisplayedWindows)
+                guard displayed >= 2, (0..<displayed).contains(winIdx) else { return }
+                state.updateArcPointer(chip: nil, windowIndex: winIdx, pointerMoved: true)
+                state.onSelectArcWindow?(arc.windows[winIdx].id, arc.bundleID)
+                return
+            }
+            // A stale chip hover or window focus must not hijack a slot commit.
             clearStaleArcSelectionForSlotCommit(on: state)
         }
         if let i = sectorIndex() {
@@ -582,6 +599,7 @@ public struct RadialView: View {
               arc.chips.indices.contains(chipIndex)
         else { return }
         state.arcSelectedWindowIndex = nil
+        state.arcHoverWindowIndex = nil
         state.arcHoverChip = chipIndex
         state.onCommit?()
     }
@@ -606,13 +624,16 @@ public struct RadialView: View {
         state.onCommit?()
     }
 
-    /// Clears stale Action Arc chip hover and keyboard window-capsule focus
-    /// before hovering or committing a wheel slot via pointer drag/click so
-    /// neither can hijack the slot commit.
+    /// Clears stale Action Arc chip hover, pointer window hover, and keyboard
+    /// window-capsule focus before hovering or committing a wheel slot via
+    /// pointer drag/click so none of them can hijack the slot commit.
     @MainActor
     static func clearStaleArcSelectionForSlotCommit(on state: HaloState) {
         if state.arcHoverChip != nil {
             state.arcHoverChip = nil
+        }
+        if state.arcHoverWindowIndex != nil {
+            state.arcHoverWindowIndex = nil
         }
         if state.arcSelectedWindowIndex != nil {
             state.arcSelectedWindowIndex = nil
@@ -627,6 +648,18 @@ public struct RadialView: View {
             layout: layout,
             panelScale: effectiveScale(for: layout),
             canvasDiameter: canvasDiameter(for: layout)
+        )
+    }
+
+    private func arcWindowIndex(atGestureLocation location: CGPoint, for arc: ActiveArc) -> Int? {
+        let layout = ringLayout
+        return Self.arcWindowIndex(
+            atGestureLocation: location,
+            for: arc,
+            layout: layout,
+            panelScale: effectiveScale(for: layout),
+            canvasDiameter: canvasDiameter(for: layout),
+            visibleBounds: state.visibleCanvasBounds
         )
     }
 
@@ -665,6 +698,43 @@ public struct RadialView: View {
             slotIndex: arc.slotIndex,
             layout: layout,
             chipCount: arc.chips.count
+        )
+    }
+
+    /// Action Arc window capsule under a SwiftUI gesture location, or nil.
+    /// Shares `ArcWindowShelfLayout.windowIndex` with the cursor poll so drag,
+    /// click, and hover agree on every capsule.
+    @MainActor
+    static func arcWindowIndex(
+        atGestureLocation location: CGPoint,
+        for arc: ActiveArc,
+        layout: RadialRingLayout,
+        panelScale: CGFloat,
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect? = nil
+    ) -> Int? {
+        guard arc.windows.count >= 2 else { return nil }
+        let centered = centeredPoint(
+            forGestureLocation: location,
+            panelScale: panelScale,
+            canvasDiameter: canvasDiameter
+        )
+        let chipCenters = (0..<arc.chips.count).map {
+            ActionArcGeometry.chipCenter(
+                chipIndex: $0,
+                slotIndex: arc.slotIndex,
+                layout: layout,
+                chipCount: arc.chips.count
+            )
+        }
+        return ArcWindowShelfLayout.windowIndex(
+            forCenteredPoint: centered,
+            slotAngle: layout.bearingRadians(forSlot: arc.slotIndex),
+            windowCount: arc.windows.count,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds,
+            discRadius: layout.visibleOuterRadius,
+            chipCenters: chipCenters
         )
     }
 

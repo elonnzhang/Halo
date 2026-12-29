@@ -291,6 +291,21 @@ public struct HoneycombGridView: View {
         return min(420, max(80, available))
     }
 
+    /// Bottom safe inset reserved for ALL Launchpad's bottom chrome overlays
+    /// (`SelectionBadgeOverlay` and `ZoomBadgeOverlay` with 24pt bottom padding)
+    /// so inline micro-labels clamp cleanly above active bottom capsules.
+    nonisolated internal static func viewportBottomSafeInset(
+        hasSelectionBadge: Bool,
+        hasZoomBadge: Bool
+    ) -> CGFloat {
+        switch (hasSelectionBadge, hasZoomBadge) {
+        case (false, false): return 0
+        case (true, false): return 64
+        case (false, true): return 52
+        case (true, true): return 94
+        }
+    }
+
     /// Resolves capsule border, foreground ink, container opacity, and backing
     /// plate strength for ALL Launchpad pills. Preserves the default refined
     /// appearance when `highContrast == false && reduceTransparency == false`,
