@@ -473,6 +473,47 @@ public struct PracticeSession: Equatable, Sendable {
         return copy
     }
 
+    /// Updates `appName` in place across `slots` and `targets` for any entry
+    /// whose `bundleID` matches a non-empty trimmed value in `namesByBundleID`.
+    ///
+    /// Strictly preserves `mode`, `seed`, `targets` order and `slotIndex`,
+    /// `attempts`, `currentStreak`, `longestStreak`, and `state` across
+    /// `.inProgress(round:)`, `.completed`, and `.unavailable` sessions.
+    public func updatingDisplayNames(_ namesByBundleID: [String: String]) -> PracticeSession {
+        guard !namesByBundleID.isEmpty else { return self }
+        var normalized: [String: String] = [:]
+        normalized.reserveCapacity(namesByBundleID.count)
+        for (rawBundleID, rawName) in namesByBundleID {
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty, !name.isEmpty else { continue }
+            normalized[bundleID] = name
+        }
+        guard !normalized.isEmpty else { return self }
+
+        var copy = self
+        var changed = false
+        for index in copy.slots.indices {
+            guard let rawBundleID = copy.slots[index].bundleID else { continue }
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let updatedName = normalized[bundleID],
+                  copy.slots[index].appName != updatedName
+            else { continue }
+            copy.slots[index].appName = updatedName
+            changed = true
+        }
+        for index in copy.targets.indices {
+            guard let rawBundleID = copy.targets[index].bundleID else { continue }
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let updatedName = normalized[bundleID],
+                  copy.targets[index].appName != updatedName
+            else { continue }
+            copy.targets[index].appName = updatedName
+            changed = true
+        }
+        return changed ? copy : self
+    }
+
     // MARK: - Statistics
 
     /// Median of `values`; mean of the two middle values (rounded down) for

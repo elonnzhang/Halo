@@ -31,6 +31,48 @@ extension RadialView {
         return slot.app.flatMap { theme.petals[$0.bundleID] }
     }
 
+    /// Whether `sectorView` should paint `StudioSectorFill` underneath the
+    /// sector's hover/identity wash.
+    ///
+    /// - Botanical shapes (`.leaf`, `.petal`) are always rendered by
+    ///   `StudioBotanicalWheel`.
+    /// - While Practice Arena Color Memory hides slot identities, `.classic`
+    ///   and `.glass` rely on `wheelBackground` while `.bubble` keeps its
+    ///   uniform sanitized bubble surface (with `effectivePetalStyle == nil`
+    ///   preventing per-app color/length leakage).
+    /// - In normal mode, non-`.classic` shapes or slots with custom petal
+    ///   colors or a theme texture paint `StudioSectorFill`.
+    internal static func shouldPaintStudioSectorFill(
+        shape: StudioTheme.Shape,
+        isHiddenIdentity: Bool,
+        hasCustomPetalColor: Bool,
+        hasTexture: Bool
+    ) -> Bool {
+        guard !shape.isBotanical else { return false }
+        if isHiddenIdentity {
+            return shape == .bubble
+        }
+        return shape != .classic || hasCustomPetalColor || hasTexture
+    }
+
+    /// Opacity applied to `StudioSectorFill` inside `sectorView`.
+    ///
+    /// `.glass` uses `0.45` so the glass disc shines through. Under Practice
+    /// Arena Color Memory mode, `.bubble` also softens to `0.45` (unless
+    /// Reduce Transparency is enabled) so the per-slot identity hue wash reads
+    /// clearly on top of the uniform bubble surface.
+    internal static func studioSectorFillOpacity(
+        shape: StudioTheme.Shape,
+        isHiddenIdentity: Bool,
+        reduceTransparency: Bool
+    ) -> Double {
+        if shape == .glass { return 0.45 }
+        if isHiddenIdentity && shape == .bubble && !reduceTransparency {
+            return 0.45
+        }
+        return 1.0
+    }
+
     /// Construct the exact `StudioSector` silhouette used by `sectorView` for a
     /// Practice Arena Guided-mode pulse overlay, matching single-ring vs
     /// multi-ring radial fractions, Studio shape contour (`curve`/`shoulder`),
@@ -115,8 +157,17 @@ extension RadialView {
 
         let theme = state.artwork.theme
         let style = Self.effectivePetalStyle(for: slot, in: theme, hideIdentity: isHiddenIdentity)
-        let paintSlot = !isHiddenIdentity && !theme.shape.isBotanical &&
-            (theme.shape != .classic || style?.color != nil || state.artwork.texture != nil)
+        let paintSlot = Self.shouldPaintStudioSectorFill(
+            shape: theme.shape,
+            isHiddenIdentity: isHiddenIdentity,
+            hasCustomPetalColor: style?.color != nil,
+            hasTexture: state.artwork.texture != nil
+        )
+        let fillOpacity = Self.studioSectorFillOpacity(
+            shape: theme.shape,
+            isHiddenIdentity: isHiddenIdentity,
+            reduceTransparency: isReduceTransparency
+        )
 
         return ZStack {
             if layout.isMultiRing, let ring = layout.ring(forSlot: slot.id) {
@@ -134,7 +185,7 @@ extension RadialView {
                         reduceTransparency: isReduceTransparency
                     )
                     .frame(width: layout.discDiameter, height: layout.discDiameter)
-                    .opacity(theme.shape == .glass ? 0.45 : 1)
+                    .opacity(fillOpacity)
                     .allowsHitTesting(false)
                 }
                 sector
@@ -206,7 +257,7 @@ extension RadialView {
                         reduceTransparency: isReduceTransparency
                     )
                         .frame(width: HaloUI.Geometry.haloDiameter, height: HaloUI.Geometry.haloDiameter)
-                        .opacity(theme.shape == .glass ? 0.45 : 1)
+                        .opacity(fillOpacity)
                         .allowsHitTesting(false)
                 }
                 sector
@@ -490,7 +541,7 @@ extension RadialView {
     // MARK: - Label overlay & chip (glass capsule)
 
     @ViewBuilder
-    func labelOverlay(layout: RadialRingLayout) -> some View {
+    func labelOverlay(layout: RadialRingLayout, canvasDiameter: CGFloat) -> some View {
         // Action Arc up → hide the slot label overlay entirely.
         // Multi-ring wheels (13–36 slots) keep the hover-only label: 20+
         // always-on labels would pile up on the rim and hit ProfileTabBar.
@@ -507,11 +558,11 @@ extension RadialView {
                 if showCompactLabels {
                     ForEach(state.slots) { slot in
                         if slot.app != nil, !isIdentityHidden(for: slot.id), hoveredSlot?.id != slot.id {
-                            compactSlotLabel(for: slot, layout: layout)
+                            compactSlotLabel(for: slot, layout: layout, canvasDiameter: canvasDiameter)
                         }
                     }
                 }
-                hoveredLabelChipContainer(layout: layout)
+                hoveredLabelChipContainer(layout: layout, canvasDiameter: canvasDiameter)
                     .allowsHitTesting(false)
             }
         }
@@ -522,19 +573,19 @@ extension RadialView {
     /// chips morph smoothly between slots via `glassEffectID`. Skips the
     /// glass container when Reduce Transparency is active.
     @ViewBuilder
-    private func hoveredLabelChipContainer(layout: RadialRingLayout) -> some View {
+    private func hoveredLabelChipContainer(layout: RadialRingLayout, canvasDiameter: CGFloat) -> some View {
         if !isReduceTransparency, #available(macOS 26.0, *) {
             GlassEffectContainer {
                 if let slot = hoveredSlot,
                    slot.app != nil,
                    !isIdentityHidden(for: slot.id) {
-                    labelChip(for: slot, layout: layout)
+                    labelChip(for: slot, layout: layout, canvasDiameter: canvasDiameter)
                 }
             }
         } else if let slot = hoveredSlot,
                   slot.app != nil,
                   !isIdentityHidden(for: slot.id) {
-            labelChip(for: slot, layout: layout)
+            labelChip(for: slot, layout: layout, canvasDiameter: canvasDiameter)
         }
     }
 
@@ -603,6 +654,78 @@ extension RadialView {
         )
     }
 
+    /// Pure horizontal width and screen-edge clamping for floating wheel
+    /// labels (`labelChip` and `compactSlotLabel`).
+    ///
+    /// - Caps `maxWidth` symmetrically from `center.x` to the panel canvas
+    ///   edge (`2 * (canvasHalf - abs(center.x) - edgeMargin)`), keeping 12/6
+    ///   o'clock at full `baseMaxWidth` while shrinking 3/9 o'clock smoothly
+    ///   so pills, borders, and shadows never clip against the `NSPanel`.
+    /// - When `visibleBounds` is non-nil (panel overhanging a screen edge),
+    ///   shifts `center.x` inward just enough to stay within the on-screen
+    ///   intersection `[leftBound, rightBound]`. When `visibleBounds` is `nil`,
+    ///   returns `center` untouched.
+    internal static func clampedLabelLayout(
+        center: CGPoint,
+        canvasHalf: CGFloat,
+        visibleBounds: CGRect?,
+        baseMaxWidth: CGFloat,
+        minWidth: CGFloat = 88,
+        edgeMargin: CGFloat = 8
+    ) -> (center: CGPoint, maxWidth: CGFloat) {
+        let safeCenter = CGPoint(
+            x: center.x.isFinite ? center.x : 0,
+            y: center.y.isFinite ? center.y : 0
+        )
+        let safeCanvasHalf: CGFloat = (canvasHalf.isFinite && canvasHalf > 0) ? canvasHalf : 0
+        let safeBaseMaxWidth: CGFloat = (baseMaxWidth.isFinite && baseMaxWidth > 0) ? baseMaxWidth : 0
+        let rawMinWidth: CGFloat = (minWidth.isFinite && minWidth > 0) ? minWidth : 0
+        let safeMinWidth = min(safeBaseMaxWidth, rawMinWidth)
+        let safeMargin: CGFloat = (edgeMargin.isFinite && edgeMargin > 0) ? edgeMargin : 0
+
+        let halfAvailable = safeCanvasHalf - abs(safeCenter.x) - safeMargin
+        let canvasAvailable: CGFloat
+        if halfAvailable.isFinite, halfAvailable > 0 {
+            let doubled = halfAvailable * 2
+            canvasAvailable = doubled.isFinite ? doubled : safeBaseMaxWidth
+        } else {
+            canvasAvailable = 0
+        }
+        var effectiveMaxWidth = max(safeMinWidth, min(safeBaseMaxWidth, canvasAvailable))
+        var clampedX = safeCenter.x
+
+        if let visibleBounds,
+           !visibleBounds.isNull,
+           !visibleBounds.isInfinite,
+           visibleBounds.origin.x.isFinite,
+           visibleBounds.origin.y.isFinite,
+           visibleBounds.size.width.isFinite,
+           visibleBounds.size.height.isFinite,
+           visibleBounds.minX.isFinite,
+           visibleBounds.maxX.isFinite,
+           visibleBounds.width > 0,
+           visibleBounds.height > 0 {
+            let leftBound = max(-safeCanvasHalf, visibleBounds.minX) + safeMargin
+            let rightBound = min(safeCanvasHalf, visibleBounds.maxX) - safeMargin
+            if leftBound.isFinite, rightBound.isFinite, rightBound > leftBound {
+                let visibleSpan = rightBound - leftBound
+                if visibleSpan.isFinite {
+                    effectiveMaxWidth = min(effectiveMaxWidth, max(safeMinWidth, visibleSpan))
+                    if visibleSpan >= effectiveMaxWidth {
+                        let halfWidth = effectiveMaxWidth / 2
+                        clampedX = min(max(safeCenter.x, leftBound + halfWidth), rightBound - halfWidth)
+                    } else {
+                        clampedX = (leftBound + rightBound) / 2
+                    }
+                }
+            }
+        }
+
+        let finalX = clampedX.isFinite ? clampedX : 0
+        let finalMaxWidth = (effectiveMaxWidth.isFinite && effectiveMaxWidth >= 0) ? effectiveMaxWidth : 0
+        return (CGPoint(x: finalX, y: safeCenter.y), finalMaxWidth)
+    }
+
     private func labelPosition(
         for slot: HaloSlot,
         chipHalfW: CGFloat,
@@ -620,8 +743,20 @@ extension RadialView {
         )
     }
 
-    private func compactSlotLabel(for slot: HaloSlot, layout: RadialRingLayout) -> some View {
-        let center = labelPosition(for: slot, chipHalfW: 38, chipHalfH: 10, rimGap: 6, layout: layout)
+    private func compactSlotLabel(
+        for slot: HaloSlot,
+        layout: RadialRingLayout,
+        canvasDiameter: CGFloat
+    ) -> some View {
+        let rawCenter = labelPosition(for: slot, chipHalfW: 38, chipHalfH: 10, rimGap: 6, layout: layout)
+        let clamped = Self.clampedLabelLayout(
+            center: rawCenter,
+            canvasHalf: canvasDiameter / 2,
+            visibleBounds: practice == nil ? state.visibleCanvasBounds : nil,
+            baseMaxWidth: 94,
+            minWidth: 56,
+            edgeMargin: 6
+        )
         let fill: Color = {
             if isReduceTransparency {
                 return colorScheme == .dark
@@ -636,28 +771,30 @@ extension RadialView {
             ? (colorScheme == .dark ? 0.55 : 0.35)
             : (isReduceTransparency ? (colorScheme == .dark ? 0.30 : 0.24) : (colorScheme == .dark ? 0.16 : 0.12))
         let borderWidth: CGFloat = (isHighContrast || isReduceTransparency) ? 1.0 : 0.5
-        return Text(slot.app?.name ?? "")
-            .font(.system(size: isHighContrast ? 11.5 : 10.5, weight: .semibold))
-            .foregroundStyle(chrome.labelText.opacity(isHighContrast ? 1.0 : 0.90))
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(fill)
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                (colorScheme == .dark ? Color.white : Color.black).opacity(borderOpacity),
-                                lineWidth: borderWidth
-                            )
-                    )
-            )
-            .frame(maxWidth: 94)
-            .offset(x: center.x, y: -center.y)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        return CappedWidthLayout(maxWidth: clamped.maxWidth) {
+            Text(slot.app?.name ?? "")
+                .font(.system(size: isHighContrast ? 11.5 : 10.5, weight: .semibold))
+                .foregroundStyle(chrome.labelText.opacity(isHighContrast ? 1.0 : 0.90))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(fill)
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(
+                                    (colorScheme == .dark ? Color.white : Color.black).opacity(borderOpacity),
+                                    lineWidth: borderWidth
+                                )
+                        )
+                )
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .offset(x: clamped.center.x, y: -clamped.center.y)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func statusSubtitle(for runState: HaloSlot.RunState) -> String? {
@@ -686,57 +823,70 @@ extension RadialView {
         slot.isPinned && slotSource == .usageAndPins
     }
 
-    private func labelChip(for slot: HaloSlot, layout: RadialRingLayout) -> some View {
-        let center = labelPosition(for: slot, chipHalfW: 50, chipHalfH: 14, rimGap: 8, layout: layout)
+    private func labelChip(
+        for slot: HaloSlot,
+        layout: RadialRingLayout,
+        canvasDiameter: CGFloat
+    ) -> some View {
+        let rawCenter = labelPosition(for: slot, chipHalfW: 50, chipHalfH: 14, rimGap: 8, layout: layout)
+        let clamped = Self.clampedLabelLayout(
+            center: rawCenter,
+            canvasHalf: canvasDiameter / 2,
+            visibleBounds: practice == nil ? state.visibleCanvasBounds : nil,
+            baseMaxWidth: HaloUI.Geometry.labelMaxWidth,
+            minWidth: 88,
+            edgeMargin: 8
+        )
         let subtitle = statusSubtitle(for: slot.runState)
         let resolvedSlotSource = Self.effectiveSlotSource(practice: practice, fallback: prefs.slotSource)
         let showsPin = Self.showsPinIndicator(for: slot, slotSource: resolvedSlotSource)
-        return VStack(spacing: 1) {
-            HStack(spacing: 4) {
-                if showsPin {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(chrome.labelText.opacity(isHighContrast ? 0.92 : 0.72))
+        return CappedWidthLayout(maxWidth: clamped.maxWidth) {
+            VStack(spacing: 1) {
+                HStack(spacing: 4) {
+                    if showsPin {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(chrome.labelText.opacity(isHighContrast ? 0.92 : 0.72))
+                            .shadow(color: chrome.labelTextShadow, radius: 1.5, x: 0, y: 0.5)
+                            .accessibilityHidden(true)
+                    }
+                    Text(slot.app?.name ?? "")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(chrome.labelText)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.82)
+                        .multilineTextAlignment(.center)
+                        .truncationMode(.tail)
                         .shadow(color: chrome.labelTextShadow, radius: 1.5, x: 0, y: 0.5)
-                        .accessibilityHidden(true)
                 }
-                Text(slot.app?.name ?? "")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(chrome.labelText)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.82)
-                    .multilineTextAlignment(.center)
-                    .truncationMode(.tail)
-                    .shadow(color: chrome.labelTextShadow, radius: 1.5, x: 0, y: 0.5)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10, weight: .medium, design: .rounded))
+                        .foregroundStyle(
+                            slot.runState == .failed
+                                ? chrome.failedLabelText
+                                : chrome.labelText.opacity(isHighContrast ? 0.90 : 0.75)
+                        )
+                        .lineLimit(1)
+                }
             }
-            if let subtitle {
-                Text(subtitle)
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(
-                        slot.runState == .failed
-                            ? chrome.failedLabelText
-                            : chrome.labelText.opacity(isHighContrast ? 0.90 : 0.75)
-                    )
-                    .lineLimit(1)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(showsPin ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
-        .padding(.horizontal, 14)
-        .padding(.vertical, subtitle == nil ? 7 : 5)
-        .modifier(
-            GlassChipBackground(
-                namespace: glassNamespace,
-                slotID: slot.id,
-                isPracticeMode: isPracticeMode,
-                isHighContrast: isHighContrast,
-                isReduceTransparency: isReduceTransparency
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(showsPin ? Text(NSLocalizedString("Pinned", comment: "Slot pin status for VoiceOver")) : Text(""))
+            .padding(.horizontal, 14)
+            .padding(.vertical, subtitle == nil ? 7 : 5)
+            .modifier(
+                GlassChipBackground(
+                    namespace: glassNamespace,
+                    slotID: slot.id,
+                    isPracticeMode: isPracticeMode,
+                    isHighContrast: isHighContrast,
+                    isReduceTransparency: isReduceTransparency
+                )
             )
-        )
-        .shadow(color: .black.opacity(0.38), radius: 10, x: 0, y: 5)
-        .frame(maxWidth: HaloUI.Geometry.labelMaxWidth)
+            .shadow(color: .black.opacity(0.38), radius: 10, x: 0, y: 5)
+        }
         .fixedSize(horizontal: false, vertical: true)
-        .offset(x: center.x, y: -center.y)
+        .offset(x: clamped.center.x, y: -clamped.center.y)
         .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
         .animation(Animation.Halo.echo(reduceMotion: reduceMotion), value: slot.id)
     }

@@ -79,6 +79,7 @@ struct BindingWheelView: View {
 
     private struct ColdMetadataResult: Sendable {
         let names: [String: String]
+        let localizedNamesForSharedCache: [String: String]
         let colors: [String: IdentityColor]
         let probedColorIDs: Set<String>
         let probedIconIDs: Set<String>
@@ -460,7 +461,7 @@ struct BindingWheelView: View {
             if let id = pinnedID {
                 return resolvedPinnedAppName(bundleID: id, resolved: resolved)
             }
-            if let autoApp { return autoApp.name }
+            if let autoApp { return resolvedDisplayName(for: autoApp) }
             return NSLocalizedString("Auto", comment: "")
         }()
 
@@ -694,8 +695,9 @@ struct BindingWheelView: View {
             guard let app = slot.app else { continue }
             bundleIDs.insert(app.bundleID)
             snapshotBundleIDs.insert(app.bundleID)
-            if !app.name.isEmpty {
-                snapshotNames[app.bundleID] = app.name
+            let trimmedName = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty && trimmedName != app.bundleID {
+                snapshotNames[app.bundleID] = trimmedName
             }
             if slot.hasChromaticColor, prefs.identityOverride(for: app.bundleID) == nil {
                 snapshotColors[app.bundleID] = slot.identityColor
@@ -749,6 +751,7 @@ struct BindingWheelView: View {
         let fetchTask = Task.detached(priority: .userInitiated) { () -> ColdMetadataResult in
             let extractor = DominantColorExtractor()
             var resolvedNames: [String: String] = [:]
+            var localizedNamesForSharedCache: [String: String] = [:]
             var resolvedColors: [String: IdentityColor] = [:]
             var completedColorIDs: Set<String> = []
             var completedIconIDs: Set<String> = []
@@ -769,7 +772,14 @@ struct BindingWheelView: View {
 
                 if targetNameIDs.contains(id) {
                     if let url = appURL() {
-                        resolvedNames[id] = AppIconResolver.localizedAppName(for: url)
+                        let localized = AppIconResolver.localizedAppName(for: url)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !localized.isEmpty {
+                            resolvedNames[id] = localized
+                            localizedNamesForSharedCache[id] = localized
+                        } else {
+                            resolvedNames[id] = id
+                        }
                     } else {
                         resolvedNames[id] = id
                     }
@@ -805,6 +815,7 @@ struct BindingWheelView: View {
 
             return ColdMetadataResult(
                 names: resolvedNames,
+                localizedNamesForSharedCache: localizedNamesForSharedCache,
                 colors: resolvedColors,
                 probedColorIDs: completedColorIDs,
                 probedIconIDs: completedIconIDs,
@@ -827,6 +838,9 @@ struct BindingWheelView: View {
               ) else { return }
         for (id, name) in result.names {
             cachedAppNames[id] = name
+        }
+        if !result.localizedNamesForSharedCache.isEmpty {
+            (NSApp.delegate as? AppDelegate)?.seedNameCache(result.localizedNamesForSharedCache)
         }
         for (id, color) in result.colors {
             cachedFallbackColors[id] = color
@@ -996,9 +1010,20 @@ struct BindingWheelView: View {
         }
     }
 
+    private func resolvedDisplayName(for app: AppRef) -> String {
+        let trimmed = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != app.bundleID {
+            return trimmed
+        }
+        return cachedAppNames[app.bundleID] ?? app.bundleID
+    }
+
     private func resolvedPinnedAppName(bundleID: String, resolved: WheelResolvedSlot?) -> String {
-        if let app = resolved?.app, app.bundleID == bundleID, !app.name.isEmpty {
-            return app.name
+        if let app = resolved?.app, app.bundleID == bundleID {
+            let trimmed = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != bundleID {
+                return trimmed
+            }
         }
         return cachedAppNames[bundleID] ?? bundleID
     }
@@ -1017,15 +1042,16 @@ struct BindingWheelView: View {
                           name)
         }
         if let autoApp {
+            let autoName = resolvedDisplayName(for: autoApp)
             if !canPin {
-                return "\(autoApp.name) · \(NSLocalizedString("Open in Dock", comment: "Slot badge"))"
+                return "\(autoName) · \(NSLocalizedString("Open in Dock", comment: "Slot badge"))"
             }
             let key = prefs.slotSource == .runningDockApps
                 ? "%@ (Open in Dock) · click to pin to this slot"
                 : "%@ (Auto-filled) · click to pin to this slot"
             return String(format: NSLocalizedString(key,
                                                     comment: "Slot tooltip when auto-filled"),
-                          autoApp.name)
+                          autoName)
         }
         return NSLocalizedString("Empty · click to pin an app",
                                  comment: "Slot tooltip when empty")
@@ -1055,7 +1081,7 @@ struct BindingWheelView: View {
             return String(
                 format: NSLocalizedString("Slot %1$d, %2$@, %3$@", comment: "VoiceOver label for populated wheel slot"),
                 slotNumber,
-                autoApp.name,
+                resolvedDisplayName(for: autoApp),
                 state
             )
         }

@@ -194,4 +194,281 @@ final class MultiRingLabelLayoutTests: XCTestCase {
             }
         }
     }
+
+    func test_clampedLabelLayout_fitsCanvasAcrossAllWheelSizesIconSizesAndSlotCounts() {
+        let baseLabelMaxWidth = HaloUI.Geometry.labelMaxWidth
+        let labelMinWidth: CGFloat = 88
+        let labelEdgeMargin: CGFloat = 8
+
+        let compactMaxWidth: CGFloat = 94
+        let compactMinWidth: CGFloat = 56
+        let compactEdgeMargin: CGFloat = 6
+
+        for haloDiameter in haloDiameters {
+            let singleRingLabelRadius = haloDiameter / 2 + 36
+            for iconSize in iconSizes {
+                for slotCount in 1...36 {
+                    let layout = makeLayout(
+                        slotCount: slotCount,
+                        haloDiameter: haloDiameter,
+                        iconSize: iconSize
+                    )
+                    let canvasHalf = layout.totalDiameter / 2
+
+                    for slotID in 0..<slotCount {
+                        let context = "halo=\(haloDiameter) icon=\(iconSize) n=\(slotCount) slot=\(slotID)"
+                        let angle = layout.bearingRadians(forSlot: slotID)
+                        let isCardinalVertical = abs(cos(angle)) < 0.001
+
+                        // 1. Hover labelChip stays strictly inside [-canvasHalf + 8, +canvasHalf - 8].
+                        let rawCenter = RadialView.labelCenter(
+                            forSlot: slotID,
+                            chipHalfW: 50,
+                            chipHalfH: 14,
+                            rimGap: 8,
+                            layout: layout,
+                            singleRingLabelRadius: singleRingLabelRadius
+                        )
+                        let clamped = RadialView.clampedLabelLayout(
+                            center: rawCenter,
+                            canvasHalf: canvasHalf,
+                            visibleBounds: nil,
+                            baseMaxWidth: baseLabelMaxWidth,
+                            minWidth: labelMinWidth,
+                            edgeMargin: labelEdgeMargin
+                        )
+
+                        XCTAssertEqual(clamped.center.x, rawCenter.x, accuracy: 0.001, context)
+                        XCTAssertEqual(clamped.center.y, rawCenter.y, accuracy: 0.001, context)
+                        XCTAssertGreaterThanOrEqual(clamped.maxWidth, labelMinWidth, context)
+                        XCTAssertLessThanOrEqual(clamped.maxWidth, baseLabelMaxWidth, context)
+                        XCTAssertGreaterThanOrEqual(
+                            clamped.center.x - clamped.maxWidth / 2,
+                            -canvasHalf + labelEdgeMargin - 0.001,
+                            "Left edge of labelChip clipped canvas (\(context))"
+                        )
+                        XCTAssertLessThanOrEqual(
+                            clamped.center.x + clamped.maxWidth / 2,
+                            canvasHalf - labelEdgeMargin + 0.001,
+                            "Right edge of labelChip clipped canvas (\(context))"
+                        )
+                        if isCardinalVertical {
+                            XCTAssertEqual(
+                                clamped.maxWidth,
+                                baseLabelMaxWidth,
+                                accuracy: 0.001,
+                                "12/6 o'clock must preserve full 220pt maxWidth (\(context))"
+                            )
+                        }
+
+                        // 2. Resting compactSlotLabel fits strictly inside [-canvasHalf + 6, +canvasHalf - 6].
+                        let compactRaw = RadialView.labelCenter(
+                            forSlot: slotID,
+                            chipHalfW: 38,
+                            chipHalfH: 10,
+                            rimGap: 6,
+                            layout: layout,
+                            singleRingLabelRadius: singleRingLabelRadius
+                        )
+                        let compactClamped = RadialView.clampedLabelLayout(
+                            center: compactRaw,
+                            canvasHalf: canvasHalf,
+                            visibleBounds: nil,
+                            baseMaxWidth: compactMaxWidth,
+                            minWidth: compactMinWidth,
+                            edgeMargin: compactEdgeMargin
+                        )
+
+                        XCTAssertEqual(compactClamped.center.x, compactRaw.x, accuracy: 0.001, context)
+                        XCTAssertEqual(compactClamped.center.y, compactRaw.y, accuracy: 0.001, context)
+                        XCTAssertGreaterThanOrEqual(compactClamped.maxWidth, compactMinWidth, context)
+                        XCTAssertLessThanOrEqual(compactClamped.maxWidth, compactMaxWidth, context)
+                        XCTAssertGreaterThanOrEqual(
+                            compactClamped.center.x - compactClamped.maxWidth / 2,
+                            -canvasHalf + compactEdgeMargin - 0.001,
+                            "Left edge of compactSlotLabel clipped canvas (\(context))"
+                        )
+                        XCTAssertLessThanOrEqual(
+                            compactClamped.center.x + compactClamped.maxWidth / 2,
+                            canvasHalf - compactEdgeMargin + 0.001,
+                            "Right edge of compactSlotLabel clipped canvas (\(context))"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    func test_clampedLabelLayout_shiftsInwardForScreenEdgeVisibleBoundsAndLeavesNilUntouched() {
+        let layout = makeLayout(slotCount: 8, haloDiameter: 380, iconSize: 48)
+        let canvasHalf = layout.totalDiameter / 2 // 330
+        let singleRingLabelRadius: CGFloat = 380 / 2 + 36 // 226
+        let edgeMargin: CGFloat = 8
+
+        let slot12 = RadialView.labelCenter(
+            forSlot: 0, chipHalfW: 50, chipHalfH: 14, rimGap: 8,
+            layout: layout, singleRingLabelRadius: singleRingLabelRadius
+        )
+        let slot3 = RadialView.labelCenter(
+            forSlot: 2, chipHalfW: 50, chipHalfH: 14, rimGap: 8,
+            layout: layout, singleRingLabelRadius: singleRingLabelRadius
+        )
+        let slot9 = RadialView.labelCenter(
+            forSlot: 6, chipHalfW: 50, chipHalfH: 14, rimGap: 8,
+            layout: layout, singleRingLabelRadius: singleRingLabelRadius
+        )
+
+        // visibleBounds == nil keeps center identical and shrinks 3/9 o'clock cleanly to 148pt.
+        let nilResult12 = RadialView.clampedLabelLayout(
+            center: slot12,
+            canvasHalf: canvasHalf,
+            visibleBounds: nil,
+            baseMaxWidth: HaloUI.Geometry.labelMaxWidth
+        )
+        XCTAssertEqual(nilResult12.center.x, slot12.x, accuracy: 0.001)
+        XCTAssertEqual(nilResult12.center.y, slot12.y, accuracy: 0.001)
+        XCTAssertEqual(nilResult12.maxWidth, 220, accuracy: 0.001)
+
+        let nilResult3 = RadialView.clampedLabelLayout(
+            center: slot3,
+            canvasHalf: canvasHalf,
+            visibleBounds: nil,
+            baseMaxWidth: HaloUI.Geometry.labelMaxWidth
+        )
+        XCTAssertEqual(nilResult3.center.x, slot3.x, accuracy: 0.001)
+        XCTAssertEqual(nilResult3.center.y, slot3.y, accuracy: 0.001)
+        XCTAssertEqual(nilResult3.maxWidth, 148, accuracy: 0.01)
+
+        // Right-edge summon: right portion of canvas (+180...+330) hangs off-screen.
+        let rightEdgeVisible = CGRect(x: -canvasHalf, y: -canvasHalf, width: canvasHalf + 180, height: canvasHalf * 2)
+        let rightLeftBound = max(-canvasHalf, rightEdgeVisible.minX) + edgeMargin
+        let rightRightBound = min(canvasHalf, rightEdgeVisible.maxX) - edgeMargin
+
+        for slotID in 0..<8 {
+            let raw = RadialView.labelCenter(
+                forSlot: slotID, chipHalfW: 50, chipHalfH: 14, rimGap: 8,
+                layout: layout, singleRingLabelRadius: singleRingLabelRadius
+            )
+            let clamped = RadialView.clampedLabelLayout(
+                center: raw,
+                canvasHalf: canvasHalf,
+                visibleBounds: rightEdgeVisible,
+                baseMaxWidth: HaloUI.Geometry.labelMaxWidth
+            )
+            XCTAssertEqual(clamped.center.y, raw.y, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(clamped.center.x - clamped.maxWidth / 2, rightLeftBound - 0.001)
+            XCTAssertLessThanOrEqual(clamped.center.x + clamped.maxWidth / 2, rightRightBound + 0.001)
+            if slotID == 2 {
+                XCTAssertLessThan(clamped.center.x, raw.x, "3 o'clock chip must shift inward on right-edge summon")
+            }
+            if slotID == 0 {
+                XCTAssertEqual(clamped.center.x, raw.x, accuracy: 0.001, "12 o'clock chip fits without shifting")
+                XCTAssertEqual(clamped.maxWidth, 220, accuracy: 0.001)
+            }
+        }
+
+        // Left-edge summon: left portion of canvas (-330...-180) hangs off-screen.
+        let leftEdgeVisible = CGRect(x: -180, y: -canvasHalf, width: canvasHalf + 180, height: canvasHalf * 2)
+        let leftLeftBound = max(-canvasHalf, leftEdgeVisible.minX) + edgeMargin
+        let leftRightBound = min(canvasHalf, leftEdgeVisible.maxX) - edgeMargin
+
+        for slotID in 0..<8 {
+            let raw = RadialView.labelCenter(
+                forSlot: slotID, chipHalfW: 50, chipHalfH: 14, rimGap: 8,
+                layout: layout, singleRingLabelRadius: singleRingLabelRadius
+            )
+            let clamped = RadialView.clampedLabelLayout(
+                center: raw,
+                canvasHalf: canvasHalf,
+                visibleBounds: leftEdgeVisible,
+                baseMaxWidth: HaloUI.Geometry.labelMaxWidth
+            )
+            XCTAssertEqual(clamped.center.y, raw.y, accuracy: 0.001)
+            XCTAssertGreaterThanOrEqual(clamped.center.x - clamped.maxWidth / 2, leftLeftBound - 0.001)
+            XCTAssertLessThanOrEqual(clamped.center.x + clamped.maxWidth / 2, leftRightBound + 0.001)
+            if slotID == 6 {
+                XCTAssertGreaterThan(clamped.center.x, raw.x, "9 o'clock chip must shift inward on left-edge summon")
+            }
+        }
+
+        // Narrow visibleBounds (smaller than minWidth) centers cleanly without inverting bounds.
+        let narrowVisible = CGRect(x: -30, y: -canvasHalf, width: 60, height: canvasHalf * 2)
+        let narrowResult = RadialView.clampedLabelLayout(
+            center: slot9,
+            canvasHalf: canvasHalf,
+            visibleBounds: narrowVisible,
+            baseMaxWidth: HaloUI.Geometry.labelMaxWidth
+        )
+        XCTAssertEqual(narrowResult.center.x, 0, accuracy: 0.001)
+        XCTAssertEqual(narrowResult.maxWidth, 88, accuracy: 0.001)
+
+        // canvasHalf <= edgeMargin clamps cleanly to min(baseMaxWidth, minWidth).
+        let tinyCanvas = RadialView.clampedLabelLayout(
+            center: .zero,
+            canvasHalf: 6,
+            visibleBounds: nil,
+            baseMaxWidth: 220,
+            minWidth: 88,
+            edgeMargin: 8
+        )
+        XCTAssertEqual(tinyCanvas.maxWidth, 88, accuracy: 0.001)
+        let smallerBase = RadialView.clampedLabelLayout(
+            center: .zero,
+            canvasHalf: 6,
+            visibleBounds: nil,
+            baseMaxWidth: 50,
+            minWidth: 88,
+            edgeMargin: 8
+        )
+        XCTAssertEqual(smallerBase.maxWidth, 50, accuracy: 0.001)
+    }
+
+    func test_clampedLabelLayout_sanitizesNonFiniteAndNegativeInputs() {
+        let badScalars: [CGFloat] = [
+            .nan,
+            .infinity,
+            -.infinity,
+            -50,
+            0,
+            .greatestFiniteMagnitude,
+            -.greatestFiniteMagnitude,
+        ]
+        let badRects: [CGRect?] = [
+            nil,
+            .null,
+            .infinite,
+            .zero,
+            CGRect(x: CGFloat.nan, y: 0, width: 200, height: 200),
+            CGRect(x: 0, y: CGFloat.infinity, width: 200, height: 200),
+            CGRect(x: -100, y: -100, width: -50, height: 200),
+            CGRect(x: CGFloat.greatestFiniteMagnitude, y: 0, width: 100, height: 100),
+            CGRect(x: CGFloat(-1e300), y: CGFloat(-1e300), width: CGFloat(2e300), height: CGFloat(2e300)),
+        ]
+
+        for bad in badScalars {
+            for rect in badRects {
+                let r1 = RadialView.clampedLabelLayout(
+                    center: CGPoint(x: bad, y: bad),
+                    canvasHalf: 330,
+                    visibleBounds: rect,
+                    baseMaxWidth: 220,
+                    minWidth: 88,
+                    edgeMargin: 8
+                )
+                XCTAssertTrue(r1.center.x.isFinite && r1.center.y.isFinite, "r1 center must be finite for bad=\(bad)")
+                XCTAssertTrue(r1.maxWidth.isFinite && r1.maxWidth >= 0, "r1 maxWidth must be finite non-negative for bad=\(bad)")
+
+                let r2 = RadialView.clampedLabelLayout(
+                    center: CGPoint(x: 248, y: 0),
+                    canvasHalf: bad,
+                    visibleBounds: rect,
+                    baseMaxWidth: bad,
+                    minWidth: bad,
+                    edgeMargin: bad
+                )
+                XCTAssertTrue(r2.center.x.isFinite && r2.center.y.isFinite, "r2 center must be finite for bad=\(bad)")
+                XCTAssertTrue(r2.maxWidth.isFinite && r2.maxWidth >= 0, "r2 maxWidth must be finite non-negative for bad=\(bad)")
+            }
+        }
+    }
 }

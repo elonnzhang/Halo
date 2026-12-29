@@ -271,4 +271,94 @@ final class WheelSlotColorWarmupTests: XCTestCase {
         XCTAssertNil(updates[4])
         XCTAssertNil(updates[5])
     }
+
+    func test_nameWarmupPolicy_fallbackBundleIDSlots_detectsMissingDeduplicatesAndPatchesOnlyStillMatchingSlots() {
+        let snapshot = WheelSlotSnapshot(
+            configuredSlotCount: 6,
+            slots: [
+                WheelResolvedSlot(
+                    index: 0,
+                    app: AppRef(bundleID: "com.apple.Safari", name: "com.apple.Safari"),
+                    isPinned: true,
+                    identityColor: IdentityConflictResolver.neutral,
+                    hasCandidateColor: false
+                ),
+                WheelResolvedSlot(
+                    index: 1,
+                    app: AppRef(bundleID: "com.apple.Notes", name: "Notes"),
+                    isPinned: true,
+                    identityColor: IdentityConflictResolver.neutral,
+                    hasCandidateColor: false
+                ),
+                WheelResolvedSlot(
+                    index: 2,
+                    app: AppRef(bundleID: " com.apple.Safari ", name: "com.apple.Safari"),
+                    isPinned: false,
+                    identityColor: IdentityConflictResolver.neutral,
+                    hasCandidateColor: false
+                ),
+                WheelResolvedSlot(
+                    index: 3,
+                    app: AppRef(bundleID: "com.apple.mail", name: "com.apple.mail"),
+                    isPinned: true,
+                    identityColor: IdentityConflictResolver.neutral,
+                    hasCandidateColor: false
+                ),
+                WheelResolvedSlot(
+                    index: 4,
+                    app: nil,
+                    isPinned: false,
+                    identityColor: IdentityConflictResolver.neutral,
+                    hasCandidateColor: false
+                ),
+                WheelResolvedSlot(
+                    index: 5,
+                    app: AppRef(bundleID: " com.apple.Terminal\n", name: "com.apple.Terminal"),
+                    isPinned: true,
+                    identityColor: IdentityConflictResolver.neutral,
+                    hasCandidateColor: false
+                ),
+            ]
+        )
+
+        let cached: Set<String> = ["com.apple.Notes"]
+        let missing = WheelSlotNameWarmupPolicy.missingNameBundleIDs(
+            in: snapshot,
+            hasCachedName: { cached.contains($0) }
+        )
+        XCTAssertEqual(
+            missing,
+            ["com.apple.Safari", "com.apple.mail", "com.apple.Terminal"]
+        )
+
+        // Simulate slot 3 changing to a different app before warmup completes,
+        // while slots 0 and 2 still hold fallback `appName == bundleID`.
+        let currentSlots: [WheelSlotNameWarmupPolicy.SlotNameState] = [
+            .init(slotID: 0, bundleID: "com.apple.Safari", appName: "com.apple.Safari"),
+            .init(slotID: 1, bundleID: "com.apple.Notes", appName: "Notes"),
+            .init(slotID: 2, bundleID: " com.apple.Safari ", appName: "com.apple.Safari"),
+            .init(slotID: 3, bundleID: "com.apple.Calendar", appName: "Calendar"),
+            .init(slotID: 4, bundleID: nil, appName: nil),
+            .init(slotID: 5, bundleID: "com.apple.Terminal", appName: "com.apple.Terminal"),
+        ]
+        let resolvedNames: [String: String] = [
+            "com.apple.Safari": "  Safari  ",
+            "com.apple.mail": "Mail",
+            "com.apple.Terminal": "  Terminal\n",
+        ]
+
+        let updates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+            currentSlots: currentSlots,
+            resolvedNames: resolvedNames
+        )
+
+        XCTAssertEqual(updates, [
+            0: "Safari",
+            2: "Safari",
+            5: "Terminal",
+        ])
+        XCTAssertNil(updates[1])
+        XCTAssertNil(updates[3])
+        XCTAssertNil(updates[4])
+    }
 }

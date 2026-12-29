@@ -259,7 +259,7 @@ public struct RadialView: View {
             // a single glass element on its own — no container needed — and
             // the sector icons must NOT be inside any container or they get
             // pulled into the glass sampling and frosted.
-            labelOverlay(layout: layout)
+            labelOverlay(layout: layout, canvasDiameter: diameter)
             // Action Arc (layer 2) overlays the wheel when summoned. Lives
             // on top of every slot so chips can extend past the visible
             // disc rim. The wheel itself stays visible underneath.

@@ -35,6 +35,8 @@ struct ProfileCardSheet: View {
         let capturedRunningDockRevision: Int?
         let hadMissingColors: Bool
         let capturedMissingColorCount: Int
+        let hadMissingNames: Bool
+        let capturedMissingNameCount: Int
     }
 
     @State private var theme: ProfileCardTheme
@@ -42,6 +44,7 @@ struct ProfileCardSheet: View {
     @State private var slotBundleIDs: [Int: String] = [:]
     @State private var slotIcons: [Int: NSImage] = [:]
     @State private var extractedColors: [String: IdentityColor?] = [:]
+    @State private var fallbackResolvedNames: [String: String] = [:]
     @State private var cachedRunningDockIDs: [String]? = nil
     @State private var runningDockRevision = 0
     @State private var scannedRunningDockRevision: Int? = nil
@@ -414,13 +417,11 @@ struct ProfileCardSheet: View {
         }
 
         let localColors = extractedColors
+        let localNames = fallbackResolvedNames
         let built = ProfileCardModel.build(
             profile: source,
             displayNameForBundleID: { bundleID in
-                guard let url = AppIconResolver.applicationURL(for: bundleID) else {
-                    return nil
-                }
-                return AppIconResolver.localizedAppName(for: url)
+                localNames[bundleID] ?? bundleID
             },
             extractedColorForBundleID: { bundleID in
                 localColors[bundleID] ?? nil
@@ -448,6 +449,20 @@ struct ProfileCardSheet: View {
         }
     }
 
+    private func applyResolvedNames(_ newlyResolved: [String: String]) {
+        guard !newlyResolved.isEmpty else { return }
+        if let delegate = NSApp.delegate as? AppDelegate {
+            delegate.seedNameCache(newlyResolved)
+        } else {
+            for (rawBundleID, rawName) in newlyResolved {
+                let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !bundleID.isEmpty, !name.isEmpty, fallbackResolvedNames[bundleID] == nil else { continue }
+                fallbackResolvedNames[bundleID] = name
+            }
+        }
+    }
+
     private func missingColorBundleIDs(
         for bundleIDsBySlot: [Int: String],
         profile: BindingProfile
@@ -466,6 +481,26 @@ struct ProfileCardSheet: View {
         return missing
     }
 
+    private func missingNameBundleIDs(
+        for bundleIDsBySlot: [Int: String]
+    ) -> [String] {
+        let delegate = NSApp.delegate as? AppDelegate
+        var seen = Set<String>()
+        var missing: [String] = []
+        for (_, rawBundleID) in bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            if let delegate {
+                guard !delegate.hasCachedName(for: bundleID) else { continue }
+            } else {
+                guard fallbackResolvedNames[bundleID] == nil else { continue }
+            }
+            guard seen.insert(bundleID).inserted else { continue }
+            missing.append(bundleID)
+        }
+        return missing
+    }
+
     private static func scanRunningDockBundleIDsOffMain() async -> [String] {
         let worker = Task.detached(priority: .userInitiated) { () -> [String] in
             guard !Task.isCancelled else { return [] }
@@ -478,26 +513,43 @@ struct ProfileCardSheet: View {
         }
     }
 
-    private static func warmupIconsAndColorsOffMain(
+    private static func warmupIconsColorsAndNamesOffMain(
         coldIconBundleIDs: [String],
-        missingColorBundleIDs: [String]
-    ) async -> [String: IdentityColor?] {
-        guard !coldIconBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty else { return [:] }
-        let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+        missingColorBundleIDs: [String],
+        missingNameBundleIDs: [String]
+    ) async -> (colors: [String: IdentityColor?], names: [String: String]) {
+        guard !coldIconBundleIDs.isEmpty
+            || !missingColorBundleIDs.isEmpty
+            || !missingNameBundleIDs.isEmpty
+        else { return ([:], [:]) }
+        let worker = Task.detached(priority: .userInitiated) { () -> (colors: [String: IdentityColor?], names: [String: String]) in
             var extracted: [String: IdentityColor?] = [:]
             if !missingColorBundleIDs.isEmpty {
                 let extractor = DominantColorExtractor()
                 extracted.reserveCapacity(missingColorBundleIDs.count)
                 for bundleID in missingColorBundleIDs {
-                    if Task.isCancelled { return extracted }
+                    if Task.isCancelled { return (extracted, [:]) }
                     guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
                         ?? AppIconResolver.cgIcon(for: bundleID)
                     else { continue }
                     extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
                 }
             }
+            var resolvedNames: [String: String] = [:]
+            if !missingNameBundleIDs.isEmpty {
+                resolvedNames.reserveCapacity(missingNameBundleIDs.count)
+                for bundleID in missingNameBundleIDs {
+                    if Task.isCancelled { return (extracted, resolvedNames) }
+                    guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
+                    let localizedName = AppIconResolver.localizedAppName(for: url)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !localizedName.isEmpty {
+                        resolvedNames[bundleID] = localizedName
+                    }
+                }
+            }
             for bundleID in coldIconBundleIDs {
-                if Task.isCancelled { return extracted }
+                if Task.isCancelled { return (extracted, resolvedNames) }
                 // `cgIcon` already populated the `NSImage` cache on a cold miss;
                 // only prefetch entries still missing from `cachedIcon` (e.g.,
                 // slots with warm `cgCache` or explicit colour overrides).
@@ -505,7 +557,7 @@ struct ProfileCardSheet: View {
                     AppIconResolver.prefetchIcon(bundleID: bundleID)
                 }
             }
-            return extracted
+            return (extracted, resolvedNames)
         }
         return await withTaskCancellationHandler {
             await worker.value
@@ -543,11 +595,13 @@ struct ProfileCardSheet: View {
             for: bundleIDsBySlot,
             profile: currentProfile
         )
-        guard !coldBundleIDs.isEmpty || !missingColors.isEmpty else { return }
+        let missingNames = missingNameBundleIDs(for: bundleIDsBySlot)
+        guard !coldBundleIDs.isEmpty || !missingColors.isEmpty || !missingNames.isEmpty else { return }
 
-        let newlyExtracted = await Self.warmupIconsAndColorsOffMain(
+        let warmed = await Self.warmupIconsColorsAndNamesOffMain(
             coldIconBundleIDs: coldBundleIDs,
-            missingColorBundleIDs: missingColors
+            missingColorBundleIDs: missingColors,
+            missingNameBundleIDs: missingNames
         )
         guard !Task.isCancelled, isSheetVisible, isWindowOpen, !isWindowPaused else { return }
 
@@ -563,8 +617,13 @@ struct ProfileCardSheet: View {
             slotIcons = updatedIcons
         }
 
-        if !newlyExtracted.isEmpty {
-            applyExtractedColors(newlyExtracted)
+        if !warmed.colors.isEmpty {
+            applyExtractedColors(warmed.colors)
+        }
+        if !warmed.names.isEmpty {
+            applyResolvedNames(warmed.names)
+        }
+        if !warmed.colors.isEmpty || !warmed.names.isEmpty {
             rebuildCardSnapshot()
         }
     }
@@ -603,6 +662,7 @@ struct ProfileCardSheet: View {
             for: slotBundleIDs,
             profile: currentProfile
         ).count
+        let missingNameCount = missingNameBundleIDs(for: slotBundleIDs).count
         return ExportSnapshot(
             profile: currentProfile,
             model: model,
@@ -612,7 +672,9 @@ struct ProfileCardSheet: View {
             capturedRunningDockIDs: capturedRunningDockIDs,
             capturedRunningDockRevision: capturedRunningDockRevision,
             hadMissingColors: missingColorCount > 0,
-            capturedMissingColorCount: missingColorCount
+            capturedMissingColorCount: missingColorCount,
+            hadMissingNames: missingNameCount > 0,
+            capturedMissingNameCount: missingNameCount
         )
     }
 
@@ -671,6 +733,7 @@ struct ProfileCardSheet: View {
                     for: rebuilt.bundleIDsBySlot,
                     profile: workingSnapshot.profile
                 ).count
+                let rebuiltMissingNameCount = missingNameBundleIDs(for: rebuilt.bundleIDsBySlot).count
                 workingSnapshot = ExportSnapshot(
                     profile: workingSnapshot.profile,
                     model: rebuilt.model,
@@ -680,7 +743,9 @@ struct ProfileCardSheet: View {
                     capturedRunningDockIDs: scanned,
                     capturedRunningDockRevision: targetRevision,
                     hadMissingColors: rebuiltMissingColorCount > 0,
-                    capturedMissingColorCount: rebuiltMissingColorCount
+                    capturedMissingColorCount: rebuiltMissingColorCount,
+                    hadMissingNames: rebuiltMissingNameCount > 0,
+                    capturedMissingNameCount: rebuiltMissingNameCount
                 )
                 if runningDockRevision == targetRevision,
                    currentProfile.id == workingSnapshot.profile.id,
@@ -706,6 +771,7 @@ struct ProfileCardSheet: View {
                     for: rebuilt.bundleIDsBySlot,
                     profile: workingSnapshot.profile
                 ).count
+                let rebuiltMissingNameCount = missingNameBundleIDs(for: rebuilt.bundleIDsBySlot).count
                 workingSnapshot = ExportSnapshot(
                     profile: workingSnapshot.profile,
                     model: rebuilt.model,
@@ -715,7 +781,9 @@ struct ProfileCardSheet: View {
                     capturedRunningDockIDs: resolvedRunningDockIDs,
                     capturedRunningDockRevision: resolvedRunningDockRevision,
                     hadMissingColors: rebuiltMissingColorCount > 0,
-                    capturedMissingColorCount: rebuiltMissingColorCount
+                    capturedMissingColorCount: rebuiltMissingColorCount,
+                    hadMissingNames: rebuiltMissingNameCount > 0,
+                    capturedMissingNameCount: rebuiltMissingNameCount
                 )
             }
         }
@@ -726,18 +794,27 @@ struct ProfileCardSheet: View {
             for: workingSnapshot.bundleIDsBySlot,
             profile: workingSnapshot.profile
         )
+        let missingNames = missingNameBundleIDs(for: workingSnapshot.bundleIDsBySlot)
         let newlyExtracted: [String: IdentityColor?]
-        if !coldIcons.isEmpty || !missingColors.isEmpty {
-            newlyExtracted = await Self.warmupIconsAndColorsOffMain(
+        let newlyResolvedNames: [String: String]
+        if !coldIcons.isEmpty || !missingColors.isEmpty || !missingNames.isEmpty {
+            let warmed = await Self.warmupIconsColorsAndNamesOffMain(
                 coldIconBundleIDs: coldIcons,
-                missingColorBundleIDs: missingColors
+                missingColorBundleIDs: missingColors,
+                missingNameBundleIDs: missingNames
             )
             guard !Task.isCancelled else { return workingSnapshot }
+            newlyExtracted = warmed.colors
+            newlyResolvedNames = warmed.names
             if !newlyExtracted.isEmpty {
                 applyExtractedColors(newlyExtracted)
             }
+            if !newlyResolvedNames.isEmpty {
+                applyResolvedNames(newlyResolvedNames)
+            }
         } else {
             newlyExtracted = [:]
+            newlyResolvedNames = [:]
         }
 
         guard !Task.isCancelled else { return workingSnapshot }
@@ -745,9 +822,15 @@ struct ProfileCardSheet: View {
             for: workingSnapshot.bundleIDsBySlot,
             profile: workingSnapshot.profile
         )
+        let remainingMissingNames = missingNameBundleIDs(for: workingSnapshot.bundleIDsBySlot)
         let colorsWarmedConcurrently = workingSnapshot.hadMissingColors
             && remainingMissingColors.count < workingSnapshot.capturedMissingColorCount
-        if !newlyExtracted.isEmpty || colorsWarmedConcurrently {
+        let namesWarmedConcurrently = workingSnapshot.hadMissingNames
+            && remainingMissingNames.count < workingSnapshot.capturedMissingNameCount
+        if !newlyExtracted.isEmpty
+            || !newlyResolvedNames.isEmpty
+            || colorsWarmedConcurrently
+            || namesWarmedConcurrently {
             let rebuilt = buildCardData(
                 for: workingSnapshot.profile,
                 runningDockIDs: resolvedRunningDockIDs
@@ -761,7 +844,9 @@ struct ProfileCardSheet: View {
                 capturedRunningDockIDs: resolvedRunningDockIDs,
                 capturedRunningDockRevision: resolvedRunningDockRevision,
                 hadMissingColors: !remainingMissingColors.isEmpty,
-                capturedMissingColorCount: remainingMissingColors.count
+                capturedMissingColorCount: remainingMissingColors.count,
+                hadMissingNames: !remainingMissingNames.isEmpty,
+                capturedMissingNameCount: remainingMissingNames.count
             )
             if isSheetVisible,
                currentProfile == workingSnapshot.profile,
@@ -833,11 +918,12 @@ struct ProfileCardSheet: View {
             for: snapshot.bundleIDsBySlot,
             profile: snapshot.profile
         )
+        let missingNames = missingNameBundleIDs(for: snapshot.bundleIDsBySlot)
 
-        // Fast path: all slot icons, running apps, and OKLCH colors are warm —
-        // render and copy synchronously so rapid ⌘C → Esc never drops the
-        // clipboard write.
-        if !needsRunningScan && cold.isEmpty && missingColors.isEmpty {
+        // Fast path: all slot icons, running apps, OKLCH colors, and display
+        // names are warm — render and copy synchronously so rapid ⌘C → Esc
+        // never drops the clipboard write.
+        if !needsRunningScan && cold.isEmpty && missingColors.isEmpty && missingNames.isEmpty {
             guard let rendered = renderRetinaCard(using: snapshot) else {
                 HaloLog.settings.error("Failed to render profile card image for clipboard")
                 presentErrorAlert(

@@ -604,6 +604,92 @@ final class MultiRingThemeTests: XCTestCase {
     }
 
     @MainActor
+    func testShouldPaintStudioSectorFillExhaustiveMatrix() {
+        for shape in StudioTheme.Shape.allCases {
+            for isHiddenIdentity in [false, true] {
+                for hasCustomPetalColor in [false, true] {
+                    for hasTexture in [false, true] {
+                        let actual = RadialView.shouldPaintStudioSectorFill(
+                            shape: shape,
+                            isHiddenIdentity: isHiddenIdentity,
+                            hasCustomPetalColor: hasCustomPetalColor,
+                            hasTexture: hasTexture
+                        )
+                        let expected: Bool
+                        if shape.isBotanical {
+                            expected = false
+                        } else if isHiddenIdentity {
+                            expected = (shape == .bubble)
+                        } else {
+                            expected = (shape != .classic) || hasCustomPetalColor || hasTexture
+                        }
+                        XCTAssertEqual(
+                            actual,
+                            expected,
+                            "shape=\(shape) hidden=\(isHiddenIdentity) customColor=\(hasCustomPetalColor) texture=\(hasTexture)"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Verify per-app overrides are completely redacted on hidden `.bubble` slots.
+        var bubbleTheme = StudioTheme()
+        bubbleTheme.shape = .bubble
+        bubbleTheme.color = "#78A7E4"
+        var customPetal = StudioTheme.Petal()
+        customPetal.color = "#F6B45B"
+        customPetal.length = 0.86
+        customPetal.mount = .tile
+        customPetal.iconScale = 1.15
+        let app = AppRef(bundleID: "com.halo.bubble.secret", name: "Secret")
+        bubbleTheme.petals[app.bundleID] = customPetal
+        let slot = HaloSlot(
+            id: 0,
+            app: app,
+            identityColor: IdentityColor.fromSRGB(r: 0.9, g: 0.2, b: 0.2),
+            runState: .running
+        )
+        XCTAssertNil(
+            RadialView.effectivePetalStyle(for: slot, in: bubbleTheme, hideIdentity: true),
+            "Hidden identity `.bubble` slots must redact per-app color/length/mount overrides"
+        )
+        XCTAssertEqual(
+            RadialView.effectivePetalStyle(for: slot, in: bubbleTheme, hideIdentity: false),
+            customPetal
+        )
+    }
+
+    @MainActor
+    func testStudioSectorFillOpacityExhaustiveMatrix() {
+        for shape in StudioTheme.Shape.allCases {
+            for isHiddenIdentity in [false, true] {
+                for reduceTransparency in [false, true] {
+                    let actual = RadialView.studioSectorFillOpacity(
+                        shape: shape,
+                        isHiddenIdentity: isHiddenIdentity,
+                        reduceTransparency: reduceTransparency
+                    )
+                    let expected: Double
+                    if shape == .glass {
+                        expected = 0.45
+                    } else if isHiddenIdentity && shape == .bubble && !reduceTransparency {
+                        expected = 0.45
+                    } else {
+                        expected = 1.0
+                    }
+                    XCTAssertEqual(
+                        actual,
+                        expected,
+                        accuracy: 1e-9,
+                        "shape=\(shape) hidden=\(isHiddenIdentity) reduceTransparency=\(reduceTransparency)"
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testPracticePulseSectorMatchesSectorViewAcrossAllShapesSingleAndMultiRing() {
         for slotCount in [8, 18, 28] {
             let layout = Self.makeLayout(slotCount: slotCount)

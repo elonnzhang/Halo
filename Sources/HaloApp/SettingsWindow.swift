@@ -832,6 +832,7 @@ struct AppsTab: View {
     @State private var cachedRunningDockBundleIDs: [String] = []
     @State private var colorCacheRevision: UInt64 = 0
     @State private var fallbackExtractedColors: [String: IdentityColor?] = [:]
+    @State private var fallbackResolvedNames: [String: String] = [:]
     @State private var lastScannedRunningAppsRevision: Int?
     @StateObject private var snapshotCache = SnapshotCache()
     @State private var overflowDisplayNames: [String: String] = [:]
@@ -1412,42 +1413,75 @@ struct AppsTab: View {
         }
 
         let delegate = NSApp.delegate as? AppDelegate
-        var seen = Set<String>()
+        var seenColors = Set<String>()
         var missingColorIDs: [String] = []
-        for bundleID in candidateBundleIDs {
-            guard seen.insert(bundleID).inserted,
-                  !key.identityOverrideKeys.contains(bundleID)
-            else { continue }
-            if let delegate {
-                if delegate.hasCachedIdentityColor(for: bundleID) { continue }
-            } else if fallbackExtractedColors[bundleID] != nil {
-                continue
+        var seenNames = Set<String>()
+        var missingNameIDs: [String] = []
+        for rawBundleID in candidateBundleIDs {
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            if seenColors.insert(bundleID).inserted,
+               !key.identityOverrideKeys.contains(bundleID) {
+                if let delegate {
+                    if !delegate.hasCachedIdentityColor(for: bundleID) {
+                        missingColorIDs.append(bundleID)
+                    }
+                } else if fallbackExtractedColors[bundleID] == nil {
+                    missingColorIDs.append(bundleID)
+                }
             }
-            missingColorIDs.append(bundleID)
+            if seenNames.insert(bundleID).inserted {
+                if let delegate {
+                    if !delegate.hasCachedName(for: bundleID) {
+                        missingNameIDs.append(bundleID)
+                    }
+                } else if fallbackResolvedNames[bundleID] == nil {
+                    missingNameIDs.append(bundleID)
+                }
+            }
         }
 
         var extracted: [String: IdentityColor?] = [:]
-        if !missingColorIDs.isEmpty {
-            let targetIDs = missingColorIDs
-            let extractWorker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
-                let extractor = DominantColorExtractor()
-                var result: [String: IdentityColor?] = [:]
-                result.reserveCapacity(targetIDs.count)
-                for bundleID in targetIDs {
-                    if Task.isCancelled { return result }
-                    guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
-                        ?? AppIconResolver.cgIcon(for: bundleID)
-                    else { continue }
-                    result.updateValue(extractor.extract(from: cg), forKey: bundleID)
+        var resolvedNames: [String: String] = [:]
+        if !missingColorIDs.isEmpty || !missingNameIDs.isEmpty {
+            let targetColorIDs = missingColorIDs
+            let targetNameIDs = missingNameIDs
+            let warmupWorker = Task.detached(priority: .userInitiated) { () -> (colors: [String: IdentityColor?], names: [String: String]) in
+                var colors: [String: IdentityColor?] = [:]
+                if !targetColorIDs.isEmpty {
+                    let extractor = DominantColorExtractor()
+                    colors.reserveCapacity(targetColorIDs.count)
+                    for bundleID in targetColorIDs {
+                        if Task.isCancelled { return (colors, [:]) }
+                        guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                            ?? AppIconResolver.cgIcon(for: bundleID)
+                        else { continue }
+                        colors.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                    }
                 }
-                return result
+                var names: [String: String] = [:]
+                if !targetNameIDs.isEmpty {
+                    names.reserveCapacity(targetNameIDs.count)
+                    for bundleID in targetNameIDs {
+                        if Task.isCancelled { return (colors, names) }
+                        guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
+                        let localizedName = AppIconResolver.localizedAppName(for: url)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !localizedName.isEmpty {
+                            names[bundleID] = localizedName
+                        }
+                    }
+                }
+                return (colors, names)
             }
-            extracted = await withTaskCancellationHandler {
-                await extractWorker.value
+            let result = await withTaskCancellationHandler {
+                await warmupWorker.value
             } onCancel: {
-                extractWorker.cancel()
+                warmupWorker.cancel()
             }
             guard !Task.isCancelled else { return }
+            extracted = result.colors
+            resolvedNames = result.names
         }
 
         if let scannedDockIDs {
@@ -1457,6 +1491,7 @@ struct AppsTab: View {
             }
         }
 
+        var shouldBumpCacheRevision = false
         if !extracted.isEmpty {
             if let delegate = NSApp.delegate as? AppDelegate {
                 let hasNewColor = extracted.contains { bundleID, color in
@@ -1464,20 +1499,39 @@ struct AppsTab: View {
                 }
                 delegate.seedIdentityColorCache(extracted)
                 if hasNewColor {
-                    colorCacheRevision &+= 1
+                    shouldBumpCacheRevision = true
                 }
             } else {
-                var hasNewColor = false
                 for (bundleID, color) in extracted {
                     if color != nil && fallbackExtractedColors[bundleID] == nil {
-                        hasNewColor = true
+                        shouldBumpCacheRevision = true
                     }
                     fallbackExtractedColors.updateValue(color, forKey: bundleID)
                 }
-                if hasNewColor {
-                    colorCacheRevision &+= 1
+            }
+        }
+        if !resolvedNames.isEmpty {
+            if let delegate = NSApp.delegate as? AppDelegate {
+                let hasNewName = resolvedNames.contains { bundleID, name in
+                    !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        && !delegate.hasCachedName(for: bundleID)
+                }
+                delegate.seedNameCache(resolvedNames)
+                if hasNewName {
+                    shouldBumpCacheRevision = true
+                }
+            } else {
+                for (rawBundleID, rawName) in resolvedNames {
+                    let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !bundleID.isEmpty, !name.isEmpty, fallbackResolvedNames[bundleID] == nil else { continue }
+                    fallbackResolvedNames[bundleID] = name
+                    shouldBumpCacheRevision = true
                 }
             }
+        }
+        if shouldBumpCacheRevision {
+            colorCacheRevision &+= 1
         }
     }
 
@@ -1597,6 +1651,7 @@ struct AppsTab: View {
             ? cachedRunningDockBundleIDs
             : []
         let cachedColors = fallbackExtractedColors
+        let cachedNames = fallbackResolvedNames
         return WheelSlotResolver.resolve(
             slotCount: prefs.slotCount,
             frequencyProfile: prefs.frequencyProfile,
@@ -1604,7 +1659,7 @@ struct AppsTab: View {
             usageRecords: records,
             identityOverride: { prefs.identityOverride(for: $0) },
             appRef: { bundleID in
-                let name = resolveDisplayName(for: bundleID)
+                let name = cachedNames[bundleID] ?? bundleID
                 return AppRef(bundleID: bundleID, name: name)
             },
             extractColor: { bundleID in
@@ -1703,12 +1758,6 @@ struct AppsTab: View {
             pinned,
             slots
         )
-    }
-
-    private func resolveDisplayName(for bundleID: String) -> String {
-        guard let url = AppIconResolver.applicationURL(for: bundleID)
-        else { return bundleID }
-        return AppIconResolver.localizedAppName(for: url)
     }
 }
 

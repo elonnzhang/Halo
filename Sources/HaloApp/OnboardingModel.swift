@@ -81,6 +81,9 @@ final class OnboardingModel: ObservableObject {
 
     private var targets: [PracticeTarget] = []
     private var pendingColorBundleIDs: [String] = []
+    private var lastWheelSnapshot: WheelSlotSnapshot?
+    private var attemptedNameWarmupBundleIDs: Set<String> = []
+    private var fallbackNameCache: [String: String] = [:]
     private var loadedProfileID: UUID?
     private var loadedArtworkProfileID: UUID?
     private let studioStorage = StudioStorage()
@@ -1504,19 +1507,22 @@ final class OnboardingModel: ObservableObject {
             cancelRunningDockScan()
             // No live wheel to mirror: resolve one from prefs alone, which
             // always yields at least one (empty) slot.
+            let cachedNames = fallbackNameCache
             snapshot = WheelSlotResolver.resolve(
                 slotCount: activeProfile.slotCount,
                 frequencyProfile: activeProfile.frequencyProfile,
                 pinnedBundleIDs: activeProfile.pinnedBundleIDs,
                 usageRecords: [],
                 identityOverride: { _ in nil },
-                appRef: { AppRef(bundleID: $0, name: $0) },
+                appRef: { AppRef(bundleID: $0, name: cachedNames[$0] ?? $0) },
                 extractColor: { _ in nil },
                 slotSource: activeProfile.slotSource,
                 runningBundleIDs: activeProfile.slotSource == .runningDockApps ? (cachedRunningDockBundleIDs ?? []) : [],
                 spatialMemoryMode: activeProfile.isSpatialMemoryActive
             )
         }
+        lastWheelSnapshot = snapshot
+        attemptedNameWarmupBundleIDs.removeAll()
         loadArtwork(for: activeProfile.id)
         let previousSummonProgress = wheelState.summonProgress
         let precomputedRunning = OnboardingFlow.seededRunningBundleIDs(
@@ -1682,6 +1688,82 @@ final class OnboardingModel: ObservableObject {
         }
     }
 
+    private func applyResolvedNamesInPlace(_ resolvedNames: [String: String]) {
+        guard !resolvedNames.isEmpty else { return }
+        let currentNameSlots = wheelState.slots.map {
+            WheelSlotNameWarmupPolicy.SlotNameState(
+                slotID: $0.id,
+                bundleID: $0.app?.bundleID,
+                appName: $0.app?.name
+            )
+        }
+        let nameUpdates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+            currentSlots: currentNameSlots,
+            resolvedNames: resolvedNames
+        )
+        if !nameUpdates.isEmpty {
+            var updatedSlots = wheelState.slots
+            var didUpdateSlots = false
+            for index in updatedSlots.indices {
+                let slotID = updatedSlots[index].id
+                if let updatedName = nameUpdates[slotID],
+                   let app = updatedSlots[index].app,
+                   app.name != updatedName {
+                    updatedSlots[index].app = AppRef(bundleID: app.bundleID, name: updatedName)
+                    didUpdateSlots = true
+                }
+            }
+            if didUpdateSlots {
+                wheelState.slots = updatedSlots
+            }
+        }
+
+        var normalizedNames: [String: String] = [:]
+        normalizedNames.reserveCapacity(resolvedNames.count)
+        for (rawBundleID, rawName) in resolvedNames {
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty, !name.isEmpty else { continue }
+            normalizedNames[bundleID] = name
+        }
+        guard !normalizedNames.isEmpty else { return }
+
+        for index in targets.indices where targets[index].isApp {
+            guard let rawBundleID = targets[index].bundleID else { continue }
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let updatedName = normalizedNames[bundleID], targets[index].appName != updatedName {
+                targets[index].appName = updatedName
+            }
+        }
+        if var activeTarget = aimTarget,
+           activeTarget.isApp,
+           let rawBundleID = activeTarget.bundleID {
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let updatedName = normalizedNames[bundleID], activeTarget.appName != updatedName {
+                activeTarget.appName = updatedName
+                aimTarget = activeTarget
+            }
+        }
+        var updatedIcons = false
+        let refreshedIcons = icons.map { item -> IconItem in
+            let bundleID = item.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let updatedName = normalizedNames[bundleID], updatedName != item.name else {
+                return item
+            }
+            updatedIcons = true
+            return IconItem(
+                id: item.id,
+                bundleID: item.bundleID,
+                name: updatedName,
+                icon: item.icon,
+                color: item.color
+            )
+        }
+        if updatedIcons {
+            icons = refreshedIcons
+        }
+    }
+
     private func warmMissingIconsIfNeeded() {
         guard OnboardingFlow.shouldStartBackgroundWork(
             isRunning: isRunning,
@@ -1733,6 +1815,48 @@ final class OnboardingModel: ObservableObject {
             missingColorBundleIDs = []
         }
 
+        if let delegate,
+           prefs.activeProfile.id == loadedProfileID,
+           wheelState.slots.contains(where: { slot in
+               guard let app = slot.app else { return false }
+               return app.name == app.bundleID && delegate.hasCachedName(for: app.bundleID)
+           }) {
+            let activeProfile = prefs.activeProfile
+            let currentBundleIDs = wheelState.slots.compactMap { $0.app?.bundleID }
+            let refreshedSnapshot = delegate.wheelSnapshot(
+                profile: activeProfile,
+                runningDockBundleIDs: activeProfile.slotSource == .runningDockApps ? currentBundleIDs : nil,
+                cachedColorsOnly: true
+            )
+            var hydratedNames: [String: String] = [:]
+            for slot in refreshedSnapshot.slots {
+                guard let app = slot.app,
+                      !app.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      app.name != app.bundleID
+                else { continue }
+                hydratedNames[app.bundleID] = app.name
+            }
+            if !hydratedNames.isEmpty {
+                applyResolvedNamesInPlace(hydratedNames)
+            }
+        }
+
+        let missingNameBundleIDs: [String]
+        if let snapshot = lastWheelSnapshot {
+            missingNameBundleIDs = WheelSlotNameWarmupPolicy.missingNameBundleIDs(
+                in: snapshot,
+                hasCachedName: { [self] bid in
+                    if self.attemptedNameWarmupBundleIDs.contains(bid) { return true }
+                    if let delegate {
+                        return delegate.hasCachedName(for: bid)
+                    }
+                    return self.fallbackNameCache[bid] != nil
+                }
+            )
+        } else {
+            missingNameBundleIDs = []
+        }
+
         var seenCold = Set<String>()
         let coldBundleIDs = icons.compactMap { item -> String? in
             guard item.icon == nil,
@@ -1741,33 +1865,51 @@ final class OnboardingModel: ObservableObject {
             else { return nil }
             return item.bundleID
         }
-        guard !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty else { return }
+        guard !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty || !missingNameBundleIDs.isEmpty else {
+            return
+        }
 
         iconWarmupGeneration &+= 1
         let generation = iconWarmupGeneration
+        let colorsToWarm = missingColorBundleIDs
+        let namesToWarm = missingNameBundleIDs
+        let iconsToWarm = coldBundleIDs
         iconWarmupTask = Task { @MainActor [weak self] in
-            let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+            let worker = Task.detached(priority: .userInitiated) { () -> (colors: [String: IdentityColor?], names: [String: String]) in
                 var extracted: [String: IdentityColor?] = [:]
-                if !missingColorBundleIDs.isEmpty {
+                if !colorsToWarm.isEmpty {
                     let extractor = DominantColorExtractor()
-                    extracted.reserveCapacity(missingColorBundleIDs.count)
-                    for bundleID in missingColorBundleIDs {
-                        if Task.isCancelled { return extracted }
+                    extracted.reserveCapacity(colorsToWarm.count)
+                    for bundleID in colorsToWarm {
+                        if Task.isCancelled { return (extracted, [:]) }
                         guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
                             ?? AppIconResolver.cgIcon(for: bundleID)
                         else { continue }
                         extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
                     }
                 }
-                for bundleID in coldBundleIDs {
-                    if Task.isCancelled { return extracted }
+                var resolvedNames: [String: String] = [:]
+                if !namesToWarm.isEmpty {
+                    resolvedNames.reserveCapacity(namesToWarm.count)
+                    for bundleID in namesToWarm {
+                        if Task.isCancelled { return (extracted, resolvedNames) }
+                        guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
+                        let localizedName = AppIconResolver.localizedAppName(for: url)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !localizedName.isEmpty {
+                            resolvedNames[bundleID] = localizedName
+                        }
+                    }
+                }
+                for bundleID in iconsToWarm {
+                    if Task.isCancelled { return (extracted, resolvedNames) }
                     if AppIconResolver.cachedIcon(for: bundleID) == nil {
                         AppIconResolver.prefetchIcon(bundleID: bundleID)
                     }
                 }
-                return extracted
+                return (extracted, resolvedNames)
             }
-            let extractedColors = await withTaskCancellationHandler {
+            let result = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
@@ -1786,14 +1928,30 @@ final class OnboardingModel: ObservableObject {
                 }
                 return
             }
-            if !missingColorBundleIDs.isEmpty {
-                let processed = Set(missingColorBundleIDs)
+            if !colorsToWarm.isEmpty {
+                let processed = Set(colorsToWarm)
                 self.pendingColorBundleIDs.removeAll { processed.contains($0) }
             }
+            self.attemptedNameWarmupBundleIDs.formUnion(namesToWarm)
             let delegate = NSApp?.delegate as? AppDelegate
+            let extractedColors = result.colors
+            let resolvedNames = result.names
             if !extractedColors.isEmpty {
                 delegate?.seedIdentityColorCache(extractedColors)
                 self.applyResolvedColorsInPlace(extractedColors: extractedColors, delegate: delegate)
+            }
+            if !resolvedNames.isEmpty {
+                if let delegate {
+                    delegate.seedNameCache(resolvedNames)
+                } else {
+                    for (rawBundleID, rawName) in resolvedNames {
+                        let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !bundleID.isEmpty, !name.isEmpty, self.fallbackNameCache[bundleID] == nil else { continue }
+                        self.fallbackNameCache[bundleID] = name
+                    }
+                }
+                self.applyResolvedNamesInPlace(resolvedNames)
             }
             var updatedAny = false
             let refreshed = self.icons.map { item -> IconItem in

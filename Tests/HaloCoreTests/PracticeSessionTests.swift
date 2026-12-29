@@ -2210,4 +2210,152 @@ final class PracticeSessionTests: XCTestCase {
         }
         XCTAssertEqual(combinationsChecked, 128)
     }
+
+    // MARK: - Batch 319 / Wave-145: In-place display name updates
+
+    func test_updatingDisplayNames_updatesRound0AndMidRoundPreservingAllSessionState() {
+        let coldSlots: [PracticeTarget] = (0..<4).map { i in
+            if i == 3 {
+                return PracticeTarget(slotIndex: i, appName: "Slot 4", bundleID: nil, color: nil)
+            }
+            let bid = "com.example.app\(i)"
+            return PracticeTarget(
+                slotIndex: i,
+                appName: bid,
+                bundleID: bid,
+                color: IdentityColor(lightness: 0.7, chroma: 0.15, hue: Double(i) * 90)
+            )
+        }
+
+        // Round 0 (.inProgress(round: 0)):
+        let round0 = PracticeSession(mode: .speedDrill, slots: coldSlots, seed: 77)
+        let round0Updated = round0.updatingDisplayNames([
+            " com.example.app0 ": "  Safari  ",
+            "com.example.app1": "Notes\n",
+        ])
+
+        XCTAssertEqual(round0Updated.mode, round0.mode)
+        XCTAssertEqual(round0Updated.seed, round0.seed)
+        XCTAssertEqual(round0Updated.state, .inProgress(round: 0))
+        XCTAssertEqual(round0Updated.attempts, round0.attempts)
+        XCTAssertEqual(round0Updated.currentStreak, round0.currentStreak)
+        XCTAssertEqual(round0Updated.longestStreak, round0.longestStreak)
+        XCTAssertEqual(round0Updated.targets.map(\.slotIndex), round0.targets.map(\.slotIndex))
+        XCTAssertEqual(round0Updated.slots[0].appName, "Safari")
+        XCTAssertEqual(round0Updated.slots[1].appName, "Notes")
+        XCTAssertEqual(round0Updated.slots[2].appName, "com.example.app2")
+        XCTAssertEqual(round0Updated.slots[3].appName, "Slot 4")
+        for target in round0Updated.targets {
+            if target.bundleID == "com.example.app0" {
+                XCTAssertEqual(target.appName, "Safari")
+            } else if target.bundleID == "com.example.app1" {
+                XCTAssertEqual(target.appName, "Notes")
+            } else if target.bundleID == "com.example.app2" {
+                XCTAssertEqual(target.appName, "com.example.app2")
+            }
+        }
+
+        // Mid-round (.inProgress(round: 3)):
+        var midRound = PracticeSession(mode: .speedDrill, slots: coldSlots, seed: 77)
+        play(&midRound, pattern: [true, false, true], times: [310, 420, 290])
+        XCTAssertEqual(midRound.state, .inProgress(round: 3))
+        let midRoundUpdated = midRound.updatingDisplayNames([
+            "com.example.app0": "Safari",
+            "com.example.app1": "Notes",
+            "com.example.app2": "Mail",
+        ])
+
+        XCTAssertEqual(midRoundUpdated.mode, midRound.mode)
+        XCTAssertEqual(midRoundUpdated.seed, midRound.seed)
+        XCTAssertEqual(midRoundUpdated.state, .inProgress(round: 3))
+        XCTAssertEqual(midRoundUpdated.attempts, midRound.attempts)
+        XCTAssertEqual(midRoundUpdated.currentStreak, midRound.currentStreak)
+        XCTAssertEqual(midRoundUpdated.longestStreak, midRound.longestStreak)
+        XCTAssertEqual(midRoundUpdated.targets.map(\.slotIndex), midRound.targets.map(\.slotIndex))
+        XCTAssertEqual(midRoundUpdated.slots.map(\.appName), ["Safari", "Notes", "Mail", "Slot 4"])
+        if let current = midRoundUpdated.currentTarget {
+            XCTAssertNotEqual(current.appName, current.bundleID)
+            XCTAssertEqual(current.appName, midRoundUpdated.slots[current.slotIndex].appName)
+        } else {
+            XCTFail("Expected non-nil currentTarget at round 3")
+        }
+    }
+
+    func test_updatingDisplayNames_updatesCompletedSessionAndWeakestDirectionAppName() {
+        let coldSlots: [PracticeTarget] = (0..<4).map { i in
+            let bid = "com.example.app\(i)"
+            return PracticeTarget(
+                slotIndex: i,
+                appName: bid,
+                bundleID: bid,
+                color: IdentityColor(lightness: 0.7, chroma: 0.16, hue: Double(i) * 80)
+            )
+        }
+        var completed = PracticeSession(mode: .speedDrill, slots: coldSlots, seed: 12)
+        let targetSlots = completed.targets.map(\.slotIndex)
+        let missedSlot = targetSlots[0]
+        for slot in targetSlots {
+            if slot == missedSlot {
+                completed.submit(slotIndex: (slot + 1) % 4, elapsedMs: 360)
+            } else {
+                completed.submit(slotIndex: slot, elapsedMs: 260)
+            }
+        }
+        XCTAssertTrue(completed.isCompleted)
+        XCTAssertEqual(completed.weakestDirection?.slotIndex, missedSlot)
+        XCTAssertEqual(completed.weakestDirection?.appName, "com.example.app\(missedSlot)")
+
+        let updated = completed.updatingDisplayNames([
+            "com.example.app\(missedSlot)": "  Localized Weakest  ",
+        ])
+
+        XCTAssertEqual(updated.mode, completed.mode)
+        XCTAssertEqual(updated.seed, completed.seed)
+        XCTAssertEqual(updated.state, completed.state)
+        XCTAssertEqual(updated.attempts, completed.attempts)
+        XCTAssertEqual(updated.currentStreak, completed.currentStreak)
+        XCTAssertEqual(updated.longestStreak, completed.longestStreak)
+        XCTAssertEqual(updated.targets.map(\.slotIndex), completed.targets.map(\.slotIndex))
+        XCTAssertEqual(updated.slots[missedSlot].appName, "Localized Weakest")
+        XCTAssertEqual(updated.weakestDirection?.slotIndex, missedSlot)
+        XCTAssertEqual(updated.weakestDirection?.appName, "Localized Weakest")
+    }
+
+    func test_updatingDisplayNames_updatesUnavailableSessionAndHandlesEmptyWhitespaceAndNoOps() {
+        let singleAppSlots = [
+            PracticeTarget(slotIndex: 0, appName: "com.example.solo", bundleID: "com.example.solo", color: nil),
+            PracticeTarget(slotIndex: 1, appName: "Slot 2", bundleID: nil, color: nil),
+        ]
+        let unavailable = PracticeSession(mode: .speedDrill, slots: singleAppSlots, seed: 5)
+        XCTAssertEqual(unavailable.state, .unavailable(.insufficientApps(required: 2, available: 1)))
+
+        let updatedUnavailable = unavailable.updatingDisplayNames([
+            "com.example.solo": "Finder",
+        ])
+        XCTAssertEqual(updatedUnavailable.state, unavailable.state)
+        XCTAssertEqual(updatedUnavailable.seed, unavailable.seed)
+        XCTAssertTrue(updatedUnavailable.targets.isEmpty)
+        XCTAssertTrue(updatedUnavailable.attempts.isEmpty)
+        XCTAssertEqual(updatedUnavailable.currentStreak, 0)
+        XCTAssertEqual(updatedUnavailable.longestStreak, 0)
+        XCTAssertEqual(updatedUnavailable.slots[0].appName, "Finder")
+        XCTAssertEqual(updatedUnavailable.slots[1].appName, "Slot 2")
+
+        // Empty dict, whitespace-only keys/values, unmatched keys, and identical names are exact no-ops.
+        XCTAssertEqual(updatedUnavailable.updatingDisplayNames([:]), updatedUnavailable)
+        XCTAssertEqual(
+            updatedUnavailable.updatingDisplayNames([
+                "   ": "Ignored",
+                "com.example.solo": "   \n\t ",
+                "com.example.other": "Other App",
+            ]),
+            updatedUnavailable
+        )
+        XCTAssertEqual(
+            updatedUnavailable.updatingDisplayNames([
+                "com.example.solo": "  Finder  ",
+            ]),
+            updatedUnavailable
+        )
+    }
 }

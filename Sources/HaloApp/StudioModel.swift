@@ -269,6 +269,8 @@ final class StudioModel: ObservableObject {
     nonisolated(unsafe) private var pulseClearTask: Task<Void, Never>?
     nonisolated(unsafe) private var colorWarmupTask: Task<Void, Never>?
     private var colorWarmupGeneration: UInt64 = 0
+    private var attemptedNameWarmupBundleIDs: Set<String> = []
+    private var attemptedIconWarmupBundleIDs: Set<String> = []
     private var cachedRunningDockBundleIDs: [String]?
     nonisolated(unsafe) private var runningDockScanTask: Task<Void, Never>?
     private var runningDockScanGeneration: UInt64 = 0
@@ -835,6 +837,8 @@ final class StudioModel: ObservableObject {
         if isWindowOpen {
             isWindowOpen = false
         }
+        attemptedNameWarmupBundleIDs.removeAll()
+        attemptedIconWarmupBundleIDs.removeAll()
         if isMiniaturized {
             isMiniaturized = false
         }
@@ -1003,25 +1007,60 @@ final class StudioModel: ObservableObject {
         let missingColorBundleIDs = distinctSlotBundleIDs.filter { bid in
             !overrides.keys.contains(bid) && !delegate.hasCachedIdentityColor(for: bid)
         }
-        guard !missingColorBundleIDs.isEmpty else { return }
+        let missingNameBundleIDs = WheelSlotNameWarmupPolicy.missingNameBundleIDs(
+            in: current,
+            hasCachedName: { [self] bid in
+                self.attemptedNameWarmupBundleIDs.contains(bid) || delegate.hasCachedName(for: bid)
+            }
+        )
+        let coldIconBundleIDs = distinctSlotBundleIDs.filter { bid in
+            !attemptedIconWarmupBundleIDs.contains(bid) && AppIconResolver.cachedIcon(for: bid) == nil
+        }
+        guard !coldIconBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty || !missingNameBundleIDs.isEmpty else {
+            return
+        }
 
         let generation = colorWarmupGeneration
         let targetProfileID = profile.id
+        let colorsToWarm = missingColorBundleIDs
+        let namesToWarm = missingNameBundleIDs
+        let iconsToWarm = coldIconBundleIDs
         colorWarmupTask = Task { @MainActor [weak self] in
-            let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+            let worker = Task.detached(priority: .userInitiated) { () -> (colors: [String: IdentityColor?], names: [String: String]) in
                 var extracted: [String: IdentityColor?] = [:]
-                let extractor = DominantColorExtractor()
-                extracted.reserveCapacity(missingColorBundleIDs.count)
-                for bundleID in missingColorBundleIDs {
-                    if Task.isCancelled { return extracted }
-                    guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
-                        ?? AppIconResolver.cgIcon(for: bundleID)
-                    else { continue }
-                    extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                if !colorsToWarm.isEmpty {
+                    let extractor = DominantColorExtractor()
+                    extracted.reserveCapacity(colorsToWarm.count)
+                    for bundleID in colorsToWarm {
+                        if Task.isCancelled { return (extracted, [:]) }
+                        guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                            ?? AppIconResolver.cgIcon(for: bundleID)
+                        else { continue }
+                        extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                    }
                 }
-                return extracted
+                var resolvedNames: [String: String] = [:]
+                if !namesToWarm.isEmpty {
+                    resolvedNames.reserveCapacity(namesToWarm.count)
+                    for bundleID in namesToWarm {
+                        if Task.isCancelled { return (extracted, resolvedNames) }
+                        guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
+                        let localizedName = AppIconResolver.localizedAppName(for: url)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !localizedName.isEmpty {
+                            resolvedNames[bundleID] = localizedName
+                        }
+                    }
+                }
+                for bundleID in iconsToWarm {
+                    if Task.isCancelled { return (extracted, resolvedNames) }
+                    if AppIconResolver.cachedIcon(for: bundleID) == nil {
+                        AppIconResolver.prefetchIcon(bundleID: bundleID)
+                    }
+                }
+                return (extracted, resolvedNames)
             }
-            let extracted = await withTaskCancellationHandler {
+            let result = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
@@ -1037,14 +1076,24 @@ final class StudioModel: ObservableObject {
                   self.profileID == targetProfileID
             else { return }
             self.colorWarmupTask = nil
-            guard !extracted.isEmpty else { return }
+            self.attemptedNameWarmupBundleIDs.formUnion(namesToWarm)
+            self.attemptedIconWarmupBundleIDs.formUnion(iconsToWarm)
+            let extracted = result.colors
+            let resolvedNames = result.names
+            guard !extracted.isEmpty || !resolvedNames.isEmpty else { return }
             let liveDelegate = NSApp?.delegate as? AppDelegate
-            liveDelegate?.seedIdentityColorCache(extracted)
-            self.applyResolvedColorsInPlace(
-                extracted: extracted,
-                profileID: targetProfileID,
-                delegate: liveDelegate
-            )
+            if !extracted.isEmpty {
+                liveDelegate?.seedIdentityColorCache(extracted)
+                self.applyResolvedColorsInPlace(
+                    extracted: extracted,
+                    profileID: targetProfileID,
+                    delegate: liveDelegate
+                )
+            }
+            if !resolvedNames.isEmpty {
+                liveDelegate?.seedNameCache(resolvedNames)
+                self.applyResolvedNamesInPlace(resolvedNames)
+            }
         }
     }
 
@@ -1250,6 +1299,66 @@ final class StudioModel: ObservableObject {
         }
         if didUpdateWheel {
             wheel.slots = nextWheelSlots
+        }
+    }
+
+    private func applyResolvedNamesInPlace(_ resolvedNames: [String: String]) {
+        guard !resolvedNames.isEmpty else { return }
+        let currentSourceStates = sourceSlots.map {
+            WheelSlotNameWarmupPolicy.SlotNameState(
+                slotID: $0.id,
+                bundleID: $0.app?.bundleID,
+                appName: $0.app?.name
+            )
+        }
+        let sourceUpdates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+            currentSlots: currentSourceStates,
+            resolvedNames: resolvedNames
+        )
+        if !sourceUpdates.isEmpty {
+            var nextSourceSlots = sourceSlots
+            var didUpdateSource = false
+            for index in nextSourceSlots.indices {
+                let slotID = nextSourceSlots[index].id
+                if let updatedName = sourceUpdates[slotID],
+                   let app = nextSourceSlots[index].app,
+                   app.name != updatedName {
+                    nextSourceSlots[index].app = AppRef(bundleID: app.bundleID, name: updatedName)
+                    didUpdateSource = true
+                }
+            }
+            if didUpdateSource {
+                objectWillChange.send()
+                sourceSlots = nextSourceSlots
+            }
+        }
+
+        let currentWheelStates = wheel.slots.map {
+            WheelSlotNameWarmupPolicy.SlotNameState(
+                slotID: $0.id,
+                bundleID: $0.app?.bundleID,
+                appName: $0.app?.name
+            )
+        }
+        let wheelUpdates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+            currentSlots: currentWheelStates,
+            resolvedNames: resolvedNames
+        )
+        if !wheelUpdates.isEmpty {
+            var nextWheelSlots = wheel.slots
+            var didUpdateWheel = false
+            for index in nextWheelSlots.indices {
+                let slotID = nextWheelSlots[index].id
+                if let updatedName = wheelUpdates[slotID],
+                   let app = nextWheelSlots[index].app,
+                   app.name != updatedName {
+                    nextWheelSlots[index].app = AppRef(bundleID: app.bundleID, name: updatedName)
+                    didUpdateWheel = true
+                }
+            }
+            if didUpdateWheel {
+                wheel.slots = nextWheelSlots
+            }
         }
     }
 

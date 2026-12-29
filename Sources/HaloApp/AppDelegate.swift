@@ -1897,6 +1897,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// True when `nameCache` already holds a non-empty resolved display name for `bundleID`.
+    func hasCachedName(for bundleID: String) -> Bool {
+        let trimmedID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty, let cached = nameCache[trimmedID] else { return false }
+        return !cached.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Merge off-main resolved localized display names into `nameCache` without
+    /// overwriting existing non-empty entries, so subsequent `wheelSnapshot` calls
+    /// immediately return localized names.
+    func seedNameCache(_ names: [String: String]) {
+        for (rawBundleID, rawName) in names {
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty, !name.isEmpty, !hasCachedName(for: bundleID) else { continue }
+            nameCache[bundleID] = name
+        }
+    }
+
     private func refreshSlotsBody() {
         // Wheel slots aren't visible while the ALL grid is on — defer
         // the work so the activation observer doesn't churn through
@@ -1977,10 +1996,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         let missingNameBundleIDs = WheelSlotNameWarmupPolicy.missingNameBundleIDs(
             in: snapshot,
-            hasCachedName: { bid in
-                guard let cached = self.nameCache[bid] else { return false }
-                return !cached.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
+            hasCachedName: { self.hasCachedName(for: $0) }
         )
         var seenCold: Set<String> = []
         var coldSlotBundleIDs: [String] = []
@@ -2055,14 +2071,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 var effectiveResolvedNames: [String: String] = [:]
                 if !resolvedNames.isEmpty {
+                    self.seedNameCache(resolvedNames)
                     effectiveResolvedNames.reserveCapacity(resolvedNames.count)
-                    for (bid, name) in resolvedNames {
+                    for (rawBid, rawName) in resolvedNames {
+                        let bid = rawBid.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !bid.isEmpty else { continue }
                         if let existing = self.nameCache[bid]?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !existing.isEmpty {
                             effectiveResolvedNames[bid] = existing
                         } else {
-                            self.nameCache[bid] = name
-                            effectiveResolvedNames[bid] = name
+                            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty {
+                                effectiveResolvedNames[bid] = trimmed
+                            }
                         }
                     }
                 }

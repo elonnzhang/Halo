@@ -663,6 +663,9 @@ final class PracticeArenaModel: ObservableObject {
     private var artworkLoadGeneration: UInt64 = 0
     private nonisolated(unsafe) var iconWarmupTask: Task<Void, Never>?
     private var iconWarmupGeneration: UInt64 = 0
+    private var lastWheelSnapshot: WheelSlotSnapshot?
+    private var fallbackNameCache: [String: String] = [:]
+    private var attemptedNameWarmupBundleIDs: Set<String> = []
     private var cachedRunningDockBundleIDs: [String]?
     private nonisolated(unsafe) var runningDockScanTask: Task<Void, Never>?
     private var runningDockScanGeneration: UInt64 = 0
@@ -1081,6 +1084,8 @@ final class PracticeArenaModel: ObservableObject {
         }
         self.mode = mode
         let (name, tint, wheel) = precomputedSnapshot ?? resolveCurrentWheelSnapshot()
+        lastWheelSnapshot = wheel
+        attemptedNameWarmupBundleIDs.removeAll()
         let appliedProfile = practicedProfile
         lastAppliedProfile = appliedProfile
         if appliedProfile.slotSource != .runningDockApps {
@@ -1187,19 +1192,70 @@ final class PracticeArenaModel: ObservableObject {
             colorPlan = PracticeColorWarmupPlan(hasNewlyCachedColors: false, missingBundleIDs: [])
         }
         let missingColorBundleIDs = colorPlan.missingBundleIDs
+        let missingNameBundleIDs: [String]
+        let hasNewlyCachedNames: Bool
+        if snapshotProvider == nil {
+            let delegate = NSApp?.delegate as? AppDelegate
+            if let snapshot = lastWheelSnapshot {
+                missingNameBundleIDs = WheelSlotNameWarmupPolicy.missingNameBundleIDs(
+                    in: snapshot,
+                    hasCachedName: { [self] bid in
+                        if self.attemptedNameWarmupBundleIDs.contains(bid) { return true }
+                        if let delegate {
+                            return delegate.hasCachedName(for: bid)
+                        }
+                        return self.fallbackNameCache[bid] != nil
+                    }
+                )
+            } else {
+                missingNameBundleIDs = []
+            }
+            if let delegate {
+                hasNewlyCachedNames = wheelState.slots.contains { slot in
+                    guard let app = slot.app else { return false }
+                    let trimmedName = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return (trimmedName.isEmpty || trimmedName == app.bundleID)
+                        && delegate.hasCachedName(for: app.bundleID)
+                }
+            } else {
+                hasNewlyCachedNames = false
+            }
+        } else {
+            missingNameBundleIDs = []
+            hasNewlyCachedNames = false
+        }
 
         guard isLiveRefreshAllowed else {
             pendingIconOrColorWarmup = hasCachedColdIcon
                 || !coldBundleIDs.isEmpty
                 || colorPlan.hasNewlyCachedColors
                 || !missingColorBundleIDs.isEmpty
+                || !missingNameBundleIDs.isEmpty
+                || hasNewlyCachedNames
             return
         }
         pendingIconOrColorWarmup = false
 
-        if hasCachedColdIcon || colorPlan.hasNewlyCachedColors {
+        var hydratedNames: [String: String] = [:]
+        if hasNewlyCachedNames, let delegate = NSApp?.delegate as? AppDelegate {
+            let currentBundleIDs = wheelState.slots.compactMap { $0.app?.bundleID }
+            let refreshed = delegate.wheelSnapshot(
+                profile: appliedProfile,
+                runningDockBundleIDs: appliedProfile.slotSource == .runningDockApps ? currentBundleIDs : nil,
+                cachedColorsOnly: true
+            )
+            for slot in refreshed.slots {
+                guard let app = slot.app else { continue }
+                let trimmedName = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedName.isEmpty, trimmedName != app.bundleID else { continue }
+                hydratedNames[app.bundleID] = trimmedName
+            }
+        }
+
+        if hasCachedColdIcon || colorPlan.hasNewlyCachedColors || !hydratedNames.isEmpty {
             applyWarmedIconsAndColors(
                 extracted: [:],
+                resolvedNames: hydratedNames,
                 refreshCachedColors: colorPlan.hasNewlyCachedColors,
                 profileID: targetProfileID
             )
@@ -1209,33 +1265,51 @@ final class PracticeArenaModel: ObservableObject {
                 resolvedColorCount: visuals.filter { $0.target.hasChromaticColor }.count
             )
         }
-        guard !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty else { return }
+        guard !coldBundleIDs.isEmpty || !missingColorBundleIDs.isEmpty || !missingNameBundleIDs.isEmpty else {
+            return
+        }
 
         let warmupGeneration = iconWarmupGeneration
-        isWarmingUpColors = !missingColorBundleIDs.isEmpty
+        let colorsToWarm = missingColorBundleIDs
+        let namesToWarm = missingNameBundleIDs
+        let iconsToWarm = coldBundleIDs
+        isWarmingUpColors = !colorsToWarm.isEmpty
         iconWarmupTask = Task { @MainActor [weak self] in
-            let worker = Task.detached(priority: .userInitiated) { () -> [String: IdentityColor?] in
+            let worker = Task.detached(priority: .userInitiated) { () -> (colors: [String: IdentityColor?], names: [String: String]) in
                 var extracted: [String: IdentityColor?] = [:]
-                if !missingColorBundleIDs.isEmpty {
+                if !colorsToWarm.isEmpty {
                     let extractor = DominantColorExtractor()
-                    extracted.reserveCapacity(missingColorBundleIDs.count)
-                    for bundleID in missingColorBundleIDs {
-                        if Task.isCancelled { return extracted }
+                    extracted.reserveCapacity(colorsToWarm.count)
+                    for bundleID in colorsToWarm {
+                        if Task.isCancelled { return (extracted, [:]) }
                         guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
                             ?? AppIconResolver.cgIcon(for: bundleID)
                         else { continue }
                         extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
                     }
                 }
-                for bundleID in coldBundleIDs {
-                    if Task.isCancelled { return extracted }
+                var resolvedNames: [String: String] = [:]
+                if !namesToWarm.isEmpty {
+                    resolvedNames.reserveCapacity(namesToWarm.count)
+                    for bundleID in namesToWarm {
+                        if Task.isCancelled { return (extracted, resolvedNames) }
+                        guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
+                        let localizedName = AppIconResolver.localizedAppName(for: url)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !localizedName.isEmpty {
+                            resolvedNames[bundleID] = localizedName
+                        }
+                    }
+                }
+                for bundleID in iconsToWarm {
+                    if Task.isCancelled { return (extracted, resolvedNames) }
                     if AppIconResolver.cachedIcon(for: bundleID) == nil {
                         AppIconResolver.prefetchIcon(bundleID: bundleID)
                     }
                 }
-                return extracted
+                return (extracted, resolvedNames)
             }
-            let extracted = await withTaskCancellationHandler {
+            let result = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
@@ -1251,8 +1325,10 @@ final class PracticeArenaModel: ObservableObject {
                 return
             }
             self.pendingIconOrColorWarmup = false
+            self.attemptedNameWarmupBundleIDs.formUnion(namesToWarm)
             self.applyWarmedIconsAndColors(
-                extracted: extracted,
+                extracted: result.colors,
+                resolvedNames: result.names,
                 refreshCachedColors: false,
                 profileID: targetProfileID
             )
@@ -1261,6 +1337,7 @@ final class PracticeArenaModel: ObservableObject {
 
     private func applyWarmedIconsAndColors(
         extracted: [String: IdentityColor?],
+        resolvedNames: [String: String] = [:],
         refreshCachedColors: Bool = false,
         profileID targetProfileID: UUID
     ) {
@@ -1268,6 +1345,18 @@ final class PracticeArenaModel: ObservableObject {
         var resolvedBySlot: [Int: (color: IdentityColor, hasCandidate: Bool)] = [:]
         if !extracted.isEmpty {
             delegate?.seedIdentityColorCache(extracted)
+        }
+        if !resolvedNames.isEmpty {
+            if let delegate {
+                delegate.seedNameCache(resolvedNames)
+            } else {
+                for (rawBundleID, rawName) in resolvedNames {
+                    let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !bundleID.isEmpty, !name.isEmpty, fallbackNameCache[bundleID] == nil else { continue }
+                    fallbackNameCache[bundleID] = name
+                }
+            }
         }
         if !extracted.isEmpty || refreshCachedColors {
             if let delegate,
@@ -1301,7 +1390,24 @@ final class PracticeArenaModel: ObservableObject {
             }
         }
 
-        if !resolvedBySlot.isEmpty {
+        let nameUpdates: [Int: String]
+        if !resolvedNames.isEmpty {
+            let currentNameSlots = wheelState.slots.map {
+                WheelSlotNameWarmupPolicy.SlotNameState(
+                    slotID: $0.id,
+                    bundleID: $0.app?.bundleID,
+                    appName: $0.app?.name
+                )
+            }
+            nameUpdates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+                currentSlots: currentNameSlots,
+                resolvedNames: resolvedNames
+            )
+        } else {
+            nameUpdates = [:]
+        }
+
+        if !resolvedBySlot.isEmpty || !nameUpdates.isEmpty {
             var nextWheelSlots = wheelState.slots
             var didUpdateWheel = false
             for index in nextWheelSlots.indices {
@@ -1309,6 +1415,12 @@ final class PracticeArenaModel: ObservableObject {
                 if let resolved = resolvedBySlot[slotID],
                    nextWheelSlots[index].identityColor != resolved.color {
                     nextWheelSlots[index].identityColor = resolved.color
+                    didUpdateWheel = true
+                }
+                if let updatedName = nameUpdates[slotID],
+                   let app = nextWheelSlots[index].app,
+                   app.name != updatedName {
+                    nextWheelSlots[index].app = AppRef(bundleID: app.bundleID, name: updatedName)
                     didUpdateWheel = true
                 }
             }
@@ -1335,6 +1447,12 @@ final class PracticeArenaModel: ObservableObject {
                     changed = true
                 }
             }
+            if nextTarget.isApp,
+               let updatedName = nameUpdates[nextTarget.slotIndex],
+               nextTarget.appName != updatedName {
+                nextTarget.appName = updatedName
+                changed = true
+            }
             guard changed else { return visual }
             didUpdateVisuals = true
             return PracticeSlotVisual(
@@ -1345,6 +1463,13 @@ final class PracticeArenaModel: ObservableObject {
         }
         if didUpdateVisuals {
             visuals = refreshedVisuals
+        }
+
+        if !resolvedNames.isEmpty {
+            let updatedSession = session.updatingDisplayNames(resolvedNames)
+            if updatedSession != session {
+                session = updatedSession
+            }
         }
 
         hydrateColorMemorySessionIfPossible(resolvedColorCount: resolvedBySlot.count)
@@ -1879,6 +2004,8 @@ final class PracticeArenaModel: ObservableObject {
         iconWarmupTask = nil
         iconWarmupGeneration &+= 1
         isWarmingUpColors = false
+        lastWheelSnapshot = nil
+        attemptedNameWarmupBundleIDs.removeAll()
         runningDockScanTask?.cancel()
         runningDockScanTask = nil
         runningDockScanGeneration &+= 1
@@ -2184,6 +2311,7 @@ final class PracticeArenaModel: ObservableObject {
         // blocking `@MainActor` on synchronous icon decoding, colour
         // extraction, or `NSWorkspace.shared.runningApplications` scanning.
         let records = UsageStore().allRecords()
+        let cachedNames = fallbackNameCache
         let snapshot = WheelSlotResolver.resolve(
             slotCount: targetProfile.slotCount,
             frequencyProfile: targetProfile.frequencyProfile,
@@ -2193,7 +2321,7 @@ final class PracticeArenaModel: ObservableObject {
                 targetProfile.identityOverrides[bundleID]
             },
             appRef: { bundleID in
-                AppRef(bundleID: bundleID, name: Self.appName(for: bundleID))
+                AppRef(bundleID: bundleID, name: cachedNames[bundleID] ?? bundleID)
             },
             extractColor: { _ in nil },
             slotSource: targetProfile.slotSource,
@@ -2262,13 +2390,6 @@ final class PracticeArenaModel: ObservableObject {
         }
 
         return (targets, visuals, haloSlots)
-    }
-
-    private static func appName(for bundleID: String) -> String {
-        guard let url = AppIconResolver.applicationURL(for: bundleID) else {
-            return bundleID
-        }
-        return AppIconResolver.localizedAppName(for: url)
     }
 }
 
