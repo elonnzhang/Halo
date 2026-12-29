@@ -138,10 +138,11 @@ struct ProfileTabBar: View {
                 }
             }
             .padding(4)
-            .background(stripBackground(style: style, isDark: isDark))
+            .modifier(ProfileStripGlassBackground(style: style, isDark: isDark))
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(strokeColor(style: style), lineWidth: style.borderWidth)
+                    .allowsHitTesting(false)
             )
             .animation(
                 Animation.Halo.pillSlide(reduceMotion: reduceMotion),
@@ -268,32 +269,43 @@ struct ProfileTabBar: View {
         .accessibilityAddTraits(isActive ? [.isSelected, .isButton] : [.isButton])
     }
 
-    private func stripBackground(style: ChromeStyle, isDark: Bool) -> some View {
-        let backingColor = isDark ? Color.black : Color.white
-        return Group {
+    private struct ProfileStripGlassBackground: ViewModifier {
+        let style: ProfileTabBar.ChromeStyle
+        let isDark: Bool
+
+        func body(content: Content) -> some View {
+            let shape = Capsule(style: .continuous)
+            let backingColor = isDark ? Color.black : Color.white
             if #available(macOS 26.0, *) {
-                ZStack {
-                    Capsule(style: .continuous)
-                        .fill(.clear)
-                        .glassEffect(.regular, in: Capsule(style: .continuous))
-                    if style.glassBackingOpacity > 0 {
-                        Capsule(style: .continuous)
-                            .fill(backingColor.opacity(style.glassBackingOpacity))
-                            .allowsHitTesting(false)
+                // Apply `.glassEffect(.regular, in: shape)` directly to the
+                // padded strip (tint-free so AppKit off-screen `cacheDisplay`
+                // stays clean) and layer any High Contrast backing plate
+                // between the strip content and the glass surface.
+                content
+                    .background {
+                        if style.glassBackingOpacity > 0 {
+                            shape
+                                .fill(backingColor.opacity(style.glassBackingOpacity))
+                                .allowsHitTesting(false)
+                        }
                     }
-                }
+                    .glassEffect(.regular, in: shape)
             } else {
-                ZStack {
-                    VisualEffectBackground(
-                        material: .hudWindow,
-                        blendingMode: .behindWindow,
-                        state: .active
-                    )
-                    .clipShape(Capsule(style: .continuous))
-                    Capsule(style: .continuous)
-                        .fill(backingColor.opacity(style.fallbackBackingOpacity))
-                        .allowsHitTesting(false)
-                }
+                content
+                    .background {
+                        ZStack {
+                            VisualEffectBackground(
+                                material: .hudWindow,
+                                blendingMode: .behindWindow,
+                                state: .active
+                            )
+                            .clipShape(shape)
+                            .allowsHitTesting(false)
+                            shape
+                                .fill(backingColor.opacity(style.fallbackBackingOpacity))
+                                .allowsHitTesting(false)
+                        }
+                    }
             }
         }
     }

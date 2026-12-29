@@ -194,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastRegisteredHotkeyKeyCode: UInt32?
     private var lastRegisteredHotkeyMods: HotkeyModifiers?
     private var lastAppliedAppearanceMode: AppearanceMode?
+    private var lastAppliedHighContrast: Bool?
     private var lastSlotsPrefsFingerprint: SlotsPrefsFingerprint?
     private var pausedForOnboarding = false
     private var pausedForHotkeyCapture = false
@@ -1094,20 +1095,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Push `prefs.appearanceMode` onto `NSApp.appearance` so Settings, the
-    /// Pin picker, alerts, and any other non-HUD window flip live. The Halo
-    /// wheel and Welcome overlay set their own `NSPanel.appearance` and
-    /// stay dark by design.
+    /// Pin picker, alerts, and any other non-HUD window flip live (honoring
+    /// macOS Increase Contrast high-contrast Aqua variants). The Halo wheel,
+    /// ALL grid, and Welcome overlay manage their own dark `NSPanel.appearance`.
     private func applyAppearance() {
         let mode = prefs.appearanceMode
-        guard mode != lastAppliedAppearanceMode else { return }
-        lastAppliedAppearanceMode = mode
-        let appearance: NSAppearance?
-        switch mode {
-        case .system: appearance = nil
-        case .light:  appearance = NSAppearance(named: .aqua)
-        case .dark:   appearance = NSAppearance(named: .darkAqua)
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        guard mode != lastAppliedAppearanceMode || highContrast != lastAppliedHighContrast else {
+            return
         }
-        NSApp.appearance = appearance
+        lastAppliedAppearanceMode = mode
+        lastAppliedHighContrast = highContrast
+        NSApp.appearance = HaloAppearancePolicy.appearance(
+            for: mode,
+            highContrast: highContrast
+        )
     }
 
     private func summonShortcutLabel() -> String {
@@ -1352,6 +1354,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             workspaceObservers.append(token)
         }
+
+        let accessibilityToken = workspaceCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applyAppearance()
+            }
+        }
+        workspaceObservers.append(accessibilityToken)
 
         let distributedCenter = DistributedNotificationCenter.default()
         let screenLockedToken = distributedCenter.addObserver(
@@ -2024,7 +2037,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) -> HotkeyModifiers {
         let isHotkeyHeld = hotkey?.isHoldEngaged ?? false
         let isDoubleTapHeld = doubleTapMonitor?.isHolding ?? false
-        if !isHotkeyHeld && !isDoubleTapHeld && !residualHeldSummonModifiers.isEmpty {
+        if !residualHeldSummonModifiers.isEmpty {
             residualHeldSummonModifiers = WheelKeyRouting.remainingSessionSummonModifiers(
                 sessionModifiers: residualHeldSummonModifiers,
                 hasCommand: hasCommand,
@@ -2033,12 +2046,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 hasShift: hasShift
             )
         }
-        return WheelKeyRouting.heldSummonModifiers(
+        return WheelKeyRouting.activeHeldSummonModifiers(
             isHotkeyHeld: isHotkeyHeld,
             hotkeyModifiers: prefs.summonHotkey.modifiers,
             isDoubleTapHeld: isDoubleTapHeld,
             doubleTapTrigger: prefs.doubleTapTrigger,
-            sessionSummonModifiers: residualHeldSummonModifiers
+            residualSessionModifiers: residualHeldSummonModifiers,
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption,
+            hasShift: hasShift
         )
     }
 
@@ -2386,6 +2403,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// in grid mode is a no-op: ESC, click-outside (handled by the
     /// grid view), Return, or clicking a cell are the dismiss paths.
     private func commitFromHold() {
+        if !residualHeldSummonModifiers.isEmpty {
+            let flags = NSEvent.modifierFlags
+            residualHeldSummonModifiers = WheelKeyRouting.remainingSessionSummonModifiers(
+                sessionModifiers: residualHeldSummonModifiers,
+                hasCommand: flags.contains(.command),
+                hasControl: flags.contains(.control),
+                hasOption: flags.contains(.option),
+                hasShift: flags.contains(.shift)
+            )
+        }
         if state.isGridMode || state.isProfileMenuOpen { return }
         if suppressNextHoldRelease {
             suppressNextHoldRelease = false

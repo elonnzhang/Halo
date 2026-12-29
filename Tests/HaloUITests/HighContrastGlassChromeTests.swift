@@ -946,7 +946,8 @@ final class HighContrastGlassChromeTests: XCTestCase {
     private func renderHostedBitmap<V: View>(
         _ view: V,
         size: NSSize,
-        colorScheme: ColorScheme
+        colorScheme: ColorScheme,
+        settleDuration: TimeInterval = 0.05
     ) throws -> (fittingSize: NSSize, rep: NSBitmapImageRep) {
         let appearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
         let appearance = NSAppearance(named: appearanceName)
@@ -974,7 +975,7 @@ final class HighContrastGlassChromeTests: XCTestCase {
         panel.orderBack(nil)
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        RunLoop.main.run(until: Date().addingTimeInterval(settleDuration))
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
 
@@ -1124,6 +1125,137 @@ final class HighContrastGlassChromeTests: XCTestCase {
                         "ArcWindowCapsule foreground text must remain visibly contrasted inside compatGlassEffectContainer (hc=\(highContrast), selected=\(isSelected), scheme=\(scheme), ratio=\(contrastRatio))"
                     )
                 }
+            }
+        }
+    }
+
+    // MARK: - Batch 302: Direct .glassEffect rendered tests for ProfileTabBar, StudioAgentPill & OnboardingChip
+
+    func test_profileTabBar_directGlassEffect_rendersVisibleForegroundContrastAcrossModes() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        let workID = UUID()
+        let personalID = UUID()
+        let pills = [
+            ProfilePill(id: GridProfile.id, name: "ALL", tint: nil),
+            ProfilePill(id: workID, name: "Work", tint: nil),
+            ProfilePill(id: personalID, name: "Personal", tint: nil),
+        ]
+
+        for highContrast in [false, true] {
+            for scheme: ColorScheme in [.dark, .light] {
+                let isDark = scheme == .dark
+                let backdrop: Color = isDark ? Color(white: 0.12) : Color(white: 0.88)
+                let view = ZStack {
+                    backdrop
+                    ProfileTabBar(
+                        pills: pills,
+                        activeID: workID,
+                        onSwitch: { _ in },
+                        highContrastOverride: highContrast
+                    )
+                }
+                .frame(width: 280, height: 56)
+
+                let (fitting, rep) = try renderHostedBitmap(
+                    view,
+                    size: NSSize(width: 280, height: 56),
+                    colorScheme: scheme
+                )
+                XCTAssertGreaterThan(fitting.width, 0)
+                XCTAssertGreaterThan(fitting.height, 0)
+
+                let metrics = measureForegroundContrast(in: rep)
+                XCTAssertGreaterThan(metrics.visiblePixels, 100)
+                let contrastRatio = IdentityColor.wcagContrastRatio(metrics.maxLum, metrics.minLum)
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio,
+                    2.0,
+                    "ProfileTabBar foreground pills must remain visibly contrasted with direct .glassEffect (hc=\(highContrast), scheme=\(scheme), ratio=\(contrastRatio))"
+                )
+            }
+        }
+    }
+
+    func test_studioAgentPill_directGlassEffect_rendersVisibleForegroundContrastAcrossModes() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        for highContrast in [false, true] {
+            for scheme: ColorScheme in [.dark, .light] {
+                let isDark = scheme == .dark
+                let backdrop: Color = isDark ? Color(white: 0.12) : Color(white: 0.88)
+                let view = ZStack {
+                    backdrop
+                    StudioAgentPill(
+                        toolName: "Codex",
+                        statusColor: .green,
+                        statusText: Text("Generating…"),
+                        live: false,
+                        highContrastOverride: highContrast
+                    )
+                    .frame(width: 220)
+                }
+                .frame(width: 260, height: 76)
+
+                let (fitting, rep) = try renderHostedBitmap(
+                    view,
+                    size: NSSize(width: 260, height: 76),
+                    colorScheme: scheme
+                )
+                XCTAssertGreaterThan(fitting.width, 0)
+                XCTAssertGreaterThan(fitting.height, 0)
+
+                let metrics = measureForegroundContrast(in: rep)
+                XCTAssertGreaterThan(metrics.visiblePixels, 100)
+                let contrastRatio = IdentityColor.wcagContrastRatio(metrics.maxLum, metrics.minLum)
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio,
+                    2.0,
+                    "StudioAgentPill foreground text must remain visibly contrasted with direct .glassEffect (hc=\(highContrast), scheme=\(scheme), ratio=\(contrastRatio))"
+                )
+            }
+        }
+    }
+
+    func test_onboardingChip_directGlassEffect_rendersVisibleForegroundContrastAcrossModes() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+
+        for highContrast in [false, true] {
+            for scheme: ColorScheme in [.dark, .light] {
+                let isDark = scheme == .dark
+                let backdrop: Color = isDark ? Color(white: 0.12) : Color(white: 0.88)
+                let view = ZStack {
+                    backdrop
+                    OnboardingChip(
+                        gestureFlow: "Double-tap ⌥ · Glide · Release",
+                        isHighContrast: highContrast
+                    )
+                }
+                .frame(width: 420, height: 120)
+
+                let (fitting, rep) = try renderHostedBitmap(
+                    view,
+                    size: NSSize(width: 420, height: 120),
+                    colorScheme: scheme,
+                    settleDuration: 0.30
+                )
+                XCTAssertGreaterThan(fitting.width, 0)
+                XCTAssertGreaterThan(fitting.height, 0)
+
+                let metrics = measureForegroundContrast(in: rep)
+                XCTAssertGreaterThan(metrics.visiblePixels, 100)
+                let contrastRatio = IdentityColor.wcagContrastRatio(metrics.maxLum, metrics.minLum)
+                XCTAssertGreaterThanOrEqual(
+                    contrastRatio,
+                    2.0,
+                    "OnboardingChip foreground copy must remain visibly contrasted with direct .glassEffect (hc=\(highContrast), scheme=\(scheme), ratio=\(contrastRatio))"
+                )
             }
         }
     }

@@ -430,11 +430,14 @@ final class InputMonitorCoordinator {
         flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
             guard let self = self, self.state.phase != .hidden || self.state.isGridMode else { return event }
             let flags = event.modifierFlags
+            let hasCommand = flags.contains(.command)
+            let hasControl = flags.contains(.control)
+            let hasOption = flags.contains(.option)
             let nowHeld = flags.contains(.shift)
             self.handlers.onModifierFlagsChanged(
-                flags.contains(.command),
-                flags.contains(.control),
-                flags.contains(.option),
+                hasCommand,
+                hasControl,
+                hasOption,
                 nowHeld
             )
             // Profile pill menu open: keep the ⇧ edge detector in sync so
@@ -451,13 +454,35 @@ final class InputMonitorCoordinator {
                 self.shiftHeld = nowHeld
                 return event
             }
-            // Only react on the off→on edge; ignore the release edge and
-            // ignore other modifier deltas (⌘ during double-tap, ⌥, ⌃).
-            guard nowHeld, !self.shiftHeld else {
-                self.shiftHeld = nowHeld
+            // Strip Halo's active hold-to-summon trigger modifiers so holding
+            // e.g. `⌥⌘Space` or double-tap-holding `⌥`/`⌘`/`⌃` and pressing `⇧`
+            // still toggles Action Arc, while unrelated modifier chords
+            // (`⌘⇧4`, `⌘⇧5`, `⌘⇧Tab`, `⌃⇧Tab`, `⌥⇧…`) do not accidentally
+            // open or dismiss it.
+            let heldMods = self.handlers.heldSummonModifiers(
+                hasCommand,
+                hasControl,
+                hasOption,
+                nowHeld
+            )
+            let effective = WheelKeyRouting.strippingHeldSummonModifiers(
+                hasCommand: hasCommand,
+                hasControl: hasControl,
+                hasOption: hasOption,
+                hasShift: nowHeld,
+                heldSummonModifiers: heldMods
+            )
+            let previousShiftHeld = self.shiftHeld
+            self.shiftHeld = nowHeld
+            guard ArcExecutor.shouldToggleOnShiftEdge(
+                previousShiftHeld: previousShiftHeld,
+                nowShiftHeld: nowHeld,
+                effectiveHasCommand: effective.hasCommand,
+                effectiveHasControl: effective.hasControl,
+                effectiveHasOption: effective.hasOption
+            ) else {
                 return event
             }
-            self.shiftHeld = nowHeld
             self.arc.toggle()
             return event
         }

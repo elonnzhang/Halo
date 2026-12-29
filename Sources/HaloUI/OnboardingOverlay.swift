@@ -437,32 +437,23 @@ struct OnboardingChip: View {
             : Color.primary.opacity(0.10)
         let rimWidth: CGFloat = effectiveHighContrast ? 1.25 : 0.6
 
-        // ZStack with the RoundedRectangle as the *bottom* fill is more
-        // reliable than `.background(_:).clipShape(_:)` on Liquid Glass —
-        // the latter can leak its material a fraction past the clipping
-        // path at certain DPIs, showing the visible square panel edge.
-        ZStack {
-            chipBackground(isDark: isDark)
-            chipContent
-            chipShape
-                .strokeBorder(rimColor, lineWidth: rimWidth)
-        }
-        .frame(width: 368, height: 86)
-        // Two-layer shadow: a tight contact shadow + a much softer halo
-        // that fades to transparent over 30+ points. The host panel has
-        // 50pt of margin around the chip so the halo has room to die out
-        // before it hits the panel's rectangular edge.
-        .shadow(color: .black.opacity(effectiveHighContrast ? 0.26 : 0.16), radius: 4, x: 0, y: 2)
-        .shadow(color: .black.opacity(effectiveHighContrast ? 0.20 : 0.12), radius: 22, x: 0, y: 10)
-        // Outer container — centred in the larger panel.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .opacity(appear ? 1 : 0)
-        .offset(y: appear ? 0 : Self.initialOffsetY(reduceMotion: reduceMotion))
-        .onAppear {
-            withAnimation(.easeOut(duration: Self.entryDuration(reduceMotion: reduceMotion))) {
-                appear = true
+        chipSurface(isDark: isDark, rimColor: rimColor, rimWidth: rimWidth)
+            .frame(width: 368, height: 86)
+            // Two-layer shadow: a tight contact shadow + a much softer halo
+            // that fades to transparent over 30+ points. The host panel has
+            // 50pt of margin around the chip so the halo has room to die out
+            // before it hits the panel's rectangular edge.
+            .shadow(color: .black.opacity(effectiveHighContrast ? 0.26 : 0.16), radius: 4, x: 0, y: 2)
+            .shadow(color: .black.opacity(effectiveHighContrast ? 0.20 : 0.12), radius: 22, x: 0, y: 10)
+            // Outer container — centred in the larger panel.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(appear ? 1 : 0)
+            .offset(y: appear ? 0 : Self.initialOffsetY(reduceMotion: reduceMotion))
+            .onAppear {
+                withAnimation(.easeOut(duration: Self.entryDuration(reduceMotion: reduceMotion))) {
+                    appear = true
+                }
             }
-        }
     }
 
     private var chipShape: RoundedRectangle {
@@ -470,35 +461,54 @@ struct OnboardingChip: View {
     }
 
     /// Dual-branch glass surface per Halo's Liquid Glass rules:
-    /// - macOS 26+: native `.glassEffect(.regular, in: chipShape)` with no
-    ///   `.ultraThinMaterial` stacked underneath; High Contrast adds a crisp
-    ///   backing plate so text stays legible against vivid wallpapers.
+    /// - macOS 26+: native `.glassEffect(.regular, in: chipShape)` applied
+    ///   directly on `chipContent` (tint-free so AppKit off-screen
+    ///   `cacheDisplay` stays clean), with High Contrast layering a crisp
+    ///   backing plate in `.background` between content and glass, and the
+    ///   rim stroke in `.overlay` outside the glass surface.
     /// - macOS 13–25: AppKit `VisualEffectBackground(.hudWindow, .behindWindow, .active)`
     ///   clipped to `chipShape` plus a theme tint fill so the non-activating
     ///   panel never flattens its blur.
     @ViewBuilder
-    private func chipBackground(isDark: Bool) -> some View {
+    private func chipSurface(isDark: Bool, rimColor: Color, rimWidth: CGFloat) -> some View {
+        let backingColor: Color = isDark ? .black : .white
+        let glassBackingOpacity: Double = effectiveHighContrast ? (isDark ? 0.72 : 0.86) : 0.0
         if #available(macOS 26.0, *) {
-            ZStack {
-                chipShape
-                    .fill(.clear)
-                    .glassEffect(.regular, in: chipShape)
-                if effectiveHighContrast {
-                    chipShape
-                        .fill(isDark ? Color.black.opacity(0.72) : Color.white.opacity(0.86))
+            chipContent
+                .background {
+                    if glassBackingOpacity > 0 {
+                        chipShape
+                            .fill(backingColor.opacity(glassBackingOpacity))
+                            .allowsHitTesting(false)
+                    }
                 }
-            }
-        } else {
-            ZStack {
-                VisualEffectBackground(
-                    material: .hudWindow,
-                    blendingMode: .behindWindow,
-                    state: .active
+                .glassEffect(.regular, in: chipShape)
+                .overlay(
+                    chipShape
+                        .strokeBorder(rimColor, lineWidth: rimWidth)
+                        .allowsHitTesting(false)
                 )
-                .clipShape(chipShape)
-                chipShape
-                    .fill(legacyTintFill(isDark: isDark))
-            }
+        } else {
+            chipContent
+                .background {
+                    ZStack {
+                        VisualEffectBackground(
+                            material: .hudWindow,
+                            blendingMode: .behindWindow,
+                            state: .active
+                        )
+                        .clipShape(chipShape)
+                        .allowsHitTesting(false)
+                        chipShape
+                            .fill(legacyTintFill(isDark: isDark))
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay(
+                    chipShape
+                        .strokeBorder(rimColor, lineWidth: rimWidth)
+                        .allowsHitTesting(false)
+                )
         }
     }
 

@@ -617,16 +617,11 @@ private struct StudioEditor: View {
             if #available(macOS 26.0, *) {
                 label
                     .background {
-                        ZStack {
-                            shape
-                                .fill(.clear)
-                                .glassEffect(.regular, in: shape)
-                                .allowsHitTesting(false)
-                            shape
-                                .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
-                                .allowsHitTesting(false)
-                        }
+                        shape
+                            .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
+                            .allowsHitTesting(false)
                     }
+                    .glassEffect(.regular, in: shape)
                     .overlay(
                         shape
                             .strokeBorder(borderColor, lineWidth: 1.25)

@@ -4824,4 +4824,236 @@ final class LauncherInputRoutingTests: XCTestCase {
             "p"
         )
     }
+
+    // MARK: - Active Held Summon Modifiers (Double-Tap Poll Lag & Partial Release)
+
+    func test_wheelKeyRouting_activeHeldSummonModifiers_doubleTapCommandReleaseDuringPollLagClearsAndPreservesAllCommandShortcuts() {
+        // Double-tap ⌘ → Tab into ALL → user lifts ⌘ while DoubleTapMonitor's
+        // 0–40 ms poll still reports `isDoubleTapHeld == true`.
+        var residual: HotkeyModifiers = [.command]
+
+        // flagsChanged arrives when user releases ⌘: live physical flags are all false.
+        residual = WheelKeyRouting.remainingSessionSummonModifiers(
+            sessionModifiers: residual,
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(residual, [], "residualHeldSummonModifiers must clear immediately on release even while isDoubleTapHeld lags true")
+
+        let heldDuringLag = WheelKeyRouting.activeHeldSummonModifiers(
+            isHotkeyHeld: false,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: true,
+            doubleTapTrigger: .command,
+            residualSessionModifiers: residual,
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(heldDuringLag, [], "Released ⌘ must never be stripped during DoubleTapMonitor poll lag")
+
+        // After the poll catches up (`isDoubleTapHeld == false`) and the user
+        // intentionally presses ⌘L / ⌘P / ⌘R / ⌘Q / ⌘+ / ⌘- / ⌘0 / ⌘⌫ in ALL,
+        // `residual` is already empty so `activeHeldSummonModifiers` returns []
+        // and `effective.hasCommand` stays `true`.
+        let heldForFreeHandCmd = WheelKeyRouting.activeHeldSummonModifiers(
+            isHotkeyHeld: false,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: false,
+            doubleTapTrigger: .command,
+            residualSessionModifiers: residual,
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(heldForFreeHandCmd, [])
+
+        let effectiveCmd = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: heldForFreeHandCmd
+        )
+        XCTAssertTrue(effectiveCmd.hasCommand)
+        XCTAssertTrue(WheelKeyRouting.isPlainCommand(effectiveCmd))
+
+        // Verify ALL Command letter shortcuts: ⌘L, ⌘P, ⌘R, ⌘Q.
+        for (letter, keyCode): (String, Int) in [("l", 37), ("p", 35), ("r", 15), ("q", 12)] {
+            let resolved = KeyboardLayoutResolver.commandShortcutLetter(
+                characters: WheelKeyRouting.commandShortcutCharacters(
+                    characters: letter,
+                    rawHasOption: false,
+                    rawHasControl: false,
+                    effective: effectiveCmd
+                ),
+                charactersIgnoringModifiers: letter,
+                keyCode: keyCode
+            )
+            XCTAssertEqual(resolved, letter, "⌘\(letter.uppercased()) must resolve cleanly after lifting double-tap ⌘")
+        }
+
+        // Verify ALL zoom shortcuts: ⌘+, ⌘-, ⌘0.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "=",
+                charactersIgnoringModifiers: "=",
+                keyCode: 24,
+                hasShift: effectiveCmd.hasShift
+            ),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "-",
+                charactersIgnoringModifiers: "-",
+                keyCode: 27,
+                hasShift: effectiveCmd.hasShift
+            ),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "0",
+                charactersIgnoringModifiers: "0",
+                keyCode: 29,
+                hasShift: effectiveCmd.hasShift
+            ),
+            .reset
+        )
+
+        // Verify ALL search clear shortcut: ⌘⌫.
+        XCTAssertEqual(
+            GridKeyRouting.backspaceAction(
+                hasCommand: effectiveCmd.hasCommand,
+                hasControl: effectiveCmd.hasControl,
+                hasOption: effectiveCmd.hasOption,
+                hasShift: effectiveCmd.hasShift
+            ),
+            .clearAll
+        )
+
+        // Also verify double-tap ⌥ and ⌃ clear cleanly when lifted during poll lag.
+        for trigger in [DoubleTapTrigger.leftOption, .rightOption, .control] {
+            let heldAfterLift = WheelKeyRouting.activeHeldSummonModifiers(
+                isHotkeyHeld: false,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: true,
+                doubleTapTrigger: trigger,
+                residualSessionModifiers: WheelKeyRouting.doubleTapTriggerModifiers(trigger),
+                hasCommand: false,
+                hasControl: false,
+                hasOption: false,
+                hasShift: false
+            )
+            XCTAssertEqual(heldAfterLift, [], "Released \(trigger) must not be stripped during poll lag")
+        }
+    }
+
+    func test_wheelKeyRouting_activeHeldSummonModifiers_whileCommandStillPhysicallyHeldStripsCommandForNavigationKeys() {
+        let held = WheelKeyRouting.activeHeldSummonModifiers(
+            isHotkeyHeld: false,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: true,
+            doubleTapTrigger: .command,
+            residualSessionModifiers: [.command],
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(held, [.command])
+
+        let effective = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: held
+        )
+        XCTAssertFalse(effective.hasCommand)
+        XCTAssertTrue(
+            WheelKeyRouting.allowsProfileCycleTab(
+                hasCommand: effective.hasCommand,
+                hasControl: effective.hasControl,
+                hasOption: effective.hasOption
+            )
+        )
+        XCTAssertTrue(
+            WheelKeyRouting.allowsEscapeKey(
+                hasCommand: effective.hasCommand,
+                hasControl: effective.hasControl,
+                hasOption: effective.hasOption
+            )
+        )
+        XCTAssertTrue(
+            WheelKeyRouting.allowsArrowKey(
+                hasControl: effective.hasControl,
+                hasOption: effective.hasOption
+            )
+        )
+        XCTAssertTrue(
+            WheelKeyRouting.allowsDigitKey(
+                hasCommand: effective.hasCommand,
+                hasControl: effective.hasControl,
+                hasOption: effective.hasOption,
+                hasShift: effective.hasShift
+            )
+        )
+    }
+
+    func test_wheelKeyRouting_activeHeldSummonModifiers_optionCommandSpacePartialAndFullRelease() {
+        var residual: HotkeyModifiers = [.option, .command]
+
+        // User lifts ⌥ while still holding ⌘ (even if Carbon hotkey hold is still engaged):
+        // residual narrows to [.command] and activeHeldSummonModifiers returns [.command].
+        residual = WheelKeyRouting.remainingSessionSummonModifiers(
+            sessionModifiers: residual,
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(residual, [.command])
+
+        let activePartial = WheelKeyRouting.activeHeldSummonModifiers(
+            isHotkeyHeld: true,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: false,
+            doubleTapTrigger: .leftOption,
+            residualSessionModifiers: residual,
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(activePartial, [.command])
+
+        // Once ⌘ is also lifted, residual clears to [] and activeHeldSummonModifiers returns [].
+        residual = WheelKeyRouting.remainingSessionSummonModifiers(
+            sessionModifiers: residual,
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(residual, [])
+
+        let activeReleased = WheelKeyRouting.activeHeldSummonModifiers(
+            isHotkeyHeld: false,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: false,
+            doubleTapTrigger: .leftOption,
+            residualSessionModifiers: residual,
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(activeReleased, [])
+    }
 }

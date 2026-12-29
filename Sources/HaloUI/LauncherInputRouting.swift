@@ -1070,6 +1070,39 @@ public enum WheelKeyRouting {
         return held
     }
 
+    /// Returns the summon modifier key(s) that are both part of the active
+    /// hold-to-summon / residual session set AND still physically held right
+    /// now. Intersecting with the live modifier flags ensures a released
+    /// trigger key (for example lifting `⌘` during `DoubleTapMonitor`'s
+    /// 0–40 ms poll lag after entering ALL) is never stripped from subsequent
+    /// shortcuts.
+    public static func activeHeldSummonModifiers(
+        isHotkeyHeld: Bool,
+        hotkeyModifiers: HotkeyModifiers,
+        isDoubleTapHeld: Bool,
+        doubleTapTrigger: DoubleTapTrigger,
+        residualSessionModifiers: HotkeyModifiers,
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool
+    ) -> HotkeyModifiers {
+        let candidate = heldSummonModifiers(
+            isHotkeyHeld: isHotkeyHeld,
+            hotkeyModifiers: hotkeyModifiers,
+            isDoubleTapHeld: isDoubleTapHeld,
+            doubleTapTrigger: doubleTapTrigger,
+            sessionSummonModifiers: residualSessionModifiers
+        )
+        return remainingSessionSummonModifiers(
+            sessionModifiers: candidate,
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption,
+            hasShift: hasShift
+        )
+    }
+
     /// Removes the active hold-to-summon trigger's modifier flags from a key
     /// event so hold-to-summon users can press `Tab`/`⇧Tab`, `Esc`, arrows,
     /// digits, or `Return` while still holding their summon key (`⌥`, `⌥⌘`,

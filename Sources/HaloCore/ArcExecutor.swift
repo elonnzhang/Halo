@@ -97,6 +97,22 @@ public struct ArcExecutor: Sendable {
         }
     }
 
+    /// Returns `true` only on a clean `⇧` off→on edge with no unrelated
+    /// modifier keys (`⌘`, `⌃`, `⌥`) held after stripping Halo's active
+    /// hold-to-summon trigger modifiers, so system chords like `⌘⇧3`/`⌘⇧4`/
+    /// `⌘⇧5` (Screenshots), `⌘⇧Tab`, `⌃⇧Tab`, or `⌥⇧…` do not accidentally
+    /// open or dismiss the Action Arc.
+    public static func shouldToggleOnShiftEdge(
+        previousShiftHeld: Bool,
+        nowShiftHeld: Bool,
+        effectiveHasCommand: Bool,
+        effectiveHasControl: Bool,
+        effectiveHasOption: Bool
+    ) -> Bool {
+        nowShiftHeld && !previousShiftHeld
+            && !effectiveHasCommand && !effectiveHasControl && !effectiveHasOption
+    }
+
     @discardableResult
     public func execute(chip: ArcChip, forBundleID bundleID: String) -> ActionOutcome {
         let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -2,6 +2,48 @@ import AppKit
 import SwiftUI
 import HaloCore
 
+/// Pure appearance-name resolver honoring both Halo's user-chosen
+/// `AppearanceMode` and macOS Increase Contrast (`accessibilityDisplayShouldIncreaseContrast`).
+public enum HaloAppearancePolicy {
+    public static func appearanceName(
+        for mode: AppearanceMode,
+        highContrast: Bool
+    ) -> NSAppearance.Name? {
+        switch mode {
+        case .system:
+            return nil
+        case .light:
+            return highContrast ? .accessibilityHighContrastAqua : .aqua
+        case .dark:
+            return highContrast ? .accessibilityHighContrastDarkAqua : .darkAqua
+        }
+    }
+
+    /// Resolves an `NSAppearance` for `mode` and `highContrast`.
+    /// Falls back to `.aqua` / `.darkAqua` when `NSAppearance(named:)` returns
+    /// `nil` for high-contrast names (macOS 13–14 per `NSAppearance.h`), so
+    /// explicit Light/Dark modes never silently drop to `nil` (`.system`).
+    public static func appearance(
+        for mode: AppearanceMode,
+        highContrast: Bool
+    ) -> NSAppearance? {
+        guard let preferred = appearanceName(for: mode, highContrast: highContrast) else {
+            return nil
+        }
+        if let resolved = NSAppearance(named: preferred) {
+            return resolved
+        }
+        switch mode {
+        case .system:
+            return nil
+        case .light:
+            return NSAppearance(named: .aqua)
+        case .dark:
+            return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 /// Full-screen translucent NSPanel that hosts `HoneycombGridView`.
 ///
 /// Sized to the screen's full `frame` (not `visibleFrame`) so the grid
@@ -31,6 +73,8 @@ public final class HaloGridWindow {
     private var pendingDismissPresentation: UInt?
     nonisolated(unsafe) private var dismissDeadlineTask: Task<Void, Never>?
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var accessibilityObserver: NSObjectProtocol?
+    internal private(set) var appliedDarkAppearanceName: NSAppearance.Name = .darkAqua
     internal var hasActiveDismissDeadlineTask: Bool {
         dismissDeadlineTask != nil
     }
@@ -82,22 +126,22 @@ public final class HaloGridWindow {
         panel.hidesOnDeactivate = false
         panel.canHide = false
         panel.becomesKeyOnlyIfNeeded = false
-        // Lock the ALL Launchpad overlay to dark appearance so the `.hudWindow`
-        // backdrop, macOS 26 Liquid Glass capsules, and `ProfileTabBar` stay
-        // coherent even when macOS or Halo Settings uses Light Mode.
-        let darkAppearance = NSAppearance(named: .darkAqua)
-        panel.appearance = darkAppearance
-
+        // Lock the ALL Launchpad overlay to dark appearance (honoring macOS
+        // Increase Contrast) so the `.hudWindow` backdrop, macOS 26 Liquid
+        // Glass capsules, and `ProfileTabBar` stay coherent even when macOS or
+        // Halo Settings uses Light Mode.
         let rootView = HoneycombGridView(state: state)
             .environment(\.colorScheme, .dark)
             .preferredColorScheme(.dark)
         let host = NSHostingView(rootView: rootView)
-        host.appearance = darkAppearance
         host.frame = initialFrame
         host.autoresizingMask = [.width, .height]
         panel.contentView = host
 
         self.panel = panel
+        applyDarkAppearance(
+            highContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        )
 
         self.screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -108,23 +152,57 @@ public final class HaloGridWindow {
                 self?.refitToCurrentScreen()
             }
         }
+
+        self.accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.applyDarkAppearance(
+                    highContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                )
+            }
+        }
+    }
+
+    nonisolated public static func resolvedDarkAppearanceName(
+        highContrast: Bool
+    ) -> NSAppearance.Name {
+        highContrast ? .accessibilityHighContrastDarkAqua : .darkAqua
+    }
+
+    internal func applyDarkAppearance(highContrast: Bool) {
+        let preferredName = Self.resolvedDarkAppearanceName(highContrast: highContrast)
+        appliedDarkAppearanceName = preferredName
+        let appearance = NSAppearance(named: preferredName) ?? NSAppearance(named: .darkAqua)
+        panel.appearance = appearance
+        panel.contentView?.appearance = appearance
     }
 
     private struct TeardownHandles: @unchecked Sendable {
         let timer: Timer?
         let screenObserver: NSObjectProtocol?
+        let accessibilityObserver: NSObjectProtocol?
     }
 
     deinit {
         dismissDeadlineTask?.cancel()
         let handles = TeardownHandles(
             timer: hoverTimer,
-            screenObserver: screenObserver
+            screenObserver: screenObserver,
+            accessibilityObserver: accessibilityObserver
         )
-        guard handles.timer != nil || handles.screenObserver != nil else { return }
+        guard handles.timer != nil
+            || handles.screenObserver != nil
+            || handles.accessibilityObserver != nil
+        else { return }
         let cleanup: @MainActor () -> Void = {
             if let observer = handles.screenObserver {
                 NotificationCenter.default.removeObserver(observer)
+            }
+            if let observer = handles.accessibilityObserver {
+                NSWorkspace.shared.notificationCenter.removeObserver(observer)
             }
             handles.timer?.invalidate()
         }

@@ -1076,25 +1076,27 @@ private struct StudioClockWidget: View {
 /// Isolated observer view for the Studio agent status pill so unrelated
 /// `AppPreferences` writes do not re-evaluate `StudioWidgets`'s `GeometryReader`
 /// or clock `TimelineView`.
-private struct StudioAgentPill: View {
+internal struct StudioAgentPill: View {
     let toolName: String
     let statusColor: Color
     let statusText: Text
     let live: Bool
+    var highContrastOverride: Bool? = nil
     @ObservedObject private var prefs = AppPreferences.shared
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     private var effectiveHighContrast: Bool {
-        prefs.highContrastWheel || colorSchemeContrast == .increased
+        highContrastOverride ?? (prefs.highContrastWheel || colorSchemeContrast == .increased)
     }
 
     var body: some View {
         let style = StudioWidgets.agentPillChromeStyle(highContrast: effectiveHighContrast)
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        HStack(spacing: 8) {
+        let pillContent = HStack(spacing: 8) {
             Circle().fill(statusColor).frame(width: 8, height: 8)
             Text(toolName)
                 .fontWeight(.medium)
+                .foregroundStyle(.white)
             Spacer(minLength: 6)
             statusText.foregroundStyle(.white.opacity(style.statusTextOpacity))
         }
@@ -1103,33 +1105,36 @@ private struct StudioAgentPill: View {
         .minimumScaleFactor(0.72)
         .padding(.horizontal, 14)
         .frame(height: 50)
-        .background {
+
+        Group {
             if #available(macOS 26.0, *) {
-                // Keep `.glassEffect` tint-free so AppKit off-screen `cacheDisplay`
-                // stays clean; layer the smoked scrim or High Contrast backing as
-                // a sibling non-hit-testing fill plate over the glass.
-                ZStack {
-                    shape
-                        .fill(.clear)
-                        .glassEffect(.regular, in: shape)
-                        .allowsHitTesting(false)
-                    shape
-                        .fill(.black.opacity(style.glassFillOpacity))
-                        .allowsHitTesting(false)
-                }
+                // Apply `.glassEffect(.regular, in: shape)` directly on the pill
+                // `HStack` (tint-free so AppKit off-screen `cacheDisplay` stays
+                // clean) and layer the smoked scrim or High Contrast backing plate
+                // between content and glass.
+                pillContent
+                    .background {
+                        shape
+                            .fill(.black.opacity(style.glassFillOpacity))
+                            .allowsHitTesting(false)
+                    }
+                    .glassEffect(.regular, in: shape)
             } else {
-                ZStack {
-                    VisualEffectBackground(
-                        material: .hudWindow,
-                        blendingMode: StudioWidgets.agentPillFallbackBlendingMode(live: live),
-                        state: .active
-                    )
-                    .clipShape(shape)
-                    .allowsHitTesting(false)
-                    shape
-                        .fill(.black.opacity(style.fallbackBackingOpacity))
-                        .allowsHitTesting(false)
-                }
+                pillContent
+                    .background {
+                        ZStack {
+                            VisualEffectBackground(
+                                material: .hudWindow,
+                                blendingMode: StudioWidgets.agentPillFallbackBlendingMode(live: live),
+                                state: .active
+                            )
+                            .clipShape(shape)
+                            .allowsHitTesting(false)
+                            shape
+                                .fill(.black.opacity(style.fallbackBackingOpacity))
+                                .allowsHitTesting(false)
+                        }
+                    }
             }
         }
         .overlay(

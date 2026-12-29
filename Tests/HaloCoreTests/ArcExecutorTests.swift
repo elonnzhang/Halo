@@ -338,4 +338,109 @@ final class ArcExecutorTests: XCTestCase {
             )
         }
     }
+
+    func test_shouldToggleOnShiftEdge_exhaustive32CombinationsAndModifierChords() {
+        let bools = [false, true]
+        var evaluated = 0
+        var toggledCount = 0
+
+        for previousShiftHeld in bools {
+            for nowShiftHeld in bools {
+                for effectiveHasCommand in bools {
+                    for effectiveHasControl in bools {
+                        for effectiveHasOption in bools {
+                            evaluated += 1
+                            let expected = nowShiftHeld
+                                && !previousShiftHeld
+                                && !effectiveHasCommand
+                                && !effectiveHasControl
+                                && !effectiveHasOption
+                            let actual = ArcExecutor.shouldToggleOnShiftEdge(
+                                previousShiftHeld: previousShiftHeld,
+                                nowShiftHeld: nowShiftHeld,
+                                effectiveHasCommand: effectiveHasCommand,
+                                effectiveHasControl: effectiveHasControl,
+                                effectiveHasOption: effectiveHasOption
+                            )
+                            if actual {
+                                toggledCount += 1
+                            }
+                            XCTAssertEqual(
+                                actual,
+                                expected,
+                                "prev=\(previousShiftHeld) now=\(nowShiftHeld) cmd=\(effectiveHasCommand) ctrl=\(effectiveHasControl) opt=\(effectiveHasOption)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        XCTAssertEqual(evaluated, 32)
+        XCTAssertEqual(toggledCount, 1, "Only a clean Shift off→on edge with no unrelated modifiers may toggle Action Arc")
+
+        // Bare ⇧ rising edge toggles Action Arc (including when summon modifiers
+        // have already been stripped to false).
+        XCTAssertTrue(
+            ArcExecutor.shouldToggleOnShiftEdge(
+                previousShiftHeld: false,
+                nowShiftHeld: true,
+                effectiveHasCommand: false,
+                effectiveHasControl: false,
+                effectiveHasOption: false
+            )
+        )
+
+        // Repeat (⇧ already held) and falling edge (⇧ released) never toggle.
+        XCTAssertFalse(
+            ArcExecutor.shouldToggleOnShiftEdge(
+                previousShiftHeld: true,
+                nowShiftHeld: true,
+                effectiveHasCommand: false,
+                effectiveHasControl: false,
+                effectiveHasOption: false
+            )
+        )
+        XCTAssertFalse(
+            ArcExecutor.shouldToggleOnShiftEdge(
+                previousShiftHeld: true,
+                nowShiftHeld: false,
+                effectiveHasCommand: false,
+                effectiveHasControl: false,
+                effectiveHasOption: false
+            )
+        )
+
+        // System chords (⌘⇧3 / ⌘⇧4 / ⌘⇧5 Screenshots, ⌘⇧Tab, ⌃⇧Tab, ⌥⇧…) never toggle.
+        XCTAssertFalse(
+            ArcExecutor.shouldToggleOnShiftEdge(
+                previousShiftHeld: false,
+                nowShiftHeld: true,
+                effectiveHasCommand: true,
+                effectiveHasControl: false,
+                effectiveHasOption: false
+            ),
+            "⌘⇧4 / ⌘⇧5 / ⌘⇧Tab must not toggle Action Arc"
+        )
+        XCTAssertFalse(
+            ArcExecutor.shouldToggleOnShiftEdge(
+                previousShiftHeld: false,
+                nowShiftHeld: true,
+                effectiveHasCommand: false,
+                effectiveHasControl: true,
+                effectiveHasOption: false
+            ),
+            "⌃⇧Tab / ⌃⇧… must not toggle Action Arc"
+        )
+        XCTAssertFalse(
+            ArcExecutor.shouldToggleOnShiftEdge(
+                previousShiftHeld: false,
+                nowShiftHeld: true,
+                effectiveHasCommand: false,
+                effectiveHasControl: false,
+                effectiveHasOption: true
+            ),
+            "⌥⇧… must not toggle Action Arc"
+        )
+    }
 }
