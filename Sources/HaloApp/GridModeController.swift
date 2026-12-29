@@ -679,43 +679,38 @@ final class GridModeController {
     }
 
     /// Route a scroll through to the grid's fluid pan or Digital Crown zoom.
-    /// - Trackpad two-finger movement (`hasPreciseScrollingDeltas` or active
-    ///   gesture `phase` / `momentumPhase`): ALWAYS 1:1 free 2D pan with
-    ///   native macOS momentum and rubber-band edge bounce — even while
-    ///   holding `⌥` / `⌘` from the summon hotkey.
+    /// - Trackpad two-finger movement and smooth-scroll mice
+    ///   (`hasPreciseScrollingDeltas` or active gesture `phase`/`momentumPhase`):
+    ///   1:1 free 2D pan with native macOS momentum and rubber-band edge bounce;
+    ///   holding `⇧` maps vertical scrolling to horizontal panning.
     /// - Classic discrete mouse scroll wheel: continuous Digital Crown zoom
-    ///   anchored at the cursor (horizontal tilt still pans).
+    ///   anchored at the cursor (horizontal tilt or `⇧` + vertical scroll pans
+    ///   horizontally).
     func handleScroll(_ event: NSEvent) {
-        guard event.scrollingDeltaX.isFinite, event.scrollingDeltaY.isFinite else { return }
         let gs = state.gridState
-        let anchor = cursorOffsetFromViewportCenter()
-        let isTrackpadGesture = event.hasPreciseScrollingDeltas
-            || !event.phase.isEmpty
-            || !event.momentumPhase.isEmpty
-
-        if isTrackpadGesture {
-            let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
-            gs.lens.scroll(
-                by: CGSize(
-                    width: event.scrollingDeltaX * scale,
-                    height: event.scrollingDeltaY * scale
-                ),
-                phase: event.phase,
-                momentumPhase: event.momentumPhase
-            )
-            return
-        }
-
-        // Classic mouse wheel acts as Apple Watch's Digital Crown: smooth
-        // critically-damped zoom anchored under the pointer.
-        let dy = event.scrollingDeltaY
-        let dx = event.scrollingDeltaX
-        if abs(dy) >= abs(dx), dy != 0 {
-            let clamped = min(max(dy, -5), 5)
-            let factor = exp(clamped * 0.11)
+        switch GridScrollRouting.resolve(
+            deltaX: event.scrollingDeltaX,
+            deltaY: event.scrollingDeltaY,
+            hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas,
+            hasPhase: !event.phase.isEmpty,
+            hasMomentumPhase: !event.momentumPhase.isEmpty,
+            hasShift: event.modifierFlags.contains(.shift)
+        ) {
+        case .pan(let delta, let usesDiscreteEndPhase):
+            if usesDiscreteEndPhase {
+                gs.lens.scroll(by: delta, phase: .ended)
+            } else {
+                gs.lens.scroll(
+                    by: delta,
+                    phase: event.phase,
+                    momentumPhase: event.momentumPhase
+                )
+            }
+        case .zoom(let factor):
+            let anchor = cursorOffsetFromViewportCenter()
             gs.lens.zoomBy(factor: factor, anchorOffset: anchor)
-        } else if dx != 0 {
-            gs.lens.scroll(by: CGSize(width: dx * 28, height: 0), phase: .ended)
+        case .ignore:
+            break
         }
     }
 

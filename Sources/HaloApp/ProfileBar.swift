@@ -1424,10 +1424,6 @@ private struct ProfileCapsuleSurface: ViewModifier {
                     .background {
                         ZStack {
                             shape
-                                .fill(.clear)
-                                .glassEffect(.regular, in: shape)
-                                .allowsHitTesting(false)
-                            shape
                                 .fill(backingColor.opacity(isDark ? 0.74 : 0.88))
                                 .allowsHitTesting(false)
                             if let hcAccentTint {
@@ -1437,6 +1433,7 @@ private struct ProfileCapsuleSurface: ViewModifier {
                             }
                         }
                     }
+                    .glassEffect(.regular.interactive(), in: shape)
                     .overlay(
                         shape.strokeBorder(borderColor, lineWidth: borderWidth)
                             .allowsHitTesting(false)

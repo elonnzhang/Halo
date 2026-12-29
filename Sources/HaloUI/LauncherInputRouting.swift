@@ -902,6 +902,72 @@ public enum GridKeyRouting {
     }
 }
 
+/// Pure scroll-wheel and trackpad gesture routing policy for the full-screen
+/// ALL Launchpad grid.
+///
+/// - Precise / phased scroll events (trackpads and smooth-scroll mice) pan 1:1
+///   in 2D; holding `⇧` maps vertical scrolling to horizontal panning while
+///   preserving events whose axis macOS or the mouse driver already swapped
+///   into `deltaX`.
+/// - Classic discrete mouse wheels zoom continuously anchored at the pointer
+///   on vertical ticks, and pan horizontally on horizontal tilt or whenever
+///   `⇧` is held.
+public enum GridScrollRouting {
+    public enum Action: Equatable, Sendable {
+        case pan(delta: CGSize, usesDiscreteEndPhase: Bool)
+        case zoom(factor: CGFloat)
+        case ignore
+    }
+
+    public static func resolve(
+        deltaX: CGFloat,
+        deltaY: CGFloat,
+        hasPreciseScrollingDeltas: Bool,
+        hasPhase: Bool,
+        hasMomentumPhase: Bool,
+        hasShift: Bool
+    ) -> Action {
+        guard deltaX.isFinite, deltaY.isFinite else { return .ignore }
+        let isTrackpadGesture = hasPreciseScrollingDeltas || hasPhase || hasMomentumPhase
+
+        if isTrackpadGesture {
+            let scale: CGFloat = hasPreciseScrollingDeltas ? 1 : 12
+            if hasShift {
+                let horizontal = abs(deltaX) > abs(deltaY) ? deltaX : deltaY
+                return .pan(
+                    delta: CGSize(width: horizontal * scale, height: 0),
+                    usesDiscreteEndPhase: false
+                )
+            }
+            return .pan(
+                delta: CGSize(width: deltaX * scale, height: deltaY * scale),
+                usesDiscreteEndPhase: false
+            )
+        }
+
+        if hasShift {
+            let horizontal = abs(deltaX) > abs(deltaY) ? deltaX : deltaY
+            guard horizontal != 0 else { return .ignore }
+            return .pan(
+                delta: CGSize(width: horizontal * 28, height: 0),
+                usesDiscreteEndPhase: true
+            )
+        }
+
+        if abs(deltaY) >= abs(deltaX), deltaY != 0 {
+            let clamped = min(max(deltaY, -5), 5)
+            return .zoom(factor: exp(clamped * 0.11))
+        }
+        if deltaX != 0 {
+            return .pan(
+                delta: CGSize(width: deltaX * 28, height: 0),
+                usesDiscreteEndPhase: true
+            )
+        }
+        return .ignore
+    }
+}
+
 /// Pure keyboard routing guards for the Layer-1 Wheel and Action Arc.
 ///
 /// Prevents modified `Esc` / `Tab` / `Space` / `Return` / arrow / digit
@@ -912,6 +978,101 @@ public enum GridKeyRouting {
 /// keys, bare or `⌘`-held arrow navigation, and bare / `⌘`-held / `⇧`-held
 /// digit keys working.
 public enum WheelKeyRouting {
+    public struct EffectiveModifiers: Equatable, Sendable {
+        public let hasCommand: Bool
+        public let hasControl: Bool
+        public let hasOption: Bool
+        public let hasShift: Bool
+
+        public init(
+            hasCommand: Bool,
+            hasControl: Bool,
+            hasOption: Bool,
+            hasShift: Bool
+        ) {
+            self.hasCommand = hasCommand
+            self.hasControl = hasControl
+            self.hasOption = hasOption
+            self.hasShift = hasShift
+        }
+    }
+
+    /// Maps a `DoubleTapTrigger` to its corresponding modifier flag (empty for
+    /// `.middleMouse`).
+    public static func doubleTapTriggerModifiers(_ trigger: DoubleTapTrigger) -> HotkeyModifiers {
+        switch trigger {
+        case .leftOption, .rightOption:
+            return [.option]
+        case .command:
+            return [.command]
+        case .control:
+            return [.control]
+        case .middleMouse:
+            return []
+        }
+    }
+
+    /// Narrows `sessionModifiers` to only the summon modifier keys that are
+    /// still physically held. Once the user lifts a summon modifier (for
+    /// example releasing `⌥⌘` after entering ALL to browse free-hand), that
+    /// modifier stops being stripped and normal system chords pass through;
+    /// while `⌥⌘` remains held after releasing `Space` in ALL, `⌥⌘` stays
+    /// stripped so `Tab` continues cycling out of ALL cleanly.
+    public static func remainingSessionSummonModifiers(
+        sessionModifiers: HotkeyModifiers,
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool
+    ) -> HotkeyModifiers {
+        var remaining: HotkeyModifiers = []
+        if sessionModifiers.contains(.command), hasCommand { remaining.insert(.command) }
+        if sessionModifiers.contains(.control), hasControl { remaining.insert(.control) }
+        if sessionModifiers.contains(.option), hasOption { remaining.insert(.option) }
+        if sessionModifiers.contains(.shift), hasShift { remaining.insert(.shift) }
+        return remaining
+    }
+
+    /// Returns the modifier key(s) currently held solely because the user is
+    /// holding Halo's active hold-to-summon trigger (either the primary Carbon
+    /// hotkey chord, a keyboard double-tap-and-hold trigger, or residual
+    /// summon modifiers still physically held after entering ALL).
+    public static func heldSummonModifiers(
+        isHotkeyHeld: Bool,
+        hotkeyModifiers: HotkeyModifiers,
+        isDoubleTapHeld: Bool,
+        doubleTapTrigger: DoubleTapTrigger,
+        sessionSummonModifiers: HotkeyModifiers = []
+    ) -> HotkeyModifiers {
+        var held = sessionSummonModifiers
+        if isHotkeyHeld {
+            held.formUnion(hotkeyModifiers)
+        }
+        if isDoubleTapHeld {
+            held.formUnion(doubleTapTriggerModifiers(doubleTapTrigger))
+        }
+        return held
+    }
+
+    /// Removes the active hold-to-summon trigger's modifier flags from a key
+    /// event so hold-to-summon users can press `Tab`/`⇧Tab`, `Esc`, arrows,
+    /// digits, or `Return` while still holding their summon key (`⌥`, `⌥⌘`,
+    /// `⌃`, `⌘`), while non-summon system chords remain untouched.
+    public static func strippingHeldSummonModifiers(
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool,
+        heldSummonModifiers: HotkeyModifiers
+    ) -> EffectiveModifiers {
+        EffectiveModifiers(
+            hasCommand: hasCommand && !heldSummonModifiers.contains(.command),
+            hasControl: hasControl && !heldSummonModifiers.contains(.control),
+            hasOption: hasOption && !heldSummonModifiers.contains(.option),
+            hasShift: hasShift && !heldSummonModifiers.contains(.shift)
+        )
+    }
+
     public enum DiscreteKeyAction: Equatable, Sendable {
         /// Execute the Halo-owned discrete key action.
         case perform

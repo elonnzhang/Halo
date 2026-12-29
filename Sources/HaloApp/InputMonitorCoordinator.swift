@@ -25,6 +25,9 @@ final class InputMonitorCoordinator {
         var cycleProfile: @MainActor (_ delta: Int) -> Void
         var dismissForLocalWindowInteraction: @MainActor () -> Void
         var dismissForExternalClick: @MainActor () -> Void
+        var heldSummonModifiers: @MainActor (_ hasCommand: Bool, _ hasControl: Bool, _ hasOption: Bool, _ hasShift: Bool) -> HotkeyModifiers = { _, _, _, _ in [] }
+        var tabSummonModifiers: @MainActor () -> HotkeyModifiers = { [] }
+        var onModifierFlagsChanged: @MainActor (_ hasCommand: Bool, _ hasControl: Bool, _ hasOption: Bool, _ hasShift: Bool) -> Void = { _, _, _, _ in }
     }
 
     private let state: HaloState
@@ -198,7 +201,7 @@ final class InputMonitorCoordinator {
 
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-            guard let self = self, self.state.phase != .hidden else { return event }
+            guard let self = self, self.state.phase != .hidden || self.state.isGridMode else { return event }
             // Let macOS NSMenu handle arrow keys, Return, and Esc natively while open.
             if self.state.isProfileMenuOpen || self.state.gridState.isContextMenuOpen { return event }
             return self.handleKeyDown(event)
@@ -212,15 +215,28 @@ final class InputMonitorCoordinator {
         let hasControl = flags.contains(.control)
         let hasOption = flags.contains(.option)
         let hasShift = flags.contains(.shift)
+        // Strip modifier keys currently held solely to keep a hold-to-summon
+        // trigger (e.g. `⌥⌘Space` or double-tap-and-hold Left `⌥`) open, so
+        // `Tab`/`⇧Tab`, `Esc`, arrows, digits, and `Return` still work while
+        // holding the trigger (including in ALL after releasing Space while
+        // `⌥⌘` remains held), while unrelated system chords pass through.
+        let heldMods = handlers.heldSummonModifiers(hasCommand, hasControl, hasOption, hasShift)
+        let effective = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: hasCommand,
+            hasControl: hasControl,
+            hasOption: hasOption,
+            hasShift: hasShift,
+            heldSummonModifiers: heldMods
+        )
         // ESC / ⇧ESC → in ALL with an active search query, clear search first
         // (keeping ALL open); otherwise cancel (works for wheel, Action Arc,
         // and grid mode). System chords like ⌘⌥Esc (Force Quit) pass through
         // even on key-repeat; Halo-owned repeats are swallowed.
         if keyCode == 53 {
             switch WheelKeyRouting.escapeKeyAction(
-                hasCommand: hasCommand,
-                hasControl: hasControl,
-                hasOption: hasOption,
+                hasCommand: effective.hasCommand,
+                hasControl: effective.hasControl,
+                hasOption: effective.hasOption,
                 isRepeat: event.isARepeat
             ) {
             case .perform:
@@ -238,18 +254,33 @@ final class InputMonitorCoordinator {
         }
         // Tab / ⇧Tab → next / previous Profile. Routes through
         // `AppDelegate.cycleProfileWhileSummoned`, which knows how to flip
-        // between the wheel and the grid (ALL profile). Modifier chords
-        // (`⌃Tab`, `⌃⇧Tab`, `⌥Tab`, `⌘Tab`) pass through untouched even on
-        // key-repeat; Halo-owned repeats are swallowed.
+        // between the wheel and the grid (ALL profile). Unrelated modifier
+        // chords (`⌃Tab`, `⌃⇧Tab`, `⌥Tab`, `⌘Tab`) pass through untouched even
+        // on key-repeat; Halo-owned repeats are swallowed.
         if keyCode == 48 { // Tab
-            switch WheelKeyRouting.profileCycleTabAction(
+            // For Tab / ⇧Tab, strip the entire summon session's trigger
+            // modifiers (even if the user briefly released and re-pressed ⌥ or
+            // ⌥⌘ inside ALL) so cycling across Wheel ↔ ALL never gets stuck.
+            let tabHeldMods = heldMods.union(handlers.tabSummonModifiers())
+            let tabEffective = WheelKeyRouting.strippingHeldSummonModifiers(
                 hasCommand: hasCommand,
                 hasControl: hasControl,
                 hasOption: hasOption,
+                hasShift: hasShift,
+                heldSummonModifiers: tabHeldMods
+            )
+            let tabAction = WheelKeyRouting.profileCycleTabAction(
+                hasCommand: tabEffective.hasCommand,
+                hasControl: tabEffective.hasControl,
+                hasOption: tabEffective.hasOption,
                 isRepeat: event.isARepeat
-            ) {
+            )
+            HaloLog.summon.debug(
+                "tab grid=\(self.state.isGridMode) repeat=\(event.isARepeat) action=\(tabAction) raw=\(hasCommand ? "⌘" : "")\(hasOption ? "⌥" : "")\(hasControl ? "⌃" : "")\(hasShift ? "⇧" : "") held=\(tabHeldMods.symbols)"
+            )
+            switch tabAction {
             case .perform:
-                let delta = hasShift ? -1 : 1
+                let delta = tabEffective.hasShift ? -1 : 1
                 handlers.cycleProfile(delta)
                 return nil
             case .swallow:
@@ -290,7 +321,7 @@ final class InputMonitorCoordinator {
             togglePinUnderCursor()
             return nil
         }
-        if WheelKeyRouting.allowsArrowKey(hasControl: hasControl, hasOption: hasOption) {
+        if WheelKeyRouting.allowsArrowKey(hasControl: effective.hasControl, hasOption: effective.hasOption) {
             // Action Arc with 2+ window capsules: ↑/↓ move keyboard focus
             // across the capsules; ←/→ fall through to `advanceSelection`, which
             // closes `activeArc` (and clears `arcSelectedWindowIndex` and `arcHoverChip`).
@@ -316,10 +347,10 @@ final class InputMonitorCoordinator {
                 activeArcChipCount: state.activeArc?.chips.count,
                 wheelSlotCount: state.slotCount,
                 numberKeyCommit: prefs.numberKeyCommit,
-                hasCommand: hasCommand,
-                hasControl: hasControl,
-                hasOption: hasOption,
-                hasShift: hasShift,
+                hasCommand: effective.hasCommand,
+                hasControl: effective.hasControl,
+                hasOption: effective.hasOption,
+                hasShift: effective.hasShift,
                 isRepeat: event.isARepeat
             ) {
             case .triggerArcChip(let chipIdx):
@@ -346,9 +377,9 @@ final class InputMonitorCoordinator {
         // pass through untouched even on key-repeat and swallowing Halo-owned repeats.
         switch WheelKeyRouting.commitKeyAction(
             keyCode: event.keyCode,
-            hasCommand: hasCommand,
-            hasControl: hasControl,
-            hasOption: hasOption,
+            hasCommand: effective.hasCommand,
+            hasControl: effective.hasControl,
+            hasOption: effective.hasOption,
             isRepeat: event.isARepeat
         ) {
         case .perform:
@@ -393,8 +424,15 @@ final class InputMonitorCoordinator {
     /// ESC, or commits via main-hotkey release.
     private func installFlagsMonitor() {
         flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
-            guard let self = self, self.state.phase != .hidden else { return event }
-            let nowHeld = event.modifierFlags.contains(.shift)
+            guard let self = self, self.state.phase != .hidden || self.state.isGridMode else { return event }
+            let flags = event.modifierFlags
+            let nowHeld = flags.contains(.shift)
+            self.handlers.onModifierFlagsChanged(
+                flags.contains(.command),
+                flags.contains(.control),
+                flags.contains(.option),
+                nowHeld
+            )
             // Profile pill menu open: keep the ⇧ edge detector in sync so
             // a ⇧ pressed during the menu doesn't read as a fresh press
             // afterwards, but never toggle the arc underneath the menu.

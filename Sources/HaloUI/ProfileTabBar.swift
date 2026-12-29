@@ -209,22 +209,26 @@ struct ProfileTabBar: View {
                     // Reserve width with a hidden `.semibold` ghost so
                     // toggling active weight (`.medium` ↔ `.semibold`)
                     // never shifts neighboring pills sideways, while
-                    // clamping each label to `maxLabelWidth` so long names
-                    // truncate cleanly instead of overflowing the panel.
-                    Text(pill.name)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: maxLabelWidth)
-                        .hidden()
-                        .accessibilityHidden(true)
-                        .overlay {
+                    // clamping each label with `CappedWidthLayout` so short
+                    // names hug tightly instead of expanding to `maxLabelWidth`
+                    // inside a full-canvas container and long names still
+                    // truncate cleanly.
+                    CappedWidthLayout(maxWidth: maxLabelWidth) {
+                        Text(pill.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .overlay {
+                        CappedWidthLayout(maxWidth: maxLabelWidth) {
                             Text(pill.name)
                                 .font(.system(size: 12, weight: isActive ? .semibold : .medium))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                                .frame(maxWidth: maxLabelWidth)
                         }
+                    }
                 }
             }
             .padding(.horizontal, 12)

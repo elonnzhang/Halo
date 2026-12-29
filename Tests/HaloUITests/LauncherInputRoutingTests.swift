@@ -1685,6 +1685,539 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
     }
 
+    func test_wheelKeyRouting_heldSummonModifiersAndStripping_allowHoldToSummonTabAndKeysWhileProtectingUnrelatedChords() {
+        // 1. heldSummonModifiers resolves active hotkey & double-tap triggers accurately.
+        XCTAssertEqual(
+            WheelKeyRouting.heldSummonModifiers(
+                isHotkeyHeld: false,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: false,
+                doubleTapTrigger: .leftOption
+            ),
+            []
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.heldSummonModifiers(
+                isHotkeyHeld: true,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: false,
+                doubleTapTrigger: .leftOption
+            ),
+            [.option, .command]
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.heldSummonModifiers(
+                isHotkeyHeld: false,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: true,
+                doubleTapTrigger: .leftOption
+            ),
+            [.option]
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.heldSummonModifiers(
+                isHotkeyHeld: false,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: true,
+                doubleTapTrigger: .rightOption
+            ),
+            [.option]
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.heldSummonModifiers(
+                isHotkeyHeld: false,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: true,
+                doubleTapTrigger: .command
+            ),
+            [.command]
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.heldSummonModifiers(
+                isHotkeyHeld: false,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: true,
+                doubleTapTrigger: .control
+            ),
+            [.control]
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.heldSummonModifiers(
+                isHotkeyHeld: false,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: true,
+                doubleTapTrigger: .middleMouse
+            ),
+            []
+        )
+
+        // 2. Double-tap-holding Left ⌥: Tab, ⇧Tab, Esc, arrows, digits, and Return all work.
+        let optionHeld = WheelKeyRouting.heldSummonModifiers(
+            isHotkeyHeld: false,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: true,
+            doubleTapTrigger: .leftOption
+        )
+        let optionTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: optionHeld
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: optionTab.hasCommand,
+                hasControl: optionTab.hasControl,
+                hasOption: optionTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertFalse(optionTab.hasShift)
+        XCTAssertEqual(
+            WheelKeyRouting.escapeKeyAction(
+                hasCommand: optionTab.hasCommand,
+                hasControl: optionTab.hasControl,
+                hasOption: optionTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertTrue(
+            WheelKeyRouting.allowsArrowKey(
+                hasControl: optionTab.hasControl,
+                hasOption: optionTab.hasOption
+            )
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.digitKeyAction(
+                digitSlotIndex: 0,
+                activeArcChipCount: nil,
+                wheelSlotCount: 8,
+                numberKeyCommit: true,
+                hasCommand: optionTab.hasCommand,
+                hasControl: optionTab.hasControl,
+                hasOption: optionTab.hasOption,
+                hasShift: optionTab.hasShift
+            ),
+            .commitSlot(0)
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.commitKeyAction(
+                keyCode: 36,
+                hasCommand: optionTab.hasCommand,
+                hasControl: optionTab.hasControl,
+                hasOption: optionTab.hasOption
+            ),
+            .perform
+        )
+
+        // Adding ⇧ while holding Left ⌥ reverses Tab direction (⇧Tab).
+        let optionShiftTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: true,
+            heldSummonModifiers: optionHeld
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: optionShiftTab.hasCommand,
+                hasControl: optionShiftTab.hasControl,
+                hasOption: optionShiftTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertTrue(optionShiftTab.hasShift)
+
+        // Unrelated system chords while holding Left ⌥ (⌘⌥Esc, ⌘Tab, ⌃Tab, ⌃←) STILL pass through.
+        let optionCmd = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: optionHeld
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: optionCmd.hasCommand,
+                hasControl: optionCmd.hasControl,
+                hasOption: optionCmd.hasOption
+            ),
+            .passThrough
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.escapeKeyAction(
+                hasCommand: optionCmd.hasCommand,
+                hasControl: optionCmd.hasControl,
+                hasOption: optionCmd.hasOption
+            ),
+            .passThrough
+        )
+
+        // 3. Holding primary hotkey ⌥⌘Space: Tab & ⇧Tab cycle profiles while ⌃Tab still passes through.
+        let hotkeyHeld = WheelKeyRouting.heldSummonModifiers(
+            isHotkeyHeld: true,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: false,
+            doubleTapTrigger: .leftOption
+        )
+        let hotkeyTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: hotkeyHeld
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: hotkeyTab.hasCommand,
+                hasControl: hotkeyTab.hasControl,
+                hasOption: hotkeyTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertFalse(hotkeyTab.hasShift)
+
+        let hotkeyCtrlTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: true,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: hotkeyHeld
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: hotkeyCtrlTab.hasCommand,
+                hasControl: hotkeyCtrlTab.hasControl,
+                hasOption: hotkeyCtrlTab.hasOption
+            ),
+            .passThrough
+        )
+
+        // 4. Holding a ⇧-inclusive hotkey (⇧⌘Space) strips ⇧ so Tab still cycles forward.
+        let shiftHotkeyHeld = WheelKeyRouting.heldSummonModifiers(
+            isHotkeyHeld: true,
+            hotkeyModifiers: [.shift, .command],
+            isDoubleTapHeld: false,
+            doubleTapTrigger: .leftOption
+        )
+        let shiftHotkeyTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: true,
+            heldSummonModifiers: shiftHotkeyHeld
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: shiftHotkeyTab.hasCommand,
+                hasControl: shiftHotkeyTab.hasControl,
+                hasOption: shiftHotkeyTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertFalse(shiftHotkeyTab.hasShift)
+
+        // 5. ALL mode after releasing Space while ⌥⌘ remain held:
+        //    `isHotkeyHeld` becomes false on Space release, yet residual
+        //    `sessionSummonModifiers` stays `[.option, .command]` until lifted
+        //    so Tab keeps cycling cleanly out of ALL, and clears to `[]` once
+        //    ⌥⌘ are released so system chords remain protected.
+        var sessionMods: HotkeyModifiers = [.option, .command]
+        sessionMods = WheelKeyRouting.remainingSessionSummonModifiers(
+            sessionModifiers: sessionMods,
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false
+        )
+        XCTAssertEqual(sessionMods, [.option, .command])
+        let allHeldMods = WheelKeyRouting.heldSummonModifiers(
+            isHotkeyHeld: false,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: false,
+            doubleTapTrigger: .leftOption,
+            sessionSummonModifiers: sessionMods
+        )
+        let allTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: allHeldMods
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: allTab.hasCommand,
+                hasControl: allTab.hasControl,
+                hasOption: allTab.hasOption
+            ),
+            .perform
+        )
+
+        // Lifting ⌘ narrows residual modifiers to `[.option]` so ⌘Tab passes through.
+        sessionMods = WheelKeyRouting.remainingSessionSummonModifiers(
+            sessionModifiers: sessionMods,
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false
+        )
+        XCTAssertEqual(sessionMods, [.option])
+        let liftedCmdTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: WheelKeyRouting.heldSummonModifiers(
+                isHotkeyHeld: false,
+                hotkeyModifiers: [.option, .command],
+                isDoubleTapHeld: false,
+                doubleTapTrigger: .leftOption,
+                sessionSummonModifiers: sessionMods
+            )
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: liftedCmdTab.hasCommand,
+                hasControl: liftedCmdTab.hasControl,
+                hasOption: liftedCmdTab.hasOption
+            ),
+            .passThrough
+        )
+
+        // Lifting both ⌥ and ⌘ clears residual modifiers completely.
+        sessionMods = WheelKeyRouting.remainingSessionSummonModifiers(
+            sessionModifiers: sessionMods,
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false
+        )
+        XCTAssertEqual(sessionMods, [])
+
+        // 6. Session-scoped Tab modifiers survive lifting & re-pressing Left ⌥ in ALL
+        //    so ⌥+Tab and ⌥⇧+Tab still cycle out of ALL, while ⌃Tab / ⌘Tab stay untouched.
+        let retainedDoubleTapSession = WheelKeyRouting.heldSummonModifiers(
+            isHotkeyHeld: false,
+            hotkeyModifiers: [.option, .command],
+            isDoubleTapHeld: false,
+            doubleTapTrigger: .leftOption,
+            sessionSummonModifiers: WheelKeyRouting.doubleTapTriggerModifiers(.leftOption)
+        )
+        XCTAssertEqual(retainedDoubleTapSession, [.option])
+        let repressesOptionTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: retainedDoubleTapSession
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: repressesOptionTab.hasCommand,
+                hasControl: repressesOptionTab.hasControl,
+                hasOption: repressesOptionTab.hasOption
+            ),
+            .perform
+        )
+        let repressesOptionShiftTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: true,
+            heldSummonModifiers: retainedDoubleTapSession
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: repressesOptionShiftTab.hasCommand,
+                hasControl: repressesOptionShiftTab.hasControl,
+                hasOption: repressesOptionShiftTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertTrue(repressesOptionShiftTab.hasShift)
+        let unrelatedCtrlTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: true,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: retainedDoubleTapSession
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: unrelatedCtrlTab.hasCommand,
+                hasControl: unrelatedCtrlTab.hasControl,
+                hasOption: unrelatedCtrlTab.hasOption
+            ),
+            .passThrough
+        )
+    }
+
+    // MARK: - GridScrollRouting
+
+    func test_gridScrollRouting_shiftScrollConvertsVerticalToHorizontalAcrossPreciseAndDiscreteMice() {
+        // 1. Precise / smooth-scroll mouse without Shift keeps 2D pan untouched.
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 4,
+                deltaY: -18,
+                hasPreciseScrollingDeltas: true,
+                hasPhase: true,
+                hasMomentumPhase: false,
+                hasShift: false
+            ),
+            .pan(delta: CGSize(width: 4, height: -18), usesDiscreteEndPhase: false)
+        )
+
+        // 2. Smooth-scroll mouse with Shift (driver keeps movement in deltaY) -> horizontal pan.
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 0,
+                deltaY: -18,
+                hasPreciseScrollingDeltas: true,
+                hasPhase: true,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .pan(delta: CGSize(width: -18, height: 0), usesDiscreteEndPhase: false)
+        )
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 1,
+                deltaY: 22,
+                hasPreciseScrollingDeltas: true,
+                hasPhase: true,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .pan(delta: CGSize(width: 22, height: 0), usesDiscreteEndPhase: false)
+        )
+
+        // 3. Smooth-scroll mouse with Shift where macOS already swapped axis into deltaX -> preserved.
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: -18,
+                deltaY: 0,
+                hasPreciseScrollingDeltas: true,
+                hasPhase: true,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .pan(delta: CGSize(width: -18, height: 0), usesDiscreteEndPhase: false)
+        )
+
+        // 4. Zero-delta phase-end event with Shift still routes .pan(.zero) for rubber-band snap-back.
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 0,
+                deltaY: 0,
+                hasPreciseScrollingDeltas: true,
+                hasPhase: true,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .pan(delta: .zero, usesDiscreteEndPhase: false)
+        )
+
+        // 5. Phased non-precise gesture scales by 12x and remaps vertical -> horizontal under Shift.
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 0,
+                deltaY: -2,
+                hasPreciseScrollingDeltas: false,
+                hasPhase: true,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .pan(delta: CGSize(width: -24, height: 0), usesDiscreteEndPhase: false)
+        )
+
+        // 6. Classic discrete mouse wheel without Shift: vertical zooms, horizontal pans.
+        if case .zoom(let factor) = GridScrollRouting.resolve(
+            deltaX: 0,
+            deltaY: 2,
+            hasPreciseScrollingDeltas: false,
+            hasPhase: false,
+            hasMomentumPhase: false,
+            hasShift: false
+        ) {
+            XCTAssertEqual(factor, exp(0.22), accuracy: 0.0001)
+        } else {
+            XCTFail("expected discrete vertical wheel without Shift to zoom")
+        }
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: -2,
+                deltaY: 0,
+                hasPreciseScrollingDeltas: false,
+                hasPhase: false,
+                hasMomentumPhase: false,
+                hasShift: false
+            ),
+            .pan(delta: CGSize(width: -56, height: 0), usesDiscreteEndPhase: true)
+        )
+
+        // 7. Classic discrete mouse wheel with Shift: both unswapped deltaY and OS-swapped deltaX pan horizontally.
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 0,
+                deltaY: -2,
+                hasPreciseScrollingDeltas: false,
+                hasPhase: false,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .pan(delta: CGSize(width: -56, height: 0), usesDiscreteEndPhase: true)
+        )
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 3,
+                deltaY: 0,
+                hasPreciseScrollingDeltas: false,
+                hasPhase: false,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .pan(delta: CGSize(width: 84, height: 0), usesDiscreteEndPhase: true)
+        )
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 0,
+                deltaY: 0,
+                hasPreciseScrollingDeltas: false,
+                hasPhase: false,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .ignore
+        )
+
+        // 8. Non-finite deltas are safely ignored.
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: .nan,
+                deltaY: 1,
+                hasPreciseScrollingDeltas: true,
+                hasPhase: true,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .ignore
+        )
+        XCTAssertEqual(
+            GridScrollRouting.resolve(
+                deltaX: 0,
+                deltaY: .infinity,
+                hasPreciseScrollingDeltas: false,
+                hasPhase: false,
+                hasMomentumPhase: false,
+                hasShift: true
+            ),
+            .ignore
+        )
+    }
+
     // MARK: - LauncherLocalGestureRoutingPolicy
 
     func test_localGridGesturePolicy_routesGridPanelAndBlocksSecondaryWindows() {

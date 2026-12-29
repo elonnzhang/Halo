@@ -388,31 +388,32 @@ public struct ActionArcView: View {
     }
 
     @ViewBuilder
-    private func chipLabel(
+    internal func chipLabel(
         _ text: String,
         isHovered: Bool,
         accent: Color,
         chrome: ArcChipChrome
     ) -> some View {
         let strokeColor = isHovered ? accent.opacity(0.75) : chrome.labelPlateStroke
-        Text(text)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(isHovered ? chrome.labelActive : chrome.labelIdle)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(maxWidth: chipLabelMaxWidth)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(
-                Capsule(style: .circular)
-                    .fill(chrome.labelPlateFill)
-                    .overlay(
-                        Capsule(style: .circular)
-                            .strokeBorder(strokeColor, lineWidth: isHovered ? 1.0 : 0.75)
-                    )
-            )
-            .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
+        CappedWidthLayout(maxWidth: chipLabelMaxWidth) {
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isHovered ? chrome.labelActive : chrome.labelIdle)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(
+            Capsule(style: .circular)
+                .fill(chrome.labelPlateFill)
+                .overlay(
+                    Capsule(style: .circular)
+                        .strokeBorder(strokeColor, lineWidth: isHovered ? 1.0 : 0.75)
+                )
+        )
+        .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
     }
 
     private func digitBadge(_ number: Int, chrome: ArcChipChrome) -> some View {

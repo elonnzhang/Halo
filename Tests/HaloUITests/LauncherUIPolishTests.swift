@@ -802,15 +802,16 @@ final class LauncherUIPolishTests: XCTestCase {
             }
         }
 
-        // Preserve default idle tokens unchanged when High Contrast is off.
+        // Default idle tokens keep placeholder/filter labels crisp over light desktops
+        // while staying cleanly below High Contrast overrides.
         let defaultIdle = HoneycombGridView.capsuleChromeStyle(
             highContrast: false,
             isDark: true,
             isActive: false
         )
-        XCTAssertEqual(defaultIdle.borderOpacity, 0.08, accuracy: 0.0001)
-        XCTAssertEqual(defaultIdle.secondaryInkOpacity, 0.45, accuracy: 0.0001)
-        XCTAssertEqual(defaultIdle.containerOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(defaultIdle.borderOpacity, 0.12, accuracy: 0.0001)
+        XCTAssertEqual(defaultIdle.secondaryInkOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(defaultIdle.containerOpacity, 0.92, accuracy: 0.0001)
         XCTAssertEqual(defaultIdle.glassBackingOpacity, 0.0, accuracy: 0.0001)
     }
 

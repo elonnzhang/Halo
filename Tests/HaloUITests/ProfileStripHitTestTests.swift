@@ -536,4 +536,126 @@ final class ProfileStripHitTestTests: XCTestCase {
             XCTAssertLessThanOrEqual(range.upperBound, maxWidth, "pill '\(name)' overflowed right edge")
         }
     }
+
+    /// Regression test for finite-width full-canvas containers (like `RadialView`
+    /// and `HoneycombGridView`): SwiftUI `.frame(maxWidth: maxLabelWidth)` used
+    /// to greedily expand every short profile pill (`"默认"`, `"日常"`, `"开发"`)
+    /// to the full 140pt cap inside an 800pt host container. With
+    /// `CappedWidthLayout`, short pills hug their natural text width tightly.
+    func test_profileTabBar_shortNamesInsideWideFiniteContainer_stayCompactWithoutExpandingToMaxLabelWidth() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        let hostWidth: CGFloat = 800
+        let pills = [
+            ProfilePill(id: GridProfile.id, name: "ALL", tint: nil),
+            ProfilePill(id: UUID(), name: "Dock Apps", tint: nil),
+            ProfilePill(id: UUID(), name: "Default", tint: nil),
+            ProfilePill(id: UUID(), name: "默认", tint: nil),
+            ProfilePill(id: UUID(), name: "日常", tint: nil),
+            ProfilePill(id: UUID(), name: "开发", tint: nil),
+        ]
+        let nameByID = Dictionary(uniqueKeysWithValues: pills.map { ($0.id, $0.name) })
+        let recorder = TapRecorder()
+
+        let bar = ProfileTabBar(
+            pills: pills,
+            activeID: pills.last?.id,
+            onSwitch: { recorder.last = nameByID[$0] },
+            maxWidth: hostWidth - 16
+        )
+        .padding(.top, 38)
+        .frame(width: hostWidth, height: hostWidth, alignment: .top)
+        let panel = host(AnyView(bar), side: hostWidth)
+
+        var extents: [String: ClosedRange<CGFloat>] = [:]
+        for x in stride(from: CGFloat(0), through: hostWidth, by: 2) {
+            recorder.last = nil
+            click(panel, x: x, side: hostWidth)
+            if let name = recorder.last {
+                extents[name] = min(extents[name]?.lowerBound ?? x, x)...max(extents[name]?.upperBound ?? x, x)
+            }
+        }
+
+        XCTAssertEqual(Set(extents.keys), Set(pills.map(\.name)))
+
+        // Each 2-character Chinese pill must hug tightly (~48pt), NOT stretch to ~160pt.
+        for shortName in ["默认", "日常", "开发"] {
+            let range = try XCTUnwrap(extents[shortName])
+            let width = range.upperBound - range.lowerBound
+            XCTAssertLessThan(
+                width,
+                72,
+                "short pill '\(shortName)' stretched to \(width)pt inside an \(hostWidth)pt container"
+            )
+        }
+
+        let minX = try XCTUnwrap(extents.values.map(\.lowerBound).min())
+        let maxX = try XCTUnwrap(extents.values.map(\.upperBound).max())
+        let totalSpan = maxX - minX
+        XCTAssertLessThan(
+            totalSpan,
+            460,
+            "6 compact profile pills should span well under 460pt, got \(totalSpan)pt"
+        )
+    }
+
+    /// Regression test for `ActionArcView.chipLabel` inside a full-canvas finite
+    /// container: short labels like `"退出"` / `"全屏"` must hug tightly (~36pt)
+    /// rather than expanding to `chipLabelMaxWidth + 14` (118pt), while long
+    /// custom labels still truncate cleanly within the 104pt cap.
+    func test_actionArcChipLabel_insideWideFiniteContainer_hugsShortLabelsAndCapsLongLabels() throws {
+        try XCTSkipIf(NSScreen.main == nil, "needs a window server")
+        let dummyArc = ActiveArc(
+            slotIndex: 0,
+            bundleID: "com.apple.Finder",
+            appName: "Finder",
+            chips: [.builtin(.quit)],
+            appIsFullscreen: false,
+            axGranted: true
+        )
+        let arcView = ActionArcView(arc: dummyArc, hoverChip: nil)
+        let chrome = ArcChipChrome(isDark: false, highContrast: false)
+
+        final class Box { var width: CGFloat = 0 }
+        func measureWidth(of text: String) -> CGFloat {
+            let box = Box()
+            let probe = ZStack {
+                arcView.chipLabel(text, isHovered: false, accent: .blue, chrome: chrome)
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.onAppear { box.width = geo.size.width }
+                        }
+                    )
+            }
+            .frame(width: 700, height: 120)
+            let hosting = NSHostingView(rootView: probe)
+            hosting.frame = NSRect(x: 0, y: 0, width: 700, height: 120)
+            let win = NSWindow(
+                contentRect: hosting.frame,
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            win.orderOut(nil)
+            return box.width
+        }
+
+        let shortWidth = measureWidth(of: "退出")
+        XCTAssertGreaterThan(shortWidth, 24)
+        XCTAssertLessThan(
+            shortWidth,
+            64,
+            "short Action Arc label '退出' stretched to \(shortWidth)pt instead of hugging text"
+        )
+
+        let longWidth = measureWidth(of: "Very Long Custom Action Label That Must Truncate")
+        XCTAssertGreaterThan(longWidth, 90)
+        XCTAssertLessThanOrEqual(
+            longWidth,
+            122,
+            "long Action Arc label exceeded 104pt + horizontal padding cap (\(longWidth)pt)"
+        )
+    }
 }

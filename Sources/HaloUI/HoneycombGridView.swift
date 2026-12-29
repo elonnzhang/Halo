@@ -88,11 +88,11 @@ public struct HoneycombGridView: View {
     ) -> CapsuleChromeStyle {
         if !highContrast {
             return CapsuleChromeStyle(
-                borderOpacity: isActive ? 0.16 : 0.08,
+                borderOpacity: isActive ? 0.18 : 0.12,
                 borderWidth: isActive ? 0.8 : 0.6,
-                containerOpacity: isActive ? 1.0 : 0.72,
-                primaryInkOpacity: isActive ? 0.96 : 0.76,
-                secondaryInkOpacity: isActive ? 0.62 : 0.45,
+                containerOpacity: isActive ? 1.0 : 0.92,
+                primaryInkOpacity: isActive ? 0.96 : 0.86,
+                secondaryInkOpacity: isActive ? 0.78 : 0.72,
                 glassBackingOpacity: 0.0,
                 fallbackBackingOpacity: isActive ? 0.36 : 0.24,
                 activeAccentBorderOpacity: 0.48,
@@ -376,12 +376,10 @@ public struct HoneycombGridView: View {
         .padding(.horizontal, hasQuery ? 14 : 12)
         .padding(.vertical, hasQuery ? 7 : 5)
         .frame(minHeight: 27)
-        .background(
-            GlassCapsuleSurface(
-                emphasized: hasQuery,
-                highContrast: highContrast,
-                isDark: dark
-            )
+        .glassCapsuleSurface(
+            emphasized: hasQuery,
+            highContrast: highContrast,
+            isDark: dark
         )
         .overlay(
             Capsule(style: .continuous)
@@ -408,8 +406,8 @@ public struct HoneycombGridView: View {
             .font(.system(size: 11, weight: .medium).monospacedDigit())
             .foregroundStyle(
                 noMatch
-                    ? Color.orange.opacity(highContrast ? 1.0 : 0.85)
-                    : Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.62)
+                    ? Color.orange.opacity(highContrast ? 1.0 : 0.92)
+                    : Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.82)
             )
             .fixedSize()
             .padding(.horizontal, 7)
@@ -418,8 +416,8 @@ public struct HoneycombGridView: View {
                 Capsule(style: .continuous)
                     .fill(
                         noMatch
-                            ? Color.orange.opacity(highContrast ? 0.28 : 0.14)
-                            : Color.white.opacity(highContrast ? 0.20 : 0.10)
+                            ? Color.orange.opacity(highContrast ? 0.28 : 0.16)
+                            : Color.white.opacity(highContrast ? 0.20 : 0.14)
                     )
             )
             .accessibilityLabel(Text(String(format: NSLocalizedString("%1$d of %2$d apps match", bundle: .main, comment: "ALL search pill: matched over total app count"), summary.matched, summary.total)))
@@ -470,8 +468,8 @@ public struct HoneycombGridView: View {
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(
                         isActive
-                            ? Self.runningDotGreen.opacity(highContrast ? 1.0 : 0.95)
-                            : Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.55)
+                            ? Color.white.opacity(highContrast ? 1.0 : 0.94)
+                            : Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.76)
                     )
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
@@ -479,29 +477,27 @@ public struct HoneycombGridView: View {
                         Capsule(style: .continuous)
                             .fill(
                                 isActive
-                                    ? Self.runningDotGreen.opacity(highContrast ? 0.28 : 0.18)
-                                    : Color.white.opacity(highContrast ? 0.20 : 0.09)
+                                    ? Color.white.opacity(highContrast ? 0.24 : 0.16)
+                                    : Color.white.opacity(highContrast ? 0.20 : 0.12)
                             )
                     )
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 5)
             .frame(minHeight: 27)
-            .background(
-                GlassCapsuleSurface(
-                    emphasized: isActive,
-                    tint: isActive ? Self.runningDotGreen.opacity(style.activeAccentTintOpacity) : nil,
-                    interactive: true,
-                    highContrast: highContrast,
-                    isDark: dark
-                )
+            .glassCapsuleSurface(
+                emphasized: isActive,
+                tint: isActive ? Self.runningDotGreen.opacity(style.activeAccentTintOpacity) : nil,
+                interactive: true,
+                highContrast: highContrast,
+                isDark: dark
             )
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
                         isActive
                             ? Self.runningDotGreen.opacity(style.activeAccentBorderOpacity)
-                            : Color.white.opacity(highContrast ? style.borderOpacity : 0.10),
+                            : Color.white.opacity(highContrast ? style.borderOpacity : 0.12),
                         lineWidth: style.borderWidth
                     )
             )
@@ -514,7 +510,7 @@ public struct HoneycombGridView: View {
         }
         .buttonStyle(.plain)
         .allowsHitTesting(canInteractWithChrome)
-        .opacity(highContrast ? style.containerOpacity : (isActive ? 1.0 : 0.82))
+        .opacity(highContrast ? style.containerOpacity : (isActive ? 1.0 : 0.92))
         .fixedSize()
         .help(tooltip)
         .accessibilityLabel(Text("Running"))
@@ -566,13 +562,11 @@ public struct HoneycombGridView: View {
                 .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.92))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .background(
-                    GlassCapsuleSurface(
-                        emphasized: true,
-                        interactive: true,
-                        highContrast: highContrast,
-                        isDark: dark
-                    )
+                .glassCapsuleSurface(
+                    emphasized: true,
+                    interactive: true,
+                    highContrast: highContrast,
+                    isDark: dark
                 )
                 .overlay(
                     Capsule(style: .continuous)
@@ -783,12 +777,10 @@ private struct SelectionBadgeOverlay: View {
             )
             .padding(.horizontal, 13)
             .padding(.vertical, 7)
-            .background(
-                GlassCapsuleSurface(
-                    emphasized: true,
-                    highContrast: highContrast,
-                    isDark: isDark
-                )
+            .glassCapsuleSurface(
+                emphasized: true,
+                highContrast: highContrast,
+                isDark: isDark
             )
             .overlay(
                 Capsule(style: .continuous)
@@ -829,12 +821,10 @@ private struct ZoomBadgeOverlay: View {
             .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.88))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(
-                GlassCapsuleSurface(
-                    emphasized: false,
-                    highContrast: highContrast,
-                    isDark: isDark
-                )
+            .glassCapsuleSurface(
+                emphasized: false,
+                highContrast: highContrast,
+                isDark: isDark
             )
             .overlay(
                 Capsule(style: .continuous)
@@ -848,67 +838,92 @@ private struct ZoomBadgeOverlay: View {
     }
 }
 
-/// Shared Liquid Glass capsule surface (macOS 26 `.glassEffect` + macOS 13–25
-/// `NSVisualEffectView` fallback).
-private struct GlassCapsuleSurface: View {
+/// Shared Liquid Glass capsule surface modifier (macOS 26 `.glassEffect` +
+/// macOS 13–25 `NSVisualEffectView` fallback).
+///
+/// Applies `.glassEffect(..., in: shape)` directly to `content` rather than to
+/// an empty `.background(shape.fill(.clear).glassEffect(...))` so macOS 26's
+/// `GlassEffectContainer` renders foreground text and icons crisply on top of
+/// the glass instead of frosting over them.
+private struct GlassCapsuleSurfaceModifier: ViewModifier {
     let emphasized: Bool
     var tint: Color? = nil
     var interactive: Bool = false
     var highContrast: Bool = false
     var isDark: Bool = true
 
-    var body: some View {
+    func body(content: Content) -> some View {
         let style = HoneycombGridView.capsuleChromeStyle(
             highContrast: highContrast,
             isDark: isDark,
             isActive: emphasized
         )
+        let shape = Capsule(style: .continuous)
         if #available(macOS 26.0, *) {
-            let shape = Capsule(style: .continuous)
             // Keep `.glassEffect` tint-free inside `GlassEffectContainer`
             // (`.regular.tint(...)` breaks macOS 26 AppKit off-screen `cacheDisplay`);
-            // layer any non-nil `tint` cleanly as a sibling fill over the glass.
-            ZStack {
-                shape
-                    .fill(.clear)
-                    .glassEffect(
-                        interactive ? .regular.interactive() : .regular,
-                        in: shape
-                    )
-
-                if style.glassBackingOpacity > 0 {
-                    shape
-                        .fill(Color.black.opacity(style.glassBackingOpacity))
-                        .allowsHitTesting(false)
+            // layer any backing / `tint` plate between `content` and `.glassEffect`.
+            content
+                .background {
+                    if style.glassBackingOpacity > 0 {
+                        shape
+                            .fill(Color.black.opacity(style.glassBackingOpacity))
+                            .allowsHitTesting(false)
+                    }
+                    if let tint {
+                        shape
+                            .fill(tint)
+                            .allowsHitTesting(false)
+                    }
                 }
-
-                if let tint {
-                    shape
-                        .fill(tint)
-                        .allowsHitTesting(false)
-                }
-            }
-        } else {
-            ZStack {
-                VisualEffectBackground(
-                    material: .hudWindow,
-                    blendingMode: .behindWindow,
-                    state: .active
+                .glassEffect(
+                    interactive ? .regular.interactive() : .regular,
+                    in: shape
                 )
-                .clipShape(Capsule(style: .continuous))
-                .allowsHitTesting(false)
-
-                Capsule(style: .continuous)
-                    .fill(Color.black.opacity(style.fallbackBackingOpacity))
-                    .allowsHitTesting(false)
-
-                if let tint {
-                    Capsule(style: .continuous)
-                        .fill(tint)
+        } else {
+            content
+                .background {
+                    ZStack {
+                        VisualEffectBackground(
+                            material: .hudWindow,
+                            blendingMode: .behindWindow,
+                            state: .active
+                        )
+                        .clipShape(shape)
                         .allowsHitTesting(false)
+
+                        shape
+                            .fill(Color.black.opacity(style.fallbackBackingOpacity))
+                            .allowsHitTesting(false)
+
+                        if let tint {
+                            shape
+                                .fill(tint)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 }
-            }
         }
+    }
+}
+
+private extension View {
+    func glassCapsuleSurface(
+        emphasized: Bool,
+        tint: Color? = nil,
+        interactive: Bool = false,
+        highContrast: Bool = false,
+        isDark: Bool = true
+    ) -> some View {
+        modifier(
+            GlassCapsuleSurfaceModifier(
+                emphasized: emphasized,
+                tint: tint,
+                interactive: interactive,
+                highContrast: highContrast,
+                isDark: isDark
+            )
+        )
     }
 }
 

@@ -600,7 +600,7 @@ struct HoneycombLensView: View {
             .foregroundStyle(Color.white.opacity(style.actionForegroundOpacity))
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(emptyStateCapsuleBackground(style: style, highContrast: highContrast))
+            .modifier(EmptyStateCapsuleSurfaceModifier(style: style, highContrast: highContrast))
             .overlay(
                 Capsule(style: .continuous)
                     .strokeBorder(
@@ -613,37 +613,44 @@ struct HoneycombLensView: View {
         .buttonStyle(EmptyStateCapsuleButtonStyle(reduceMotion: reduceMotion))
     }
 
-    @ViewBuilder
-    private func emptyStateCapsuleBackground(
-        style: EmptyStateChromeStyle,
-        highContrast: Bool
-    ) -> some View {
-        let shape = Capsule(style: .continuous)
-        if #available(macOS 26.0, *) {
-            ZStack {
-                shape
-                    .fill(.clear)
+    private struct EmptyStateCapsuleSurfaceModifier: ViewModifier {
+        let style: EmptyStateChromeStyle
+        let highContrast: Bool
+
+        func body(content: Content) -> some View {
+            let shape = Capsule(style: .continuous)
+            if #available(macOS 26.0, *) {
+                // Apply `.glassEffect` directly to `content` so macOS 26's
+                // `GlassEffectContainer` keeps button text crisp on top of
+                // the glass instead of frosting over it.
+                content
+                    .background {
+                        if style.actionGlassBackingOpacity > 0 {
+                            shape
+                                .fill(Color.black.opacity(style.actionGlassBackingOpacity))
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .glassEffect(.regular.interactive(true), in: shape)
-                if style.actionGlassBackingOpacity > 0 {
-                    shape
-                        .fill(Color.black.opacity(style.actionGlassBackingOpacity))
-                        .allowsHitTesting(false)
-                }
+            } else if highContrast {
+                content
+                    .background {
+                        ZStack {
+                            VisualEffectBackground(
+                                material: .hudWindow,
+                                blendingMode: .behindWindow,
+                                state: .active
+                            )
+                            .clipShape(shape)
+                            shape
+                                .fill(Color.black.opacity(style.actionFallbackBackingOpacity))
+                                .allowsHitTesting(false)
+                        }
+                    }
+            } else {
+                content
+                    .background(shape.fill(Color.white.opacity(style.actionFallbackBackingOpacity)))
             }
-        } else if highContrast {
-            ZStack {
-                VisualEffectBackground(
-                    material: .hudWindow,
-                    blendingMode: .behindWindow,
-                    state: .active
-                )
-                .clipShape(shape)
-                shape
-                    .fill(Color.black.opacity(style.actionFallbackBackingOpacity))
-                    .allowsHitTesting(false)
-            }
-        } else {
-            shape.fill(Color.white.opacity(style.actionFallbackBackingOpacity))
         }
     }
 

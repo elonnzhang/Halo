@@ -135,6 +135,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isSystemSuspended: Bool { systemSuspendState.isSuspended }
     private var pendingShakeOrigin: NSPoint?
     private var doubleTapMonitor: DoubleTapMonitor?
+    /// Trigger modifiers that opened the current summon session; retained until
+    /// the launcher dismisses so Tab cycling across Wheel ↔ ALL keeps working
+    /// even if the user briefly lifts and re-presses their trigger modifier in ALL.
+    private var sessionSummonModifiers: HotkeyModifiers = []
+    /// Subset of `sessionSummonModifiers` still continuously held for non-Tab
+    /// keys (Esc / arrows / digits / Return) so unrelated system chords pass
+    /// through once the user lifts their trigger modifier in ALL.
+    private var residualHeldSummonModifiers: HotkeyModifiers = []
+
+    private enum SummonTriggerSource {
+        case hotkey
+        case doubleTap
+    }
 
     private struct ProfileEnvelopeFingerprint: Equatable {
         let slotCount: Int
@@ -276,6 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.arc?.cancelPendingWindowRaise()
             self.hotkey?.resetHoldState()
             self.doubleTapMonitor?.resetState()
+            self.sessionSummonModifiers = []
+            self.residualHeldSummonModifiers = []
             self.onboarding.dismiss()
             self.input.resetScrollAccumulator()
             self.state.scrollAnchor = nil
@@ -300,6 +315,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.grid?.cancelPendingCommit()
                 self?.hotkey?.resetHoldState()
                 self?.doubleTapMonitor?.resetState()
+                self?.sessionSummonModifiers = []
+                self?.residualHeldSummonModifiers = []
                 self?.onboarding.dismiss()
                 self?.input.resetScrollAccumulator()
                 self?.state.scrollAnchor = nil
@@ -316,7 +333,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 commit: { [weak self] in self?.commitSelection() },
                 cycleProfile: { [weak self] delta in self?.cycleProfileWhileSummoned(by: delta) },
                 dismissForLocalWindowInteraction: { [weak self] in _ = self?.dismissActiveLauncherForLocalWindow() },
-                dismissForExternalClick: { [weak self] in self?.dismissActiveLauncherForExternalClick() }
+                dismissForExternalClick: { [weak self] in self?.dismissActiveLauncherForExternalClick() },
+                heldSummonModifiers: { [weak self] hasCommand, hasControl, hasOption, hasShift in
+                    guard let self else { return [] }
+                    return self.resolvedHeldSummonModifiers(
+                        hasCommand: hasCommand,
+                        hasControl: hasControl,
+                        hasOption: hasOption,
+                        hasShift: hasShift
+                    )
+                },
+                tabSummonModifiers: { [weak self] in
+                    guard let self else { return [] }
+                    return WheelKeyRouting.heldSummonModifiers(
+                        isHotkeyHeld: self.hotkey?.isHoldEngaged ?? false,
+                        hotkeyModifiers: self.prefs.summonHotkey.modifiers,
+                        isDoubleTapHeld: self.doubleTapMonitor?.isHolding ?? false,
+                        doubleTapTrigger: self.prefs.doubleTapTrigger,
+                        sessionSummonModifiers: self.sessionSummonModifiers
+                    )
+                },
+                onModifierFlagsChanged: { [weak self] hasCommand, hasControl, hasOption, hasShift in
+                    guard let self else { return }
+                    _ = self.resolvedHeldSummonModifiers(
+                        hasCommand: hasCommand,
+                        hasControl: hasControl,
+                        hasOption: hasOption,
+                        hasShift: hasShift
+                    )
+                }
             )
         )
         menuBar = MenuBarController(
@@ -387,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             trigger: prefs.doubleTapTrigger,
             gap: prefs.cmdDoubleTapGap
         )
-        monitor.onTriggered = { [weak self] in self?.summon() }
+        monitor.onTriggered = { [weak self] in self?.summon(trigger: .doubleTap) }
         monitor.onReleased = { [weak self] in self?.commitFromHold() }
         // Runs once per completed double-tap (second press), not per poll
         // tick, so recording here can't flood the tracker.
@@ -915,6 +960,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         arc?.cancelPendingWindowRaise()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
+        sessionSummonModifiers = []
+        residualHeldSummonModifiers = []
         onboarding.dismiss()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
@@ -1087,7 +1134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let ok = hotkey.register(keyCode: keyCode, carbonModifiers: modifiers) { [weak self] event in
             guard let self = self else { return }
             switch event {
-            case .holdEngaged:   self.summon()
+            case .holdEngaged:   self.summon(trigger: .hotkey)
             case .holdReleased:  self.commitFromHold()
             }
         }
@@ -1423,12 +1470,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.resetState()
         syncDoubleTapMonitorRunningState()
         hotkey?.resetHoldState()
+        sessionSummonModifiers = []
+        residualHeldSummonModifiers = []
     }
 
     private func performSystemResume() {
         doubleTapMonitor?.resetState()
         syncDoubleTapMonitorRunningState()
         hotkey?.resetHoldState()
+        sessionSummonModifiers = []
+        residualHeldSummonModifiers = []
         input?.syncShiftState()
         pendingDisplayTopologyCheck = false
         scheduleDisplayTopologyCheck()
@@ -1965,7 +2016,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ?? screens.first
     }
 
-    private func summon() {
+    private func resolvedHeldSummonModifiers(
+        hasCommand: Bool,
+        hasControl: Bool,
+        hasOption: Bool,
+        hasShift: Bool
+    ) -> HotkeyModifiers {
+        let isHotkeyHeld = hotkey?.isHoldEngaged ?? false
+        let isDoubleTapHeld = doubleTapMonitor?.isHolding ?? false
+        if !isHotkeyHeld && !isDoubleTapHeld && !residualHeldSummonModifiers.isEmpty {
+            residualHeldSummonModifiers = WheelKeyRouting.remainingSessionSummonModifiers(
+                sessionModifiers: residualHeldSummonModifiers,
+                hasCommand: hasCommand,
+                hasControl: hasControl,
+                hasOption: hasOption,
+                hasShift: hasShift
+            )
+        }
+        return WheelKeyRouting.heldSummonModifiers(
+            isHotkeyHeld: isHotkeyHeld,
+            hotkeyModifiers: prefs.summonHotkey.modifiers,
+            isDoubleTapHeld: isDoubleTapHeld,
+            doubleTapTrigger: prefs.doubleTapTrigger,
+            sessionSummonModifiers: residualHeldSummonModifiers
+        )
+    }
+
+    private func summon(trigger: SummonTriggerSource = .hotkey) {
         HaloLog.summon.info("summon position=\(self.prefs.summonPosition.rawValue)")
         let origin: CGPoint?
         switch prefs.summonPosition {
@@ -1975,11 +2052,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let frame = screenContainingCursor()?.visibleFrame ?? .zero
             origin = CGPoint(x: frame.midX, y: frame.midY)
         }
-        summonWheel(at: origin, source: "hotkey")
+        let source: String
+        let triggerModifiers: HotkeyModifiers
+        switch trigger {
+        case .hotkey:
+            source = "hotkey"
+            triggerModifiers = prefs.summonHotkey.modifiers
+        case .doubleTap:
+            source = "doubleTap"
+            triggerModifiers = WheelKeyRouting.doubleTapTriggerModifiers(prefs.doubleTapTrigger)
+        }
+        summonWheel(at: origin, source: source, summonModifiers: triggerModifiers)
     }
 
     /// Shared summon path for the hotkey / double-tap and the menu bar.
-    private func summonWheel(at origin: CGPoint?, source: String) {
+    private func summonWheel(
+        at origin: CGPoint?,
+        source: String,
+        summonModifiers: HotkeyModifiers = []
+    ) {
         guard !LauncherSummonGate.shouldSuppressSummon(
             hasModalWindow: NSApp?.modalWindow != nil,
             isProfileMenuOpen: state.isProfileMenuOpen,
@@ -1988,6 +2079,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) else {
             return
         }
+        sessionSummonModifiers = summonModifiers
+        residualHeldSummonModifiers = summonModifiers
         if LauncherWelcomeCoordinationPolicy.shouldDismissWelcomeOnSummon(
             isWelcomePresented: welcome.isPresented
         ) {
@@ -2163,6 +2256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingLaunchCommit()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
+        sessionSummonModifiers = []
+        residualHeldSummonModifiers = []
         onboarding.dismiss()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
@@ -2189,6 +2284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelPendingLaunchCommit(discardDeferredActivation: false)
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
+        sessionSummonModifiers = []
+        residualHeldSummonModifiers = []
         onboarding.dismiss()
         input?.resetScrollAccumulator()
         state.scrollAnchor = nil
@@ -2307,6 +2404,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         arc?.cancelPendingWindowRaise()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
+        sessionSummonModifiers = []
+        residualHeldSummonModifiers = []
         // Tear down the first-summon onboarding chip as soon as the user
         // commits — the lesson is over, no need to keep the hint floating.
         onboarding.dismiss()
@@ -2483,6 +2582,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         input.resetScrollAccumulator()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
+        sessionSummonModifiers = []
+        residualHeldSummonModifiers = []
         state.scrollAnchor = nil
         state.hideArc()
         let wasGridMode = state.isGridMode

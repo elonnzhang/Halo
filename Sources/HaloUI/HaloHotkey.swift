@@ -31,6 +31,8 @@ public final class HaloHotkey {
     /// registering a global OS hotkey.
     internal var listener: ((Event) -> Void)?
     internal private(set) var holdEngaged = false
+    /// Whether the hotkey is currently being held down in an active summon.
+    public var isHoldEngaged: Bool { holdEngaged }
     private static var registry: [UInt32: WeakHotkey] = [:]
     private static var nextID: UInt32 = 1
     nonisolated(unsafe) private var assignedID: UInt32?

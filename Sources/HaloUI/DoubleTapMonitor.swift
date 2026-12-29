@@ -60,6 +60,9 @@ public final class DoubleTapMonitor {
     }
     var state: State = .idle
 
+    /// Whether the double-tap trigger is currently held down after summoning.
+    public var isHolding: Bool { state == .secondDown }
+
     nonisolated(unsafe) private var timer: Timer?
 
     /// Test seam exposing the active polling timer so teardown tests can verify

@@ -788,10 +788,6 @@ struct KeyCapChip: ViewModifier {
                     .background {
                         ZStack {
                             shape
-                                .fill(.clear)
-                                .glassEffect(.regular, in: shape)
-                                .allowsHitTesting(false)
-                            shape
                                 .fill(backingColor.opacity(isDark ? 0.76 : 0.88))
                                 .allowsHitTesting(false)
                             if active {
@@ -801,6 +797,7 @@ struct KeyCapChip: ViewModifier {
                             }
                         }
                     }
+                    .glassEffect(.regular, in: shape)
                     .overlay(
                         shape.strokeBorder(borderColor, lineWidth: borderWidth)
                             .allowsHitTesting(false)
