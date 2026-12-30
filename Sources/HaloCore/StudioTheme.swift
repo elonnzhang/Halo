@@ -442,15 +442,17 @@ public struct StudioDraft: Sendable {
         theme = next
     }
 
-    public mutating func endGesture() {
-        guard continuousKey != nil else { return }
+    @discardableResult
+    public mutating func endGesture() -> Bool {
+        guard continuousKey != nil else { return false }
         continuousKey = nil
-        history.discardTopIfEqual(to: theme)
+        return history.discardTopIfEqual(to: theme)
     }
 
-    public mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) {
+    @discardableResult
+    public mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) -> Bool {
         theme = next
-        endGesture()
+        return endGesture()
     }
 
     public mutating func undo() {

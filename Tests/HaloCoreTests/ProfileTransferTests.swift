@@ -3446,4 +3446,81 @@ final class ProfileTransferTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Anchored root user-home prefix check (.openFolder vs .openURL)
+
+    func test_sanitizedActionsForExport_openFolder_preservesNonRootUsersSegments() throws {
+        let bundle = "com.apple.Finder"
+        let cases: [(label: String, input: String, expected: String)] = [
+            ("Tilde nested users", "~/Projects/backend/src/users/handlers", "~/Projects/backend/src/users/handlers"),
+            ("Home folded nested users", "/Users/alice/Work/users/specs", "~/Work/users/specs"),
+            ("Tilde nested private users", "~/Work/private/users/data", "~/Work/private/users/data"),
+            ("Root opt nested users", "/opt/service/users/config", "/opt/service/users/config"),
+        ]
+
+        for testCase in cases {
+            let action = HaloAction(label: testCase.label, kind: .openFolder, payload: testCase.input)
+            let sanitized = try XCTUnwrap(
+                ProfileTransfer.sanitizedActionsForExport(
+                    [bundle: [action]],
+                    relevantBundleIDs: [bundle],
+                    homeDirectoryPath: fakeHome
+                ),
+                "Expected '\(testCase.label)' (\(testCase.input)) to be preserved on export"
+            )
+            XCTAssertEqual(
+                sanitized[bundle]?.map(\.payload),
+                [testCase.expected],
+                "Unexpected normalized payload for '\(testCase.label)'"
+            )
+        }
+    }
+
+    func test_sanitizedActionsForExport_openFolder_dropsRootUserHomePrefixesAndTraversals() {
+        let bundle = "com.apple.Finder"
+        let blockedPaths: [(label: String, payload: String)] = [
+            ("Other user Desktop", "/Users/bob/Desktop"),
+            ("Private users Docs", "/private/Users/bob/Docs"),
+            ("Uppercase USERS", "/USERS/other"),
+            ("Bare /users", "/users"),
+            ("Bare /private/users", "/private/users"),
+            ("Traversal to sibling user", "/Users/alice/../bob/Docs"),
+            ("Redundant leading slashes", "//Users/bob/Docs"),
+            ("Leading dot segment", "/./Users/bob"),
+        ]
+
+        for entry in blockedPaths {
+            let action = HaloAction(label: entry.label, kind: .openFolder, payload: entry.payload)
+            let sanitized = ProfileTransfer.sanitizedActionsForExport(
+                [bundle: [action]],
+                relevantBundleIDs: [bundle],
+                homeDirectoryPath: fakeHome
+            )
+            XCTAssertNil(
+                sanitized,
+                "Root user-home path '\(entry.label)' (\(entry.payload)) must be dropped on export"
+            )
+        }
+    }
+
+    func test_sanitizedActionsForExport_openURL_stillDropsEmbeddedUserHomeSegments() {
+        let bundle = "com.apple.Safari"
+        let blockedURLs: [(label: String, payload: String)] = [
+            ("Obsidian deep link", "obsidian://open?path=/Users/bob/vault"),
+            ("HTTPS query user path", "https://example.com/?path=/Users/bob"),
+        ]
+
+        for entry in blockedURLs {
+            let action = HaloAction(label: entry.label, kind: .openURL, payload: entry.payload)
+            let sanitized = ProfileTransfer.sanitizedActionsForExport(
+                [bundle: [action]],
+                relevantBundleIDs: [bundle],
+                homeDirectoryPath: fakeHome
+            )
+            XCTAssertNil(
+                sanitized,
+                "URL with embedded user path '\(entry.label)' (\(entry.payload)) must still be dropped on export"
+            )
+        }
+    }
 }

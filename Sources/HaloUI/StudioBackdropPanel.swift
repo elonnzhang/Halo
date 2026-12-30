@@ -48,10 +48,12 @@ internal enum StudioBackdropTransitionPolicy {
 
 /// Pure placement of the full-screen backdrop relative to the wheel panel:
 /// the radial-gradient `center` (unit point, y-down) and the dwell-widget
-/// `reserved` rect (visible-frame coordinates, y-down) that widgets avoid.
+/// `reserved` / `reservedRects` obstacle rects (visible-frame coordinates,
+/// y-down) that widgets avoid.
 internal struct StudioBackdropGeometry: Equatable {
     let center: UnitPoint
     let reserved: CGRect
+    let reservedRects: [CGRect]
     let frameSize: CGSize
     let visibleSize: CGSize
     let visibleOffset: CGPoint
@@ -159,19 +161,122 @@ internal struct StudioBackdropGeometry: Equatable {
         )
     }
 
+    /// Exact screen-space bounds (AppKit y-up) of `ProfileTabBar` inside
+    /// `panelFrame`, matching `RadialView`'s horizontal clamping and vertical
+    /// padding. Returns `nil` when fewer than 2 profile pills are shown or
+    /// geometry inputs are non-finite / non-positive.
+    internal static func profileStripReservedFrame(
+        forPanelFrame panelFrame: CGRect,
+        canvasDiameter: CGFloat,
+        wheelScale: CGFloat,
+        profilePills: [ProfilePill],
+        edgeAnchor: SummonEdgeAnchor,
+        visibleBounds: CGRect? = nil
+    ) -> CGRect? {
+        guard profilePills.count > 1,
+              !panelFrame.isNull, !panelFrame.isInfinite,
+              panelFrame.origin.x.isFinite, panelFrame.origin.y.isFinite,
+              panelFrame.size.width.isFinite, panelFrame.size.height.isFinite,
+              panelFrame.size.width > 0, panelFrame.size.height > 0,
+              panelFrame.midX.isFinite, panelFrame.midY.isFinite,
+              panelFrame.maxX.isFinite, panelFrame.maxY.isFinite,
+              canvasDiameter.isFinite, canvasDiameter > 0,
+              wheelScale.isFinite, wheelScale > 0 else {
+            return nil
+        }
+
+        guard let hRange = RadialGeometry.profileStripHorizontalBounds(
+            pills: profilePills,
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds,
+            edgeMargin: 8,
+            approachPadding: 0
+        ) else {
+            return nil
+        }
+
+        let minX = panelFrame.midX + hRange.lowerBound * wheelScale
+        let maxX = panelFrame.midX + hRange.upperBound * wheelScale
+        guard minX.isFinite, maxX.isFinite, maxX > minX else {
+            return nil
+        }
+
+        let stripHeight: CGFloat = 36
+        let placeBelow = (edgeAnchor == .top)
+        let unscaledPadding = RadialGeometry.profileTabStripVerticalPadding(
+            canvasDiameter: canvasDiameter,
+            placeBelow: placeBelow,
+            visibleBounds: visibleBounds,
+            basePadding: 38,
+            edgeMargin: 8,
+            stripHeight: stripHeight
+        )
+        let scaledPadding = unscaledPadding * wheelScale
+        let scaledStripHeight = stripHeight * wheelScale
+        guard scaledPadding.isFinite, scaledPadding >= 0,
+              scaledStripHeight.isFinite, scaledStripHeight > 0 else {
+            return nil
+        }
+
+        let minY: CGFloat
+        let maxY: CGFloat
+        if placeBelow {
+            let rawMinY = panelFrame.minY + scaledPadding
+            let rawMaxY = rawMinY + scaledStripHeight
+            minY = min(panelFrame.maxY, max(panelFrame.minY, rawMinY))
+            maxY = min(panelFrame.maxY, max(minY, rawMaxY))
+        } else {
+            let rawMaxY = panelFrame.maxY - scaledPadding
+            let rawMinY = rawMaxY - scaledStripHeight
+            maxY = max(panelFrame.minY, min(panelFrame.maxY, rawMaxY))
+            minY = max(panelFrame.minY, min(maxY, rawMinY))
+        }
+
+        let width = maxX - minX
+        let height = maxY - minY
+        guard minY.isFinite, maxY.isFinite,
+              width.isFinite, height.isFinite,
+              width > 0, height > 0 else {
+            return nil
+        }
+        return CGRect(x: minX, y: minY, width: width, height: height)
+    }
+
     init(
         wheelFrame: CGRect,
         reservedFrame: CGRect? = nil,
+        profileStripReservedFrame: CGRect? = nil,
         screenFrame frame: CGRect,
         visibleFrame visible: CGRect
     ) {
         let reserve = reservedFrame ?? wheelFrame
-        reserved = CGRect(
+        let primaryReserved = CGRect(
             x: reserve.minX - visible.minX,
             y: visible.maxY - reserve.maxY,
             width: reserve.width,
             height: reserve.height
         )
+        reserved = primaryReserved
+        var rects = [primaryReserved]
+        if let strip = profileStripReservedFrame,
+           !strip.isNull, !strip.isInfinite,
+           strip.origin.x.isFinite, strip.origin.y.isFinite,
+           strip.size.width.isFinite, strip.size.height.isFinite,
+           strip.maxX.isFinite, strip.maxY.isFinite,
+           strip.width > 0, strip.height > 0 {
+            let convertedStrip = CGRect(
+                x: strip.minX - visible.minX,
+                y: visible.maxY - strip.maxY,
+                width: strip.width,
+                height: strip.height
+            )
+            if convertedStrip.origin.x.isFinite, convertedStrip.origin.y.isFinite,
+               convertedStrip.size.width.isFinite, convertedStrip.size.height.isFinite,
+               convertedStrip.width > 0, convertedStrip.height > 0 {
+                rects.append(convertedStrip)
+            }
+        }
+        reservedRects = rects
         center = UnitPoint(
             x: frame.width > 0 ? (wheelFrame.midX - frame.minX) / frame.width : 0.5,
             y: frame.height > 0 ? (frame.maxY - wheelFrame.midY) / frame.height : 0.5
@@ -191,6 +296,7 @@ internal final class StudioBackdropModel: ObservableObject {
     @Published var state: HaloState?
     @Published var center: UnitPoint = .center
     @Published var reserved: CGRect = .zero
+    @Published var reservedRects: [CGRect] = []
     @Published var frameSize: CGSize = .zero
     @Published var visibleSize: CGSize = .zero
     @Published var visibleOffset: CGPoint = .zero
@@ -411,7 +517,9 @@ final class StudioBackdropPanel {
 
     private func applyGeometry(wheelFrame: CGRect, screen: NSScreen, to window: NSPanel) {
         let reservedFrame: CGRect
+        let profileStripFrame: CGRect?
         if let state = model.state {
+            let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
             reservedFrame = StudioBackdropGeometry.visibleReservedFrame(
                 forPanelFrame: wheelFrame,
                 slotCount: state.slotCount,
@@ -421,17 +529,28 @@ final class StudioBackdropPanel {
                 edgeAnchor: state.edgeAnchor,
                 visibleBounds: state.visibleCanvasBounds
             )
+            profileStripFrame = StudioBackdropGeometry.profileStripReservedFrame(
+                forPanelFrame: wheelFrame,
+                canvasDiameter: envelopeLayout.totalDiameter,
+                wheelScale: state.wheelScale,
+                profilePills: state.profilePills,
+                edgeAnchor: state.edgeAnchor,
+                visibleBounds: state.visibleCanvasBounds
+            )
         } else {
             reservedFrame = wheelFrame
+            profileStripFrame = nil
         }
         let geometry = StudioBackdropGeometry(
             wheelFrame: wheelFrame,
             reservedFrame: reservedFrame,
+            profileStripReservedFrame: profileStripFrame,
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame
         )
         if model.center != geometry.center { model.center = geometry.center }
         if model.reserved != geometry.reserved { model.reserved = geometry.reserved }
+        if model.reservedRects != geometry.reservedRects { model.reservedRects = geometry.reservedRects }
         if model.frameSize != geometry.frameSize { model.frameSize = geometry.frameSize }
         if model.visibleSize != geometry.visibleSize { model.visibleSize = geometry.visibleSize }
         if model.visibleOffset != geometry.visibleOffset { model.visibleOffset = geometry.visibleOffset }
@@ -566,7 +685,11 @@ private struct StudioBackdropRootView: View {
                 StudioBackground(artwork: model.artwork, center: model.center, live: true)
                     .scaleEffect(model.enterScale)
                 if model.artwork.theme.clock.visible || model.artwork.theme.agents.visible {
-                    DwellWidgets(state: state, reserved: model.reserved, dwellToken: model.dwellToken)
+                    DwellWidgets(
+                        state: state,
+                        reservedRects: model.reservedRects.isEmpty ? [model.reserved] : model.reservedRects,
+                        dwellToken: model.dwellToken
+                    )
                         .frame(width: model.visibleSize.width, height: model.visibleSize.height)
                         .offset(x: model.visibleOffset.x, y: model.visibleOffset.y)
                 }
@@ -584,7 +707,7 @@ private struct DwellTaskKey: Equatable {
 
 internal struct DwellWidgets: View {
     @ObservedObject var state: HaloState
-    let reserved: CGRect
+    let reservedRects: [CGRect]
     let dwellToken: UInt
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var ready = false
@@ -605,7 +728,7 @@ internal struct DwellWidgets: View {
                     theme: state.artwork.theme,
                     activity: state.studioActivity,
                     profileID: state.activeProfileID,
-                    avoiding: reserved,
+                    avoidingObstacles: reservedRects,
                     live: true
                 )
                 .transition(.opacity)

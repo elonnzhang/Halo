@@ -77,6 +77,7 @@ public final class HaloWindow {
     private var lastObservedSlotCount: Int
     private var lastObservedEnvelope: Int
     private var lastObservedHasProfileStrip: Bool
+    private var lastObservedProfileStripSignature: [ProfileStripSignatureEntry]
     private var hapticPhaseObserver: AnyCancellable?
     private var hapticArcObserver: AnyCancellable?
     private var hapticArcChipObserver: AnyCancellable?
@@ -315,6 +316,16 @@ public final class HaloWindow {
         case refitPanelAndBackdrop
     }
 
+    internal struct ProfileStripSignatureEntry: Equatable, Sendable {
+        let isAllPill: Bool
+        let name: String
+    }
+
+    nonisolated internal static func profileStripSignature(for pills: [ProfilePill]) -> [ProfileStripSignatureEntry] {
+        guard pills.count > 1 else { return [] }
+        return pills.map { ProfileStripSignatureEntry(isAllPill: $0.id == GridProfile.id, name: $0.name) }
+    }
+
     nonisolated internal static func slotEnvelopeSyncAction(
         previousSlotCount: Int,
         previousEnvelope: Int,
@@ -322,6 +333,7 @@ public final class HaloWindow {
         nextSlotCount: Int,
         nextEnvelope: Int,
         nextHasProfileStrip: Bool = false,
+        profileStripLayoutChanged: Bool = false,
         isBackdropPresented: Bool
     ) -> SlotEnvelopeSyncAction {
         let prevEffective = max(previousSlotCount, previousEnvelope)
@@ -329,7 +341,9 @@ public final class HaloWindow {
         if prevEffective != nextEffective {
             return .refitPanelAndBackdrop
         }
-        if (previousSlotCount != nextSlotCount || previousHasProfileStrip != nextHasProfileStrip)
+        if (previousSlotCount != nextSlotCount
+            || previousHasProfileStrip != nextHasProfileStrip
+            || profileStripLayoutChanged)
             && isBackdropPresented {
             return .syncBackdropOnly
         }
@@ -339,9 +353,11 @@ public final class HaloWindow {
     public init(state: HaloState, prefs: AppPreferences = .shared) {
         self.state = state
         self.prefs = prefs
+        let initialStripSignature = Self.profileStripSignature(for: state.profilePills)
         self.lastObservedSlotCount = state.slotCount
         self.lastObservedEnvelope = state.layoutEnvelopeSlotCount
-        self.lastObservedHasProfileStrip = state.profilePills.count > 1
+        self.lastObservedHasProfileStrip = !initialStripSignature.isEmpty
+        self.lastObservedProfileStripSignature = initialStripSignature
         self.lastAppliedLayoutKey = WheelPanelLayoutKey.capture(
             envelopeSlotCount: state.effectiveEnvelopeSlotCount,
             prefs: prefs
@@ -387,12 +403,12 @@ public final class HaloWindow {
 
         // Keep panel bounds and Studio backdrop reserved geometry in lockstep
         // when the session envelope grows/shrinks, the active profile crosses
-        // ring boundaries inside a fixed envelope, or the profile strip appears
-        // or disappears while visible.
+        // ring boundaries inside a fixed envelope, or the profile strip appears,
+        // disappears, resizes, or renames while visible.
         self.slotCountObserver = Publishers.CombineLatest3(
             state.$slotCount,
             state.$layoutEnvelopeSlotCount,
-            state.$profilePills.map { $0.count > 1 }
+            state.$profilePills.map { Self.profileStripSignature(for: $0) }
         )
             .removeDuplicates(by: ==)
             .dropFirst()
@@ -1290,7 +1306,9 @@ public final class HaloWindow {
             self.slotCountSyncTask = nil
             let slotCount = self.state.slotCount
             let envelope = self.state.layoutEnvelopeSlotCount
-            let hasProfileStrip = self.state.profilePills.count > 1
+            let profileStripSignature = Self.profileStripSignature(for: self.state.profilePills)
+            let hasProfileStrip = !profileStripSignature.isEmpty
+            let profileStripLayoutChanged = profileStripSignature != self.lastObservedProfileStripSignature
             let action = Self.slotEnvelopeSyncAction(
                 previousSlotCount: self.lastObservedSlotCount,
                 previousEnvelope: self.lastObservedEnvelope,
@@ -1298,11 +1316,13 @@ public final class HaloWindow {
                 nextSlotCount: slotCount,
                 nextEnvelope: envelope,
                 nextHasProfileStrip: hasProfileStrip,
+                profileStripLayoutChanged: profileStripLayoutChanged,
                 isBackdropPresented: self.isBackdropPresented
             )
             self.lastObservedSlotCount = slotCount
             self.lastObservedEnvelope = envelope
             self.lastObservedHasProfileStrip = hasProfileStrip
+            self.lastObservedProfileStripSignature = profileStripSignature
             guard self.isWheelActivelyPresented, !self.isDismissing else { return }
             let anchor = self.currentAnchorPoint()
             switch action {
@@ -1407,9 +1427,11 @@ public final class HaloWindow {
             envelopeSlotCount: state.effectiveEnvelopeSlotCount,
             prefs: prefs
         )
+        let profileStripSignature = Self.profileStripSignature(for: state.profilePills)
         lastObservedSlotCount = state.slotCount
         lastObservedEnvelope = state.layoutEnvelopeSlotCount
-        lastObservedHasProfileStrip = state.profilePills.count > 1
+        lastObservedHasProfileStrip = !profileStripSignature.isEmpty
+        lastObservedProfileStripSignature = profileStripSignature
 
         if forceFrameUpdate || !Self.framesMatch(panel.frame, frame) {
             panel.setFrame(frame, display: true)

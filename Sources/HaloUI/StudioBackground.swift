@@ -818,7 +818,7 @@ public struct StudioWidgets: View {
     let theme: StudioTheme
     @ObservedObject var activity: StudioActivity
     let profileID: UUID?
-    let blocked: CGRect
+    let blocked: [CGRect]
     let unit: CGFloat
     let focusReset: Int
     let dragInvalidationToken: UInt64
@@ -836,14 +836,14 @@ public struct StudioWidgets: View {
     @FocusState private var focus: Kind?
 
     public init(theme: StudioTheme, activity: StudioActivity, profileID: UUID? = nil,
-                avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0,
+                avoidingObstacles: [CGRect], unit: CGFloat = 1, focusReset: Int = 0,
                 dragInvalidationToken: UInt64 = 0, live: Bool = false,
                 clockActive: Bool = true,
                 onMove: ((MoveEvent) -> Void)? = nil) {
         self.theme = theme
         self.activity = activity
         self.profileID = profileID
-        self.blocked = avoiding
+        self.blocked = avoidingObstacles
         self.unit = unit
         self.focusReset = focusReset
         self.dragInvalidationToken = dragInvalidationToken
@@ -852,17 +852,36 @@ public struct StudioWidgets: View {
         self.onMove = onMove
     }
 
+    public init(theme: StudioTheme, activity: StudioActivity, profileID: UUID? = nil,
+                avoiding: CGRect, unit: CGFloat = 1, focusReset: Int = 0,
+                dragInvalidationToken: UInt64 = 0, live: Bool = false,
+                clockActive: Bool = true,
+                onMove: ((MoveEvent) -> Void)? = nil) {
+        self.init(
+            theme: theme,
+            activity: activity,
+            profileID: profileID,
+            avoidingObstacles: [avoiding],
+            unit: unit,
+            focusReset: focusReset,
+            dragInvalidationToken: dragInvalidationToken,
+            live: live,
+            clockActive: clockActive,
+            onMove: onMove
+        )
+    }
+
     private var currentEntry: StudioActivity.Entry? { activity.entry(for: profileID) }
 
     public var body: some View {
         GeometryReader { proxy in
             let area = CGRect(origin: .zero, size: proxy.size)
-            let clockBlocked = [blocked]
+            let clockBlocked = blocked
             let clockSize = CGSize(width: 166 * unit * theme.clock.scale, height: 72 * unit * theme.clock.scale)
             let clockFrame = theme.clock.visible ? resolvedFrame(theme.clock, kind: .clock, size: clockSize,
                                                                  in: area, avoiding: clockBlocked) : nil
             let agentSize = CGSize(width: 214 * unit * theme.agents.scale, height: 54 * unit * theme.agents.scale)
-            let agentBlocked = [blocked] + [clockFrame].compactMap { $0 }
+            let agentBlocked = blocked + [clockFrame].compactMap { $0 }
 
             ZStack(alignment: .topLeading) {
                 Color.clear.allowsHitTesting(false)
@@ -1508,6 +1527,18 @@ public enum StudioWidgetDragPolicy {
             return .none
         }
         return hasPendingSettledPlacement ? .settleInPlaceAndInvalidate : .invalidateOnly
+    }
+
+    /// Whether `StudioModel.history(redo:)` should execute `draft.undo()` /
+    /// `draft.redo()` after pre-action drag settlement. When an active widget
+    /// drag snapped back to its pre-drag origin and collapsed its own undo
+    /// snapshot during settlement, a single `⌘Z` has already undone that drag
+    /// and must not pop an older history entry as well.
+    nonisolated public static func shouldExecuteHistoryStep(
+        redo: Bool,
+        didSettleCollapseDragUndo: Bool
+    ) -> Bool {
+        redo || !didSettleCollapseDragUndo
     }
 
     /// Whether a widget move update may replace the active theme without

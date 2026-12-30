@@ -1108,7 +1108,7 @@ public enum ProfileTransfer {
     /// privacy. Resolves traversal segments before folding the current user's
     /// home prefix (including bidirectional `/private` aliases and APFS
     /// case-insensitive variants under `en_US_POSIX`) to `~` and checking
-    /// `containsUserHomeSegment`, so paths like `/Users/alice/../bob/Secrets` or
+    /// `hasRootUserHomePrefix`, so paths like `/Users/alice/../bob/Secrets` or
     /// `~/../bob/Secrets` cannot bypass home scrubbing and leak sibling account
     /// names into exported profiles.
     internal static func normalizedExportFolderPath(
@@ -1178,7 +1178,7 @@ public enum ProfileTransfer {
             return nil
         }
 
-        if containsUserHomeSegment(resolved) { return nil }
+        if hasRootUserHomePrefix(resolved) { return nil }
         return resolved
     }
 
@@ -1264,6 +1264,13 @@ public enum ProfileTransfer {
         default:
             return character.isWhitespace
         }
+    }
+
+    private static func hasRootUserHomePrefix(_ value: String) -> Bool {
+        value.compare("/users", options: .caseInsensitive, locale: posixLocale) == .orderedSame
+            || value.range(of: "/users/", options: [.anchored, .caseInsensitive], locale: posixLocale) != nil
+            || value.compare("/private/users", options: .caseInsensitive, locale: posixLocale) == .orderedSame
+            || value.range(of: "/private/users/", options: [.anchored, .caseInsensitive], locale: posixLocale) != nil
     }
 
     private static func containsUserHomeSegment(_ value: String) -> Bool {

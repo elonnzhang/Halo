@@ -131,19 +131,21 @@ final class StudioModel: ObservableObject {
             theme = next
         }
 
-        mutating func endGesture() {
-            guard continuousKey != nil else { return }
+        @discardableResult
+        mutating func endGesture() -> Bool {
+            guard continuousKey != nil else { return false }
             continuousKey = nil
-            history.discardTopIfEqual(to: theme)
+            return history.discardTopIfEqual(to: theme)
         }
 
         /// Replaces `theme` in place without recording an additional Undo
         /// snapshot and clears `continuousKey`, used when settling an
         /// interrupted widget drag so temporary wheel-overlapping coordinates
         /// never split Undo history.
-        mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) {
+        @discardableResult
+        mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) -> Bool {
             theme = next
-            endGesture()
+            return endGesture()
         }
 
         mutating func undo() {
@@ -1442,7 +1444,10 @@ final class StudioModel: ObservableObject {
     /// wheel-avoiding coordinates (without adding a second Undo step) and
     /// bumps `widgetDragInvalidationToken` so `StudioWidgets` immediately drops
     /// its active drag `origin` and rejects trailing frames from that gesture.
-    private func settleAndInvalidateActiveWidgetDrag(updateArtwork: Bool = true) {
+    /// Returns `true` when settling collapsed the active drag's own undo entry
+    /// (because the settled theme matched the pre-drag snapshot).
+    @discardableResult
+    private func settleAndInvalidateActiveWidgetDrag(updateArtwork: Bool = true) -> Bool {
         let activeForCurrent = activeWidgetDrag.flatMap {
             ($0.profileID == profileID && loadedProfiles.contains(profileID)) ? $0 : nil
         }
@@ -1451,30 +1456,30 @@ final class StudioModel: ObservableObject {
             hasPendingSettledPlacement: activeForCurrent != nil,
             activeGestureKey: draft.continuousKey
         )
-        guard resolution != .none else { return }
+        guard resolution != .none else { return false }
 
         activeWidgetDrag = nil
         widgetDragInvalidationToken &+= 1
 
         switch resolution {
         case .none:
-            return
+            return false
         case .invalidateOnly:
-            endGesture()
+            return endGesture()
         case .settleInPlaceAndInvalidate:
             guard let active = activeForCurrent else {
-                endGesture()
-                return
+                return endGesture()
             }
             var next = theme
             if active.kind == .clock { next.clock = active.settled } else { next.agents = active.settled }
             let changed = next != theme
-            draft.replaceCurrentWithoutHistory(next)
+            let didCollapseDragUndo = draft.replaceCurrentWithoutHistory(next)
             drafts[profileID] = draft
             if changed && updateArtwork {
                 hydrateArtwork(for: profileID, theme: next)
                 syncActivityForCurrentDraft(clearingFailed: true)
             }
+            return didCollapseDragUndo
         }
     }
 
@@ -1533,9 +1538,11 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    func endGesture() {
-        draft.endGesture()
+    @discardableResult
+    func endGesture() -> Bool {
+        let didDiscard = draft.endGesture()
         if !loading, loadedProfiles.contains(profileID) { drafts[profileID] = draft }
+        return didDiscard
     }
 
     func endNonWidgetGesture() {
@@ -1673,9 +1680,14 @@ final class StudioModel: ObservableObject {
 
     func history(redo: Bool) {
         guard canEditDraftLive, (redo ? draft.canRedo : draft.canUndo) else { return }
-        settleAndInvalidateActiveWidgetDrag(updateArtwork: false)
+        let didCollapseDragUndo = settleAndInvalidateActiveWidgetDrag(updateArtwork: false)
         cancelInFlightOperations(clearMessage: true)
-        if redo { draft.redo() } else { draft.undo() }
+        if StudioWidgetDragPolicy.shouldExecuteHistoryStep(
+            redo: redo,
+            didSettleCollapseDragUndo: didCollapseDragUndo
+        ) {
+            if redo { draft.redo() } else { draft.undo() }
+        }
         drafts[profileID] = draft
         syncHandlesVisibility(for: theme.shape)
         hydrateArtwork(for: profileID, theme: theme)

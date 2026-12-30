@@ -177,15 +177,16 @@ public struct StudioRequest: Sendable {
 
     private static func replacingAppNames(_ entries: [(name: String, alias: String)], in text: String) -> String {
         var patterns: [String] = []
-        var aliasByLowercased: [String: String] = [:]
+        var groupAliases: [String] = []
+        var seenKeys: Set<String> = []
         for entry in entries {
             guard let first = entry.name.first, let last = entry.name.last else { continue }
             let key = entry.name.lowercased()
-            guard aliasByLowercased[key] == nil else { continue }
-            aliasByLowercased[key] = entry.alias
+            guard seenKeys.insert(key).inserted else { continue }
             let leading = isASCIIWordCharacter(first) ? "(?<![A-Za-z0-9])" : ""
             let trailing = isASCIIWordCharacter(last) ? "(?![A-Za-z0-9])" : ""
-            patterns.append(leading + NSRegularExpression.escapedPattern(for: entry.name) + trailing)
+            patterns.append("(" + leading + NSRegularExpression.escapedPattern(for: entry.name) + trailing + ")")
+            groupAliases.append(entry.alias)
         }
         guard !patterns.isEmpty,
               let regex = try? NSRegularExpression(pattern: patterns.joined(separator: "|"), options: [.caseInsensitive])
@@ -197,9 +198,9 @@ public struct StudioRequest: Sendable {
         guard !matches.isEmpty else { return text }
         let mutable = NSMutableString(string: text)
         for match in matches.reversed() {
-            let matched = nsText.substring(with: match.range)
-            if let alias = aliasByLowercased[matched.lowercased()] {
-                mutable.replaceCharacters(in: match.range, with: alias)
+            for groupIndex in 1...groupAliases.count where match.range(at: groupIndex).location != NSNotFound {
+                mutable.replaceCharacters(in: match.range, with: groupAliases[groupIndex - 1])
+                break
             }
         }
         return mutable as String
