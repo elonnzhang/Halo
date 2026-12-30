@@ -1146,11 +1146,12 @@ struct AppsTab: View {
                 if prefs.slotSource == .runningDockApps {
                     dynamicSlotCountBadge(snapshot: snapshot)
                 } else {
+                    let options = SettingsSecondaryChromePolicy.slotCountOptions(including: prefs.slotCount)
                     Picker("Slot count", selection: Binding(
-                        get: { prefs.slotCount },
+                        get: { max(4, min(12, prefs.slotCount)) },
                         set: { prefs.slotCount = $0 }
                     )) {
-                        ForEach([4, 6, 8, 10, 12], id: \.self) { Text("\($0)").tag($0) }
+                        ForEach(options, id: \.self) { Text("\($0)").tag($0) }
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)

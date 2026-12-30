@@ -123,13 +123,15 @@ final class ActionArcController {
             tryShow()
             return
         }
-        if let newSlotIdx = state.currentHoverSlot,
-           newSlotIdx != currentArc.slotIndex,
-           let slot = state.slots.first(where: { $0.id == newSlotIdx }),
-           slot.app != nil,
-           let newArc = buildArc(forSlot: newSlotIdx, slot: slot) {
+        if let slot = LauncherActionArcAnchorPolicy.resolveReanchorSlot(
+            hoveredSlotID: state.currentHoverSlot,
+            currentArcSlotIndex: currentArc.slotIndex,
+            slots: state.slots,
+            slotCount: state.slotCount
+        ),
+        let newArc = buildArc(forSlot: slot.id, slot: slot) {
             present(newArc)
-            HaloLog.summon.debug("toggle arc → re-anchor slot=\(newSlotIdx) app=\(newArc.bundleID)")
+            HaloLog.summon.debug("toggle arc → re-anchor slot=\(slot.id) app=\(newArc.bundleID)")
             return
         }
         hideArc()
@@ -279,23 +281,19 @@ final class ActionArcController {
         )
     }
 
-    /// Resolves which slot the arc should anchor to. The hover takes
-    /// priority; when the cursor is in the deadzone we look up the
-    /// summon-origin app so a "summon + ⇧" sequence surfaces the actions
-    /// for the app the user came from without having to move the mouse.
+    /// Resolves which slot the arc should anchor to. Hovering a populated slot
+    /// anchors directly to it; hovering an empty or out-of-range slot returns
+    /// `nil` without falling through. Only when the cursor is in the deadzone
+    /// (`currentHoverSlot == nil`) do we look up the trimmed summon-origin app
+    /// so a "summon + ⇧" sequence surfaces actions for the app the user came
+    /// from without moving the mouse.
     private func anchorSlot() -> (Int, HaloSlot)? {
-        // 1. Cursor on an app slot → that's the anchor.
-        if let i = state.currentHoverSlot,
-           let slot = state.slots.first(where: { $0.id == i }),
-           slot.app != nil {
-            return (i, slot)
-        }
-        // 2. Cursor in deadzone → use the pre-summon frontmost app.
-        guard let originID = state.summonOriginBundleID else { return nil }
-        if let slot = state.slots.first(where: { $0.app?.bundleID == originID }) {
-            return (slot.id, slot)
-        }
-        return nil
+        LauncherActionArcAnchorPolicy.resolveAnchorSlot(
+            hoveredSlotID: state.currentHoverSlot,
+            slots: state.slots,
+            slotCount: state.slotCount,
+            summonOriginBundleID: state.summonOriginBundleID
+        ).map { ($0.id, $0) }
     }
 
     // MARK: - Commit

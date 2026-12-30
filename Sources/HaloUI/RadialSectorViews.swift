@@ -591,6 +591,7 @@ extension RadialView {
                     wheelHovered: state.currentHoverSlot != nil,
                     iconSize: effectiveIconSize,
                     highContrast: isHighContrast,
+                    reduceTransparency: isReduceTransparency,
                     showsPin: showsPin,
                     slotSource: resolvedSlotSource,
                     isPracticeMode: practice != nil,
@@ -639,7 +640,8 @@ extension RadialView {
         )
         let pulse = PracticeGuidedPulse(
             sector: sector,
-            isAnimationPaused: practice?.isAnimationPaused ?? false
+            isAnimationPaused: practice?.isAnimationPaused ?? false,
+            reduceTransparency: isReduceTransparency
         )
             .id("\(slotIndex)-\(reduceMotion)")
             .frame(width: layout.discDiameter, height: layout.discDiameter)
@@ -1296,6 +1298,7 @@ private struct SlotContent: View {
     let wheelHovered: Bool
     let iconSize: CGFloat
     let highContrast: Bool
+    var reduceTransparency: Bool = false
     let showsPin: Bool
     let slotSource: ProfileSlotSource
     let isPracticeMode: Bool
@@ -1405,6 +1408,7 @@ private struct SlotContent: View {
             EmptySlotMark(
                 active: wheelHovered,
                 highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
                 drawnSize: drawnIconSize,
                 isPracticeMode: isPracticeMode,
                 isAnimationPaused: isAnimationPaused
@@ -1591,6 +1595,7 @@ internal struct EmptySlotMark: View {
     /// `repeatForever` animation per empty slot for nothing.
     let active: Bool
     let highContrast: Bool
+    var reduceTransparency: Bool = false
     var drawnSize: CGFloat = 42
     var isPracticeMode: Bool = false
     var isAnimationPaused: Bool = false
@@ -1637,8 +1642,8 @@ internal struct EmptySlotMark: View {
         )
     }
 
-    internal static func strokeWidth(highContrast: Bool) -> CGFloat {
-        highContrast ? 1.35 : 1.0
+    internal static func strokeWidth(highContrast: Bool, reduceTransparency: Bool = false) -> CGFloat {
+        highContrast ? 1.35 : (reduceTransparency ? 1.25 : 1.0)
     }
 
     /// macOS app icons follow a squircle with ~22–24 % corner radius. For our
@@ -1660,7 +1665,11 @@ internal struct EmptySlotMark: View {
     }
 
     var body: some View {
-        let chrome = WheelChrome(isDark: colorScheme == .dark, highContrast: highContrast)
+        let chrome = WheelChrome(
+            isDark: colorScheme == .dark,
+            highContrast: highContrast,
+            reduceTransparency: reduceTransparency
+        )
         let suspended = isBreathingSuspended
         let shouldBreathe = Self.shouldBreathe(
             active: active,
@@ -1676,7 +1685,13 @@ internal struct EmptySlotMark: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(
                     highlighted ? chrome.emptyMarkStrokeActive : chrome.emptyMarkStroke,
-                    style: StrokeStyle(lineWidth: Self.strokeWidth(highContrast: highContrast), dash: [3, 3])
+                    style: StrokeStyle(
+                        lineWidth: Self.strokeWidth(
+                            highContrast: highContrast,
+                            reduceTransparency: reduceTransparency
+                        ),
+                        dash: [3, 3]
+                    )
                 )
             Text("+")
                 .font(.system(size: plusFontSize, weight: .light, design: .rounded))
@@ -1725,6 +1740,7 @@ internal struct EmptySlotMark: View {
 internal struct PracticeGuidedPulse: View {
     let sector: StudioSector
     var isAnimationPaused: Bool = false
+    var reduceTransparency: Bool = false
     @State private var pulse = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.controlActiveState) private var controlActiveState
@@ -1745,16 +1761,17 @@ internal struct PracticeGuidedPulse: View {
         reduceMotion: Bool,
         isWindowActive: Bool = true,
         isAnimationPaused: Bool = false,
-        pulsing: Bool
+        pulsing: Bool,
+        reduceTransparency: Bool = false
     ) -> (shadowRadius: CGFloat, opacity: Double) {
         if !shouldAnimate(
             reduceMotion: reduceMotion,
             isWindowActive: isWindowActive,
             isAnimationPaused: isAnimationPaused
         ) {
-            return (10, 0.85)
+            return (reduceTransparency ? 0 : 10, 0.85)
         }
-        return (pulsing ? 14 : 4, pulsing ? 0.95 : 0.35)
+        return (reduceTransparency ? 0 : (pulsing ? 14 : 4), pulsing ? 0.95 : 0.35)
     }
 
     var body: some View {
@@ -1767,11 +1784,15 @@ internal struct PracticeGuidedPulse: View {
             reduceMotion: reduceMotion,
             isWindowActive: isWindowActive,
             isAnimationPaused: isAnimationPaused,
-            pulsing: pulse
+            pulsing: pulse,
+            reduceTransparency: reduceTransparency
         )
         return sector
             .stroke(Color.accentColor, lineWidth: 3)
-            .shadow(color: Color.accentColor.opacity(0.8), radius: appearance.shadowRadius)
+            .shadow(
+                color: appearance.shadowRadius > 0 ? Color.accentColor.opacity(0.8) : .clear,
+                radius: appearance.shadowRadius
+            )
             .opacity(appearance.opacity)
             .id(shouldAnimate)
             .onAppear { syncPulse(shouldAnimate: shouldAnimate) }

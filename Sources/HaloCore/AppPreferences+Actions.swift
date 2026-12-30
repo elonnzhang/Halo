@@ -11,7 +11,6 @@ extension AppPreferences {
             loadWhitelistCache().ordered
         }
         set {
-            objectWillChange.send()
             var seen: Set<String> = []
             let deduped = newValue.compactMap { raw -> String? in
                 guard let trimmed = normalizedBundleID(raw), seen.insert(trimmed).inserted else {
@@ -19,6 +18,9 @@ extension AppPreferences {
                 }
                 return trimmed
             }
+            let current = loadWhitelistCache()
+            guard deduped != current.ordered else { return }
+            objectWillChange.send()
             if let data = try? JSONEncoder().encode(deduped) {
                 withInternalDefaultsWrite {
                     defaults.set(data, forKey: Keys.whitelist)
@@ -95,14 +97,16 @@ extension AppPreferences {
 
     public func setActions(_ actions: [HaloAction], forBundleID bundleID: String) {
         guard let key = normalizedBundleID(bundleID) else { return }
-        objectWillChange.send()
-        var map = loadActionMap()
+        let previous = loadActionMap()
+        var next = previous
         if actions.isEmpty {
-            map.removeValue(forKey: key)
+            next.removeValue(forKey: key)
         } else {
-            map[key] = deduplicatedActionIDs(in: actions).actions
+            next[key] = deduplicatedActionIDs(in: actions).actions
         }
-        saveActionMap(map)
+        guard next != previous else { return }
+        objectWillChange.send()
+        saveActionMap(next)
     }
 
     /// Applies multiple per-bundle custom action updates in a single atomic write

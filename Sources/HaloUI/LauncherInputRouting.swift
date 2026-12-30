@@ -883,6 +883,64 @@ public enum LauncherSlotLookupPolicy {
     }
 }
 
+/// Pure anchor and re-anchor slot resolution policy for the Layer-2 Action Arc
+/// (`ActionArcController`).
+///
+/// When the cursor hovers a slot (`hoveredSlotID != nil`), only that exact
+/// in-range slot (`0..<slotCount`) may anchor the arc — hovering an empty `+`
+/// slot or an out-of-range slot returns `nil` immediately instead of falling
+/// through to `summonOriginBundleID`. Falling back to the trimmed
+/// `summonOriginBundleID` is strictly reserved for the center deadzone
+/// (`hoveredSlotID == nil`).
+public enum LauncherActionArcAnchorPolicy {
+    public static func resolveAnchorSlot(
+        hoveredSlotID: Int?,
+        slots: [HaloSlot],
+        slotCount: Int,
+        summonOriginBundleID: String?
+    ) -> HaloSlot? {
+        guard slotCount > 0 else { return nil }
+        if let hoveredID = hoveredSlotID {
+            guard let slot = LauncherSlotLookupPolicy.slot(
+                withID: hoveredID,
+                in: slots,
+                slotCount: slotCount
+            ), slot.app != nil else {
+                return nil
+            }
+            return slot
+        }
+        guard let trimmedOrigin = summonOriginBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmedOrigin.isEmpty else {
+            return nil
+        }
+        return slots.first {
+            (0..<slotCount).contains($0.id) && $0.app?.bundleID == trimmedOrigin
+        }
+    }
+
+    public static func resolveReanchorSlot(
+        hoveredSlotID: Int?,
+        currentArcSlotIndex: Int,
+        slots: [HaloSlot],
+        slotCount: Int
+    ) -> HaloSlot? {
+        guard slotCount > 0,
+              let hoveredID = hoveredSlotID,
+              hoveredID != currentArcSlotIndex else {
+            return nil
+        }
+        guard let slot = LauncherSlotLookupPolicy.slot(
+            withID: hoveredID,
+            in: slots,
+            slotCount: slotCount
+        ), slot.app != nil else {
+            return nil
+        }
+        return slot
+    }
+}
+
 /// Pure scroll-anchor resolution policy for `AppDelegate.applyFrontmostHighlight()`.
 ///
 /// Prefers the summon-origin bundle ID captured synchronously when the Wheel

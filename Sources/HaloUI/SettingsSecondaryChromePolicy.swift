@@ -171,6 +171,19 @@ public struct SettingsSecondaryChromePolicy: Equatable, Sendable {
         return [.writeDefaultHotkey, .retryRegistrationIfFailed]
     }
 
+    public static let standardSlotCountOptions: [Int] = [4, 6, 8, 10, 12]
+
+    /// Returns the sorted slot-count options for the Settings segmented Picker,
+    /// inserting the clamped `currentCount` when a profile uses an odd count
+    /// (`5, 7, 9, 11`) so the Picker tag always resolves to a valid segment.
+    public static func slotCountOptions(including currentCount: Int) -> [Int] {
+        let clamped = max(4, min(12, currentCount))
+        if standardSlotCountOptions.contains(clamped) {
+            return standardSlotCountOptions
+        }
+        return (standardSlotCountOptions + [clamped]).sorted()
+    }
+
     public let appTile: AppTileChrome
     public let compactPill: CompactPillChrome
     public let doctorBanner: DoctorBannerChrome

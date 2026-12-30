@@ -704,10 +704,30 @@ public struct WheelChrome {
     }
 
     // Empty-slot dashed placeholder.
-    var emptyMarkStroke: Color { ink.opacity(highContrast ? 0.55 : (isDark ? 0.24 : 0.32)) }
-    var emptyMarkStrokeActive: Color { ink.opacity(highContrast ? 0.85 : (isDark ? 0.42 : 0.50)) }
-    var emptyMarkText:   Color { ink.opacity(highContrast ? 0.72 : (isDark ? 0.42 : 0.45)) }
-    var emptyMarkTextActive: Color { ink.opacity(highContrast ? 0.95 : (isDark ? 0.68 : 0.70)) }
+    var emptyMarkStroke: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.68 : (isDark ? 0.42 : 0.48))
+        }
+        return ink.opacity(highContrast ? 0.55 : (isDark ? 0.24 : 0.32))
+    }
+    var emptyMarkStrokeActive: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.92 : (isDark ? 0.64 : 0.68))
+        }
+        return ink.opacity(highContrast ? 0.85 : (isDark ? 0.42 : 0.50))
+    }
+    var emptyMarkText: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.84 : (isDark ? 0.62 : 0.64))
+        }
+        return ink.opacity(highContrast ? 0.72 : (isDark ? 0.42 : 0.45))
+    }
+    var emptyMarkTextActive: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.98 : (isDark ? 0.82 : 0.84))
+        }
+        return ink.opacity(highContrast ? 0.95 : (isDark ? 0.68 : 0.70))
+    }
 
     // Outer-ring digit-key hint glyph.
     var keyHintIdle: Color {
@@ -739,7 +759,12 @@ public struct WheelChrome {
     }
 
     // Centre-hub idle fallback glyph (`circle.dotted`).
-    var hubFallback: Color { ink.opacity(highContrast ? 0.75 : (isDark ? 0.48 : 0.50)) }
+    var hubFallback: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.86 : (isDark ? 0.68 : 0.70))
+        }
+        return ink.opacity(highContrast ? 0.75 : (isDark ? 0.48 : 0.50))
+    }
 }
 
 extension IdentityColor {
