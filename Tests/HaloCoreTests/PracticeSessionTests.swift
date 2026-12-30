@@ -2358,4 +2358,101 @@ final class PracticeSessionTests: XCTestCase {
             updatedUnavailable
         )
     }
+
+    func test_updatingDisplayNames_ignoresRawBundleIDPlaceholdersPreservingLocalizedNames() {
+        let initialSlots: [PracticeTarget] = [
+            PracticeTarget(
+                slotIndex: 0,
+                appName: "Safari",
+                bundleID: "com.apple.Safari",
+                color: IdentityColor(lightness: 0.7, chroma: 0.16, hue: 220)
+            ),
+            PracticeTarget(
+                slotIndex: 1,
+                appName: "com.apple.Notes",
+                bundleID: "com.apple.Notes",
+                color: IdentityColor(lightness: 0.7, chroma: 0.16, hue: 140)
+            ),
+            PracticeTarget(
+                slotIndex: 2,
+                appName: "Mail",
+                bundleID: "com.apple.Mail",
+                color: IdentityColor(lightness: 0.7, chroma: 0.16, hue: 30)
+            ),
+            PracticeTarget(
+                slotIndex: 3,
+                appName: "Calendar",
+                bundleID: "com.apple.iCal",
+                color: IdentityColor(lightness: 0.7, chroma: 0.16, hue: 300)
+            ),
+        ]
+
+        // .inProgress: raw & padded bundleID placeholders are exact no-ops
+        var inProgress = PracticeSession(mode: .speedDrill, slots: initialSlots, seed: 42)
+        play(&inProgress, pattern: [true, false], times: [300, 410])
+        XCTAssertEqual(inProgress.state, .inProgress(round: 2))
+
+        let noOpInProgress = inProgress.updatingDisplayNames([
+            "com.apple.Safari": "com.apple.Safari",
+            " com.apple.Mail ": "  com.apple.Mail \n",
+            "com.apple.Notes": " com.apple.Notes ",
+            "com.apple.iCal": "\tcom.apple.iCal\t",
+        ])
+        XCTAssertEqual(noOpInProgress, inProgress)
+        XCTAssertEqual(noOpInProgress.slots[0].appName, "Safari")
+        XCTAssertEqual(noOpInProgress.slots[2].appName, "Mail")
+
+        // Mixed payload updates valid localized name while ignoring placeholders
+        let mixedInProgress = inProgress.updatingDisplayNames([
+            "com.apple.Safari": " com.apple.Safari ",
+            " com.apple.Notes ": "  Notes  ",
+            "com.apple.Mail": "com.apple.Mail",
+        ])
+        XCTAssertEqual(mixedInProgress.state, inProgress.state)
+        XCTAssertEqual(mixedInProgress.slots.map(\.appName), ["Safari", "Notes", "Mail", "Calendar"])
+        if let current = mixedInProgress.currentTarget {
+            XCTAssertEqual(current.appName, mixedInProgress.slots[current.slotIndex].appName)
+        } else {
+            XCTFail("Expected non-nil currentTarget in .inProgress session")
+        }
+
+        // .completed (including weakestDirection): placeholder cannot overwrite localized weakestDirection
+        var completed = PracticeSession(mode: .speedDrill, slots: initialSlots, seed: 19)
+        let targetSlots = completed.targets.map(\.slotIndex)
+        let missedSlot = targetSlots[0]
+        let missedBundleID = initialSlots[missedSlot].bundleID!
+        for slot in targetSlots {
+            if slot == missedSlot {
+                completed.submit(slotIndex: (slot + 1) % 4, elapsedMs: 380)
+            } else {
+                completed.submit(slotIndex: slot, elapsedMs: 250)
+            }
+        }
+        XCTAssertTrue(completed.isCompleted)
+        XCTAssertEqual(completed.weakestDirection?.slotIndex, missedSlot)
+
+        // Ensure weakestDirection starts with a localized name (if slot 1 was picked, localize it first)
+        let localizedCompleted = completed.updatingDisplayNames([
+            "com.apple.Notes": "Notes",
+        ])
+        let localizedWeakestName = localizedCompleted.weakestDirection?.appName
+        XCTAssertNotNil(localizedWeakestName)
+        XCTAssertNotEqual(localizedWeakestName, missedBundleID)
+
+        // Raw & padded placeholders must be an exact no-op and preserve weakestDirection.appName
+        let afterPlaceholder = localizedCompleted.updatingDisplayNames([
+            missedBundleID: " \(missedBundleID) \n",
+            " \(missedBundleID) ": missedBundleID,
+        ])
+        XCTAssertEqual(afterPlaceholder, localizedCompleted)
+        XCTAssertEqual(afterPlaceholder.weakestDirection?.slotIndex, missedSlot)
+        XCTAssertEqual(afterPlaceholder.weakestDirection?.appName, localizedWeakestName)
+
+        // Valid localized name still updates weakestDirection cleanly
+        let renamedCompleted = afterPlaceholder.updatingDisplayNames([
+            " \(missedBundleID) ": "  Localized Weakest  ",
+        ])
+        XCTAssertEqual(renamedCompleted.weakestDirection?.slotIndex, missedSlot)
+        XCTAssertEqual(renamedCompleted.weakestDirection?.appName, "Localized Weakest")
+    }
 }

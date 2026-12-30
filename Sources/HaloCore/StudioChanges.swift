@@ -13,21 +13,26 @@ public struct StudioRequest: Sendable {
         self.theme = theme
         self.locked = locked
         var targets: [String: String] = [:]
+        var rankedEntries: [(name: String, alias: String, index: Int)] = []
+        for (index, app) in apps.enumerated() {
+            guard let app else { continue }
+            let bundleID = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty, bundleID.utf8.count <= 255 else { continue }
+            let alias = "slot-\(index)"
+            targets[alias] = bundleID
+            let trimmedName = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedName.isEmpty {
+                rankedEntries.append((name: trimmedName, alias: alias, index: index))
+            }
+        }
         // Replace longer names first (e.g. Safari Technology Preview before Safari),
         // tie-breaking deterministically by lowest slot index.
-        let orderedApps = apps.enumerated().sorted { lhs, rhs in
-            let leftCount = lhs.element?.name.count ?? 0
-            let rightCount = rhs.element?.name.count ?? 0
-            if leftCount != rightCount { return leftCount > rightCount }
-            return lhs.offset < rhs.offset
-        }
-        var entries: [(name: String, alias: String)] = []
-        for (i, app) in orderedApps {
-            guard let app, !app.name.isEmpty else { continue }
-            let alias = "slot-\(i)"
-            entries.append((name: app.name, alias: alias))
-            targets[alias] = app.bundleID
-        }
+        let entries: [(name: String, alias: String)] = rankedEntries
+            .sorted { lhs, rhs in
+                if lhs.name.count != rhs.name.count { return lhs.name.count > rhs.name.count }
+                return lhs.index < rhs.index
+            }
+            .map { (name: $0.name, alias: $0.alias) }
         let description = Self.replacingAppNames(entries, in: text)
         slots = targets
         var anonymous = theme

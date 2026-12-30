@@ -297,6 +297,89 @@ final class StudioThemeTests: XCTestCase {
         ))
     }
 
+    func testStudioRequestIgnoresWhitespaceOnlyAppNamesAndTrimsPaddedNames() throws {
+        let singleSpace = AppRef(bundleID: "org.example.space", name: " ")
+        let multiSpace = AppRef(bundleID: "org.example.spaces", name: "   ")
+        let paddedSafari = AppRef(bundleID: "com.apple.Safari", name: " Safari ")
+
+        let untouched = try StudioRequest(
+            text: "Make the wheel green",
+            theme: .init(),
+            locked: [],
+            apps: [singleSpace, multiSpace]
+        )
+        XCTAssertTrue(untouched.prompt.contains("User request: Make the wheel green"))
+        XCTAssertFalse(untouched.prompt.contains("Makeslot-"))
+
+        let padded = try StudioRequest(
+            text: "Make Safari blue and keep the wheel green",
+            theme: .init(),
+            locked: [],
+            apps: [singleSpace, multiSpace, paddedSafari]
+        )
+        XCTAssertTrue(padded.prompt.contains("User request: Make slot-2 blue and keep the wheel green"))
+        XCTAssertFalse(padded.prompt.contains("Safari"))
+
+        let result = try padded.applying(Data(
+            ##"{"version":1,"changes":[{"layer":"slot","target":"slot-2","color":"#3366FF"}]}"##.utf8
+        ))
+        XCTAssertEqual(result.changed, [.wheel])
+        XCTAssertEqual(result.theme.petals["com.apple.Safari"]?.color, "#3366FF")
+    }
+
+    func testStudioRequestNormalizesBundleIDsAndSkipsInvalidPetalKeys() throws {
+        var initial = StudioTheme()
+        var safariPetal = StudioTheme.Petal()
+        safariPetal.color = "#123456"
+        safariPetal.mount = .tile
+        initial.setPetal(safariPetal, for: "com.apple.Safari")
+
+        let paddedSafari = AppRef(bundleID: " com.apple.Safari ", name: "Safari")
+        let blankID = AppRef(bundleID: "   ", name: "BlankApp")
+        let emptyID = AppRef(bundleID: "", name: "EmptyApp")
+        let tooLongID = AppRef(bundleID: String(repeating: "a", count: 256), name: "TooLongApp")
+
+        let request = try StudioRequest(
+            text: "Style Safari, BlankApp, EmptyApp, and TooLongApp",
+            theme: initial,
+            locked: [],
+            apps: [paddedSafari, blankID, emptyID, tooLongID]
+        )
+
+        XCTAssertTrue(request.prompt.contains("slot: target (one of slot-0),"))
+        XCTAssertTrue(request.prompt.contains("User request: Style slot-0, BlankApp, EmptyApp, and TooLongApp"))
+        XCTAssertFalse(request.prompt.contains("slot-1"))
+        XCTAssertFalse(request.prompt.contains("slot-2"))
+        XCTAssertFalse(request.prompt.contains("slot-3"))
+
+        // Decode the anonymized layout embedded in the prompt to verify normalized petal carryover.
+        let layoutLine = try XCTUnwrap(
+            request.prompt.split(separator: "\n").first { $0.hasPrefix("Current layout: ") }
+        )
+        let layoutJSON = String(layoutLine.dropFirst("Current layout: ".count))
+        let anonymous = try JSONDecoder().decode(StudioTheme.self, from: Data(layoutJSON.utf8))
+        XCTAssertEqual(anonymous.petals, ["slot-0": safariPetal])
+
+        // Applying a patch to slot-0 writes under the normalized key and passes validated().
+        let result = try request.applying(Data(
+            ##"{"version":1,"changes":[{"layer":"slot","target":"slot-0","color":"#ABCDEF"}]}"##.utf8
+        ))
+        XCTAssertEqual(result.changed, [.wheel])
+        XCTAssertEqual(result.theme.petals["com.apple.Safari"]?.color, "#ABCDEF")
+        XCTAssertNil(result.theme.petals[" com.apple.Safari "])
+        XCTAssertNoThrow(try result.theme.validated())
+
+        // Excluded invalid-bundleID slots are rejected as unknownSlot.
+        for skippedTarget in ["slot-1", "slot-2", "slot-3"] {
+            let patch = Data(
+                "{\"version\":1,\"changes\":[{\"layer\":\"slot\",\"target\":\"\(skippedTarget)\",\"color\":\"#ABCDEF\"}]}".utf8
+            )
+            XCTAssertThrowsError(try request.applying(patch), skippedTarget) { error in
+                XCTAssertEqual(error as? StudioError, .unknownSlot)
+            }
+        }
+    }
+
     func testClassicWheelShapeIsAdvertisedInPromptSchemaAndAcceptedWhenApplied() throws {
         var theme = StudioTheme()
         theme.shape = .leaf

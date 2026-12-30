@@ -485,8 +485,10 @@ public struct PracticeSession: Equatable, Sendable {
         normalized.reserveCapacity(namesByBundleID.count)
         for (rawBundleID, rawName) in namesByBundleID {
             let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty, !name.isEmpty else { continue }
+            guard let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                rawName,
+                for: bundleID
+            ) else { continue }
             normalized[bundleID] = name
         }
         guard !normalized.isEmpty else { return self }

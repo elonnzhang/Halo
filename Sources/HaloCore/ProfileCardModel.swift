@@ -298,12 +298,14 @@ public struct ProfileCardModel: Equatable, Sendable {
         let trimmedProfileName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedProfileName = trimmedProfileName.isEmpty ? "Default" : trimmedProfileName
 
+        var seenBundleIDs: Set<String> = []
         let normalizedBundleIDs: [String?] = (0..<clampedSlotCount).map { index in
             guard index < profile.pinnedBundleIDs.count,
                   let raw = profile.pinnedBundleIDs[index]
             else { return nil }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            guard !trimmed.isEmpty, seenBundleIDs.insert(trimmed).inserted else { return nil }
+            return trimmed
         }
 
         let candidates: [IdentityColor?] = normalizedBundleIDs.map { bundleID in
@@ -454,12 +456,13 @@ public struct ProfileCardModel: Equatable, Sendable {
 
     private static func stripPathAndAppExtension(_ input: String) -> String {
         var value = input
-        if value.contains("/") || value.contains("\\") {
+        let hasPath = value.contains("/") || value.contains("\\")
+        if hasPath {
             let normalized = value.replacingOccurrences(of: "\\", with: "/")
             let parts = normalized.split(separator: "/").filter { !$0.isEmpty }
             value = parts.last.map(String.init) ?? ""
         }
-        if value.lowercased().hasSuffix(".app"), value.count > 4 {
+        if (hasPath || !looksLikeReverseDNS(value)), value.lowercased().hasSuffix(".app"), value.count > 4 {
             value = String(value.dropLast(4))
         }
         return value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -476,9 +479,10 @@ public struct ProfileCardModel: Equatable, Sendable {
 
         let first = String(parts[0])
         if parts.count >= 3 {
-            return first.allSatisfy { ch in
-                ch.isASCII && (ch.isLowercase || ch.isNumber || ch == "-")
-            }
+            return first.first.map { $0.isASCII && $0.isLowercase } == true
+                && first.allSatisfy { ch in
+                    ch.isASCII && (ch.isLowercase || ch.isNumber || ch == "-")
+                }
         }
         return first.allSatisfy { $0.isASCII && $0.isLowercase } && commonReverseDNSTLDs.contains(first)
     }

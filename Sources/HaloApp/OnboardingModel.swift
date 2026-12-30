@@ -1514,7 +1514,14 @@ final class OnboardingModel: ObservableObject {
                 pinnedBundleIDs: activeProfile.pinnedBundleIDs,
                 usageRecords: [],
                 identityOverride: { _ in nil },
-                appRef: { AppRef(bundleID: $0, name: cachedNames[$0] ?? $0) },
+                appRef: { bundleID in
+                    let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolved = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                        cachedNames[key],
+                        for: key
+                    ) ?? bundleID
+                    return AppRef(bundleID: bundleID, name: resolved)
+                },
                 extractColor: { _ in nil },
                 slotSource: activeProfile.slotSource,
                 runningBundleIDs: activeProfile.slotSource == .runningDockApps ? (cachedRunningDockBundleIDs ?? []) : [],
@@ -1690,6 +1697,18 @@ final class OnboardingModel: ObservableObject {
 
     private func applyResolvedNamesInPlace(_ resolvedNames: [String: String]) {
         guard !resolvedNames.isEmpty else { return }
+        var normalizedNames: [String: String] = [:]
+        normalizedNames.reserveCapacity(resolvedNames.count)
+        for (rawBundleID, rawName) in resolvedNames {
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                rawName,
+                for: bundleID
+            ) else { continue }
+            normalizedNames[bundleID] = name
+        }
+        guard !normalizedNames.isEmpty else { return }
+
         let currentNameSlots = wheelState.slots.map {
             WheelSlotNameWarmupPolicy.SlotNameState(
                 slotID: $0.id,
@@ -1699,7 +1718,7 @@ final class OnboardingModel: ObservableObject {
         }
         let nameUpdates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
             currentSlots: currentNameSlots,
-            resolvedNames: resolvedNames
+            resolvedNames: normalizedNames
         )
         if !nameUpdates.isEmpty {
             var updatedSlots = wheelState.slots
@@ -1717,16 +1736,6 @@ final class OnboardingModel: ObservableObject {
                 wheelState.slots = updatedSlots
             }
         }
-
-        var normalizedNames: [String: String] = [:]
-        normalizedNames.reserveCapacity(resolvedNames.count)
-        for (rawBundleID, rawName) in resolvedNames {
-            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty, !name.isEmpty else { continue }
-            normalizedNames[bundleID] = name
-        }
-        guard !normalizedNames.isEmpty else { return }
 
         for index in targets.indices where targets[index].isApp {
             guard let rawBundleID = targets[index].bundleID else { continue }
@@ -1819,7 +1828,10 @@ final class OnboardingModel: ObservableObject {
            prefs.activeProfile.id == loadedProfileID,
            wheelState.slots.contains(where: { slot in
                guard let app = slot.app else { return false }
-               return app.name == app.bundleID && delegate.hasCachedName(for: app.bundleID)
+               return WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                   app.name,
+                   for: app.bundleID
+               ) == nil && delegate.hasCachedName(for: app.bundleID)
            }) {
             let activeProfile = prefs.activeProfile
             let currentBundleIDs = wheelState.slots.compactMap { $0.app?.bundleID }
@@ -1831,10 +1843,12 @@ final class OnboardingModel: ObservableObject {
             var hydratedNames: [String: String] = [:]
             for slot in refreshedSnapshot.slots {
                 guard let app = slot.app,
-                      !app.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      app.name != app.bundleID
+                      let normalizedName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                          app.name,
+                          for: app.bundleID
+                      )
                 else { continue }
-                hydratedNames[app.bundleID] = app.name
+                hydratedNames[app.bundleID] = normalizedName
             }
             if !hydratedNames.isEmpty {
                 applyResolvedNamesInPlace(hydratedNames)
@@ -1850,7 +1864,10 @@ final class OnboardingModel: ObservableObject {
                     if let delegate {
                         return delegate.hasCachedName(for: bid)
                     }
-                    return self.fallbackNameCache[bid] != nil
+                    return WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                        self.fallbackNameCache[bid],
+                        for: bid
+                    ) != nil
                 }
             )
         } else {
@@ -1894,9 +1911,11 @@ final class OnboardingModel: ObservableObject {
                     for bundleID in namesToWarm {
                         if Task.isCancelled { return (extracted, resolvedNames) }
                         guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
-                        let localizedName = AppIconResolver.localizedAppName(for: url)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !localizedName.isEmpty {
+                        let rawName = AppIconResolver.localizedAppName(for: url)
+                        if let localizedName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            rawName,
+                            for: bundleID
+                        ) {
                             resolvedNames[bundleID] = localizedName
                         }
                     }
@@ -1946,8 +1965,14 @@ final class OnboardingModel: ObservableObject {
                 } else {
                     for (rawBundleID, rawName) in resolvedNames {
                         let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !bundleID.isEmpty, !name.isEmpty, self.fallbackNameCache[bundleID] == nil else { continue }
+                        guard let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            rawName,
+                            for: bundleID
+                        ),
+                        WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            self.fallbackNameCache[bundleID],
+                            for: bundleID
+                        ) == nil else { continue }
                         self.fallbackNameCache[bundleID] = name
                     }
                 }

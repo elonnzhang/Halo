@@ -456,9 +456,24 @@ public enum WheelSlotNameWarmupPolicy {
         }
     }
 
+    /// Returns a trimmed localized display name for `bundleID`, or `nil` when
+    /// either `bundleID` or `rawName` is blank or `rawName` merely echoes the
+    /// raw `bundleID` placeholder.
+    public static func normalizedDisplayName(_ rawName: String?, for bundleID: String) -> String? {
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty,
+              let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != key else {
+            return nil
+        }
+        return trimmed
+    }
+
     /// Resolves a cached display name for `bundleID` in priority order:
     /// `nameCache`, then `runningNames`, then `usageNames`.
-    /// Trims `bundleID` and candidate values, skipping empty/whitespace-only entries.
+    /// Trims `bundleID` and candidate values, skipping empty/whitespace-only
+    /// entries and raw `bundleID` placeholders.
     public static func resolvedCachedName(
         for bundleID: String,
         nameCache: [String: String],
@@ -467,17 +482,14 @@ public enum WheelSlotNameWarmupPolicy {
     ) -> String? {
         let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
-        if let raw = nameCache[key] {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+        if let resolved = normalizedDisplayName(nameCache[key], for: key) {
+            return resolved
         }
-        if let raw = runningNames[key] {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+        if let resolved = normalizedDisplayName(runningNames[key], for: key) {
+            return resolved
         }
-        if let raw = usageNames[key] {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
+        if let resolved = normalizedDisplayName(usageNames[key], for: key) {
+            return resolved
         }
         return nil
     }
@@ -503,8 +515,8 @@ public enum WheelSlotNameWarmupPolicy {
     }
 
     /// Returns `[slotID: String]` only for slots whose `bundleID` matches a
-    /// key in `resolvedNames` with a non-empty trimmed name that differs from
-    /// `slot.appName`.
+    /// key in `resolvedNames` with a non-empty, non-placeholder trimmed name
+    /// that differs from `slot.appName`.
     public static func resolvedNameUpdates(
         currentSlots: [SlotNameState],
         resolvedNames: [String: String]
@@ -514,10 +526,7 @@ public enum WheelSlotNameWarmupPolicy {
             guard let rawBundleID = current.bundleID else { continue }
             let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty,
-                  let rawName = resolvedNames[bundleID]
-            else { continue }
-            let trimmedName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedName.isEmpty,
+                  let trimmedName = normalizedDisplayName(resolvedNames[bundleID], for: bundleID),
                   trimmedName != current.appName
             else { continue }
             updates[current.slotID] = trimmedName

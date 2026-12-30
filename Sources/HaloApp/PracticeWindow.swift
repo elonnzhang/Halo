@@ -1204,7 +1204,10 @@ final class PracticeArenaModel: ObservableObject {
                         if let delegate {
                             return delegate.hasCachedName(for: bid)
                         }
-                        return self.fallbackNameCache[bid] != nil
+                        return WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            self.fallbackNameCache[bid],
+                            for: bid
+                        ) != nil
                     }
                 )
             } else {
@@ -1213,8 +1216,10 @@ final class PracticeArenaModel: ObservableObject {
             if let delegate {
                 hasNewlyCachedNames = wheelState.slots.contains { slot in
                     guard let app = slot.app else { return false }
-                    let trimmedName = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return (trimmedName.isEmpty || trimmedName == app.bundleID)
+                    return WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                        app.name,
+                        for: app.bundleID
+                    ) == nil
                         && delegate.hasCachedName(for: app.bundleID)
                 }
             } else {
@@ -1245,10 +1250,13 @@ final class PracticeArenaModel: ObservableObject {
                 cachedColorsOnly: true
             )
             for slot in refreshed.slots {
-                guard let app = slot.app else { continue }
-                let trimmedName = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmedName.isEmpty, trimmedName != app.bundleID else { continue }
-                hydratedNames[app.bundleID] = trimmedName
+                guard let app = slot.app,
+                      let normalizedName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                          app.name,
+                          for: app.bundleID
+                      )
+                else { continue }
+                hydratedNames[app.bundleID] = normalizedName
             }
         }
 
@@ -1294,9 +1302,11 @@ final class PracticeArenaModel: ObservableObject {
                     for bundleID in namesToWarm {
                         if Task.isCancelled { return (extracted, resolvedNames) }
                         guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
-                        let localizedName = AppIconResolver.localizedAppName(for: url)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !localizedName.isEmpty {
+                        let rawName = AppIconResolver.localizedAppName(for: url)
+                        if let localizedName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            rawName,
+                            for: bundleID
+                        ) {
                             resolvedNames[bundleID] = localizedName
                         }
                     }
@@ -1352,8 +1362,14 @@ final class PracticeArenaModel: ObservableObject {
             } else {
                 for (rawBundleID, rawName) in resolvedNames {
                     let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !bundleID.isEmpty, !name.isEmpty, fallbackNameCache[bundleID] == nil else { continue }
+                    guard let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                        rawName,
+                        for: bundleID
+                    ),
+                    WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                        fallbackNameCache[bundleID],
+                        for: bundleID
+                    ) == nil else { continue }
                     fallbackNameCache[bundleID] = name
                 }
             }
@@ -2320,7 +2336,12 @@ final class PracticeArenaModel: ObservableObject {
                 targetProfile.identityOverrides[bundleID]
             },
             appRef: { bundleID in
-                AppRef(bundleID: bundleID, name: cachedNames[bundleID] ?? bundleID)
+                let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolved = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                    cachedNames[key],
+                    for: key
+                ) ?? bundleID
+                return AppRef(bundleID: bundleID, name: resolved)
             },
             extractColor: { _ in nil },
             slotSource: targetProfile.slotSource,

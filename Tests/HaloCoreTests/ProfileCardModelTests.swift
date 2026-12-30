@@ -96,6 +96,66 @@ final class ProfileCardModelTests: XCTestCase {
         XCTAssertEqual(maxModel.slots[11].displayName, "App11")
     }
 
+    func test_build_deduplicatesDuplicateAndWhitespacePaddedPinsMatchingLiveWheel() {
+        // For N = 4, conflictThreshold = 54° and pushAmount = 36°.
+        // Safari (100°) and Notes (165°) are 65° apart (no conflict).
+        // If the duplicate Safari at slot 1 were not deduplicated, it would collide with
+        // slot 0 and push to 136°, which would then spuriously shift Notes at slot 2.
+        let safariColor = IdentityColor(lightness: 0.70, chroma: 0.20, hue: 100)
+        let notesColor = IdentityColor(lightness: 0.70, chroma: 0.20, hue: 165)
+
+        let profile = BindingProfile(
+            name: "Dedup",
+            pinnedBundleIDs: ["com.apple.Safari", " com.apple.Safari ", "com.apple.Notes"],
+            slotCount: 4
+        )
+        let names = [
+            "com.apple.Safari": "Safari",
+            "com.apple.Notes": "Notes",
+        ]
+        let colors = [
+            "com.apple.Safari": safariColor,
+            "com.apple.Notes": notesColor,
+        ]
+
+        let model = ProfileCardModel.build(
+            profile: profile,
+            displayNameForBundleID: { names[$0] },
+            extractedColorForBundleID: { colors[$0] }
+        )
+
+        XCTAssertEqual(model.slotCount, 4)
+        XCTAssertEqual(model.pinnedCount, 2)
+        XCTAssertEqual(model.populatedCount, 2)
+
+        XCTAssertTrue(model.slots[0].isPinned)
+        XCTAssertFalse(model.slots[0].isEmpty)
+        XCTAssertEqual(model.slots[0].displayName, "Safari")
+        XCTAssertEqual(model.slots[0].identityColor?.hue ?? -1, 100, accuracy: 0.01)
+
+        XCTAssertFalse(model.slots[1].isPinned)
+        XCTAssertTrue(model.slots[1].isEmpty)
+        XCTAssertNil(model.slots[1].displayName)
+        XCTAssertNil(model.slots[1].identityColor)
+
+        XCTAssertTrue(model.slots[2].isPinned)
+        XCTAssertFalse(model.slots[2].isEmpty)
+        XCTAssertEqual(model.slots[2].displayName, "Notes")
+        XCTAssertEqual(model.slots[2].identityColor?.hue ?? -1, 165, accuracy: 0.01,
+                       "Duplicate pin must not trigger a spurious hue conflict shift")
+
+        XCTAssertFalse(model.slots[3].isPinned)
+        XCTAssertTrue(model.slots[3].isEmpty)
+
+        // Matches live wheel snapshot slot assignment and hue resolution.
+        let snapshot = liveSnapshot(for: profile, names: names, colors: colors)
+        let snapshotModel = ProfileCardModel.build(profile: profile, snapshot: snapshot)
+        XCTAssertEqual(model.pinnedCount, snapshotModel.pinnedCount)
+        XCTAssertEqual(model.slots.map(\.displayName), snapshotModel.slots.map(\.displayName))
+        XCTAssertEqual(model.slots.map(\.isEmpty), snapshotModel.slots.map(\.isEmpty))
+        XCTAssertEqual(model.slots[2].identityColor?.hue ?? -1, snapshotModel.slots[2].identityColor?.hue ?? -2, accuracy: 0.01)
+    }
+
     // MARK: - Conflict-Resolved Identity Colors
 
     func test_build_resolvesHueCollisionsInSlotOrder() {
@@ -283,6 +343,48 @@ final class ProfileCardModelTests: XCTestCase {
         XCTAssertEqual(
             ProfileCardModel.sanitizeDisplayName("dev.warp", fallbackBundleID: "dev.warp.Warp-Stable"),
             "warp"
+        )
+    }
+
+    func test_sanitizeDisplayName_preservesNumericDottedBrandNamesWhileStillStrippingReverseDNS() {
+        // Numeric dotted brand/version names must not be misclassified as reverse-DNS bundle IDs.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("1.1.1.1", fallbackBundleID: "com.cloudflare.1dot1dot1dot1.macos"),
+            "1.1.1.1"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("2.0.1", fallbackBundleID: "com.example.App"),
+            "2.0.1"
+        )
+
+        // Real 3+ segment reverse-DNS prefixes (including punycode TLDs) still extract the trailing segment.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(
+                "com.cloudflare.1dot1dot1dot1.macos",
+                fallbackBundleID: "com.cloudflare.1dot1dot1dot1.macos"
+            ),
+            "macos"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(
+                "com.cloudflare.1dot1dot1dot1.macos",
+                fallbackBundleID: "com.other.App"
+            ),
+            "macos"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(
+                "xn--bcher-kva.example.App",
+                fallbackBundleID: "xn--bcher-kva.example.App"
+            ),
+            "App"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(
+                "xn--bcher-kva.example.App",
+                fallbackBundleID: "com.other.Client"
+            ),
+            "App"
         )
     }
 

@@ -361,4 +361,112 @@ final class WheelSlotColorWarmupTests: XCTestCase {
         XCTAssertNil(updates[3])
         XCTAssertNil(updates[4])
     }
+
+    func test_nameWarmupPolicy_normalizedDisplayName_rejectsBlankAndRawBundleIDPlaceholders() {
+        // Blank key or nil/blank candidate values -> nil
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("Safari", for: ""))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("Safari", for: "  \n\t "))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName(nil, for: "com.apple.Safari"))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("", for: "com.apple.Safari"))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("  \n\t ", for: "com.apple.Safari"))
+
+        // Exact raw bundleID and whitespace-padded variants -> nil
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("com.apple.Safari", for: "com.apple.Safari"))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("  com.apple.Safari \n", for: "com.apple.Safari"))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("com.apple.Safari", for: " com.apple.Safari\t"))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("\tcom.apple.Safari ", for: " com.apple.Safari\n"))
+
+        // Normal localized names (trimmed, CJK, and case-differing strings) -> accepted
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.normalizedDisplayName("  Safari  ", for: " com.apple.Safari "),
+            "Safari"
+        )
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.normalizedDisplayName(" 微信 \n", for: "com.tencent.xinWeChat"),
+            "微信"
+        )
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.normalizedDisplayName("com.apple.safari", for: "com.apple.Safari"),
+            "com.apple.safari"
+        )
+    }
+
+    func test_nameWarmupPolicy_resolvedCachedName_skipsRawBundleIDPlaceholderAndFallsThrough() {
+        let nameCache = [
+            "com.apple.Safari": "  com.apple.Safari  ",
+            "com.apple.Notes": "com.apple.Notes",
+            "com.apple.Mail": "com.apple.Mail",
+        ]
+        let runningNames = [
+            "com.apple.Safari": "  Safari  ",
+            "com.apple.Notes": " \tcom.apple.Notes\n ",
+            "com.apple.Mail": "com.apple.Mail",
+        ]
+        let usageNames = [
+            "com.apple.Safari": "Usage Safari",
+            "com.apple.Notes": " Notes ",
+            "com.apple.Mail": " com.apple.Mail ",
+        ]
+
+        // nameCache placeholder -> falls through to runningNames
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: "com.apple.Safari",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            ),
+            "Safari"
+        )
+
+        // nameCache + runningNames placeholders -> falls through to usageNames
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: " com.apple.Notes ",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            ),
+            "Notes"
+        )
+
+        // All layers hold placeholders -> nil
+        XCTAssertNil(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: "com.apple.Mail",
+                nameCache: nameCache,
+                runningNames: runningNames,
+                usageNames: usageNames
+            )
+        )
+    }
+
+    func test_nameWarmupPolicy_resolvedNameUpdates_ignoresRawBundleIDPlaceholdersAndPreservesRealNames() {
+        let currentSlots: [WheelSlotNameWarmupPolicy.SlotNameState] = [
+            // Existing localized name must not be overwritten by a raw bundleID placeholder
+            .init(slotID: 0, bundleID: "com.apple.Safari", appName: "Safari"),
+            // Nil appName must not be populated with a raw bundleID placeholder
+            .init(slotID: 1, bundleID: " com.apple.Safari ", appName: nil),
+            // Exact unpadded placeholder also ignored
+            .init(slotID: 2, bundleID: "com.apple.Mail", appName: "Mail"),
+            // Real localized name still patches placeholder slot
+            .init(slotID: 3, bundleID: "com.apple.Notes", appName: "com.apple.Notes"),
+        ]
+
+        let resolvedNames: [String: String] = [
+            "com.apple.Safari": " com.apple.Safari ",
+            "com.apple.Mail": "com.apple.Mail",
+            "com.apple.Notes": "  Notes  ",
+        ]
+
+        let updates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+            currentSlots: currentSlots,
+            resolvedNames: resolvedNames
+        )
+
+        XCTAssertEqual(updates, [3: "Notes"])
+        XCTAssertNil(updates[0])
+        XCTAssertNil(updates[1])
+        XCTAssertNil(updates[2])
+    }
 }

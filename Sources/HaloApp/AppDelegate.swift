@@ -1100,17 +1100,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let app = NSWorkspace.shared.frontmostApplication,
            let bid = GridState.normalizedLiveRegularBundleID(app) {
             bundleID = bid
-            if nameCache[bid] == nil, let name = app.localizedName {
-                nameCache[bid] = name
-            }
+            recordCachedName(app.localizedName, for: bid, overwriteExisting: false)
         }
         guard let bundleID else {
             menuBar.setFocusApp(nil)
             return
         }
-        let name = nameCache[bundleID]
-            ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                .first?.localizedName
+        let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(nameCache[bundleID], for: bundleID)
+            ?? WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                    .first?.localizedName,
+                for: bundleID
+            )
             ?? bundleID
         menuBar.setFocusApp(MenuBarFocusState(
             bundleID: bundleID,
@@ -1237,7 +1238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
                     isSystemSuspended: self.isSystemSuspended
                 ) else {
-                    self.nameCache[bid] = name
+                    self.recordCachedName(name, for: bid)
                     self.lastFrontmostBundleID = bid
                     if let deferred = LauncherAutoSwitchDeferralPolicy.deferredBundleID(
                         for: bid,
@@ -1274,9 +1275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 AppIconResolver.invalidateMissing(for: bid)
                 let isOnWheel = self.state.slots.contains(where: { $0.app?.bundleID == bid })
                 guard isRegular || isOnWheel else { return }
-                if let localizedName {
-                    self.nameCache[bid] = localizedName
-                }
+                self.recordCachedName(localizedName, for: bid)
                 guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
                     isSystemSuspended: self.isSystemSuspended
                 ) else {
@@ -1552,9 +1551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                    let frontBid = GridState.normalizedLiveRegularBundleID(frontmost),
                    frontBid != bid {
                     lastFrontmostBundleID = frontBid
-                    if nameCache[frontBid] == nil, let name = frontmost.localizedName {
-                        nameCache[frontBid] = name
-                    }
+                    recordCachedName(frontmost.localizedName, for: frontBid, overwriteExisting: false)
                 } else {
                     lastFrontmostBundleID = nil
                 }
@@ -1723,7 +1720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func handleActivation(bundleID bid: String, name: String, activatedAt: TimeInterval) {
         let ref = AppRef(bundleID: bid, name: name)
         self.usageStore.recordActivation(of: ref)
-        self.nameCache[bid] = name
+        self.recordCachedName(name, for: bid)
         self.lastFrontmostBundleID = bid
         if LauncherSlotRefreshPolicy.shouldDeferRefresh(isLaunchCommitInFlight: launchCommitTask != nil) {
             pendingPostCommitActivationBundleID = bid
@@ -1926,11 +1923,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// True when `nameCache` already holds a non-empty resolved display name for `bundleID`.
+    private func recordCachedName(
+        _ rawName: String?,
+        for bundleID: String,
+        overwriteExisting: Bool = true
+    ) {
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let normalized = WheelSlotNameWarmupPolicy.normalizedDisplayName(rawName, for: key) else {
+            return
+        }
+        guard overwriteExisting || WheelSlotNameWarmupPolicy.normalizedDisplayName(nameCache[key], for: key) == nil else {
+            return
+        }
+        if nameCache[key] != normalized {
+            nameCache[key] = normalized
+        }
+    }
+
+    /// True when `nameCache` already holds a non-empty, non-placeholder resolved display name for `bundleID`.
     func hasCachedName(for bundleID: String) -> Bool {
         let trimmedID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedID.isEmpty, let cached = nameCache[trimmedID] else { return false }
-        return !cached.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !trimmedID.isEmpty else { return false }
+        return WheelSlotNameWarmupPolicy.normalizedDisplayName(nameCache[trimmedID], for: trimmedID) != nil
     }
 
     /// Merge off-main resolved localized display names into `nameCache` without
@@ -1938,10 +1952,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// immediately return localized names.
     func seedNameCache(_ names: [String: String]) {
         for (rawBundleID, rawName) in names {
-            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty, !name.isEmpty, !hasCachedName(for: bundleID) else { continue }
-            nameCache[bundleID] = name
+            recordCachedName(rawName, for: rawBundleID, overwriteExisting: false)
         }
     }
 
@@ -1966,10 +1977,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let bid = GridState.normalizedLiveRegularBundleID(app),
                       let rawName = app.localizedName
                 else { continue }
-                let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, nameCache[bid] != trimmed {
-                    nameCache[bid] = trimmed
-                }
+                recordCachedName(rawName, for: bid)
             }
         }
         let runningDockBundleIDs = runningAppsSnapshot.map { Self.orderedRunningDockBundleIDs(from: $0) } ?? []
@@ -2068,9 +2076,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         for bid in namesToWarm {
                             if Task.isCancelled { return (extracted, resolvedNames) }
                             guard let url = AppIconResolver.applicationURL(for: bid) else { continue }
-                            let localizedName = AppIconResolver.localizedAppName(for: url)
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !localizedName.isEmpty {
+                            let rawName = AppIconResolver.localizedAppName(for: url)
+                            if let localizedName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                                rawName,
+                                for: bid
+                            ) {
                                 resolvedNames[bid] = localizedName
                             }
                         }
@@ -2107,14 +2117,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     for (rawBid, rawName) in resolvedNames {
                         let bid = rawBid.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !bid.isEmpty else { continue }
-                        if let existing = self.nameCache[bid]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !existing.isEmpty {
+                        if let existing = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            self.nameCache[bid],
+                            for: bid
+                        ) {
                             effectiveResolvedNames[bid] = existing
-                        } else {
-                            let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty {
-                                effectiveResolvedNames[bid] = trimmed
-                            }
+                        } else if let normalized = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            rawName,
+                            for: bid
+                        ) {
+                            effectiveResolvedNames[bid] = normalized
                         }
                     }
                 }
@@ -2245,16 +2257,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func appRef(forBundleID id: String) -> AppRef {
-        let name = nameCache[id] ?? lookupAppName(bundleID: id) ?? id
+        let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(nameCache[key], for: key)
+            ?? lookupAppName(bundleID: id)
+            ?? id
         return AppRef(bundleID: id, name: name)
     }
 
     private func lookupAppName(bundleID: String) -> String? {
-        guard let url = AppIconResolver.applicationURL(for: bundleID)
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty,
+              let url = AppIconResolver.applicationURL(for: key)
         else { return nil }
-        let name = AppIconResolver.localizedAppName(for: url)
-        nameCache[bundleID] = name
-        return name
+        let rawName = AppIconResolver.localizedAppName(for: url)
+        guard let normalized = WheelSlotNameWarmupPolicy.normalizedDisplayName(rawName, for: key) else {
+            return nil
+        }
+        recordCachedName(normalized, for: key)
+        return normalized
     }
 
     // MARK: - Hotkey handlers
