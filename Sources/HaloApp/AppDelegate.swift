@@ -715,7 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // don't decode JSON on every keypress. Prune session suppression
         // counts for any app removed from the exclusion list (whether via
         // Settings, menu bar, ALL context menu, or Config Doctor).
-        whitelistSet = Set(prefs.whitelistedBundleIDs)
+        whitelistSet = Set(prefs.whitelistedBundleIDs.map { $0.lowercased() })
         SuppressionMonitor.shared.prune(keeping: whitelistSet)
         applyAppearance()
         // Keep the menu-bar Profile submenu and summon shortcut hint in sync
@@ -1116,7 +1116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBar.setFocusApp(MenuBarFocusState(
             bundleID: bundleID,
             appName: name,
-            isSuppressed: whitelistSet.contains(bundleID)
+            isSuppressed: prefs.isHaloSuppressed(forFrontmost: bundleID)
         ))
     }
 

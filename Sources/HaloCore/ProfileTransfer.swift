@@ -109,34 +109,35 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
             alignedPins = sanitizedPins
         }
 
-        var seenVisiblePins: Set<String> = []
+        var seenVisiblePinKeys: Set<String> = []
         self.pinnedBundleIDs = alignedPins.map { bundleID in
-            guard let bundleID, seenVisiblePins.insert(bundleID).inserted else { return nil }
+            guard let bundleID, seenVisiblePinKeys.insert(bundleID.lowercased()).inserted else { return nil }
             return bundleID
         }
 
-        var seenOverflow: Set<String> = seenVisiblePins
+        var seenOverflowKeys: Set<String> = seenVisiblePinKeys
         let combinedOverflow = overflowPins + spilledPins
         self.overflowPins = combinedOverflow.compactMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seenOverflow.insert(trimmed).inserted else { return nil }
+            guard !trimmed.isEmpty, seenOverflowKeys.insert(trimmed.lowercased()).inserted else { return nil }
             return trimmed
         }
 
         var cleanedOverrides: [String: IdentityColor] = [:]
+        var seenOverrideKeys: Set<String> = []
         for bundleID in ProfileTransfer.canonicalFirstKeys(in: identityOverrides) {
             guard let color = identityOverrides[bundleID] else { continue }
             let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, cleanedOverrides[trimmed] == nil else { continue }
+            guard !trimmed.isEmpty, seenOverrideKeys.insert(trimmed.lowercased()).inserted else { continue }
             cleanedOverrides[trimmed] = color.sanitized()
         }
         self.identityOverrides = cleanedOverrides
 
         if let triggerBundleIDs {
-            var seenTriggers: Set<String> = []
+            var seenTriggerKeys: Set<String> = []
             let cleanedTriggers = triggerBundleIDs.compactMap { raw -> String? in
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty, seenTriggers.insert(trimmed).inserted else { return nil }
+                guard !trimmed.isEmpty, seenTriggerKeys.insert(trimmed.lowercased()).inserted else { return nil }
                 return trimmed
             }
             self.triggerBundleIDs = cleanedTriggers.isEmpty ? nil : cleanedTriggers
@@ -161,7 +162,7 @@ public struct ExportedProfile: Codable, Equatable, Sendable {
         let relevant = Set(
             (profile.pinnedBundleIDs.compactMap { $0 } + profile.overflowPinnedBundleIDs).compactMap { raw -> String? in
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                return trimmed.isEmpty ? nil : trimmed
+                return trimmed.isEmpty ? nil : trimmed.lowercased()
             }
         )
         self.init(
@@ -480,9 +481,9 @@ public struct ProfileImportPreview: Equatable, Sendable {
         self.document = document
         var usedNames = existingProfileNames
         var claimedDisplayTriggers = existingDisplayTriggers.filter { $0 != .any }
-        let normalizedExistingTriggers = ProfileTransfer.normalizedBundleIDSet(existingTriggerBundleIDs)
-        var claimedTriggersAll = normalizedExistingTriggers
-        var claimedTriggersSkippingMissing = normalizedExistingTriggers
+        let normalizedExistingTriggerKeys = ProfileTransfer.normalizedBundleIDKeySet(existingTriggerBundleIDs)
+        var claimedTriggerKeysAll = normalizedExistingTriggerKeys
+        var claimedTriggerKeysSkippingMissing = normalizedExistingTriggerKeys
         var entries: [ProfileEntry] = []
         entries.reserveCapacity(document.profiles.count)
 
@@ -520,17 +521,18 @@ public struct ProfileImportPreview: Equatable, Sendable {
             var skippedConflictingTriggersAll: [String] = []
             var willAddTriggersInstalled: [String] = []
             var skippedConflictingTriggersInstalled: [String] = []
-            var seenInProfile: Set<String> = []
+            var seenInProfileKeys: Set<String> = []
             for raw in rawTriggers {
                 let bid = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !bid.isEmpty, seenInProfile.insert(bid).inserted else { continue }
-                if claimedTriggersAll.insert(bid).inserted {
+                let key = bid.lowercased()
+                guard !bid.isEmpty, seenInProfileKeys.insert(key).inserted else { continue }
+                if claimedTriggerKeysAll.insert(key).inserted {
                     willAddTriggersAll.append(bid)
                 } else {
                     skippedConflictingTriggersAll.append(bid)
                 }
                 if isAppInstalled(bid) {
-                    if claimedTriggersSkippingMissing.insert(bid).inserted {
+                    if claimedTriggerKeysSkippingMissing.insert(key).inserted {
                         willAddTriggersInstalled.append(bid)
                     } else {
                         skippedConflictingTriggersInstalled.append(bid)
@@ -614,10 +616,10 @@ public struct ProfileImportPreview: Equatable, Sendable {
 
     /// Unique missing bundle IDs across all profiles, in first-seen order.
     public var allMissingBundleIDs: [String] {
-        var seen: Set<String> = []
+        var seenKeys: Set<String> = []
         var out: [String] = []
         for entry in profiles {
-            for id in entry.missingBundleIDs where seen.insert(id).inserted {
+            for id in entry.missingBundleIDs where seenKeys.insert(id.lowercased()).inserted {
                 out.append(id)
             }
         }
@@ -878,23 +880,28 @@ public enum ProfileTransfer {
         while home.count > 1, home.hasSuffix("/") { home.removeLast() }
         if home == "/" { home = "" }
 
-        let normalizedRelevant: Set<String> = Set(relevantBundleIDs.compactMap { raw in
+        let normalizedRelevantKeys: Set<String> = Set(relevantBundleIDs.compactMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            return trimmed.isEmpty ? nil : trimmed.lowercased()
         })
-        guard !normalizedRelevant.isEmpty else { return nil }
+        guard !normalizedRelevantKeys.isEmpty else { return nil }
 
         var out: [String: [HaloAction]] = [:]
+        var seenKeys: Set<String> = []
         for rawBundleID in orderedActionKeys(in: actions) {
             guard let list = actions[rawBundleID] else { continue }
             let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty, normalizedRelevant.contains(bundleID), out[bundleID] == nil else {
+            let key = bundleID.lowercased()
+            guard !bundleID.isEmpty, normalizedRelevantKeys.contains(key), !seenKeys.contains(key) else {
                 continue
             }
             let safe = list
                 .prefix(HaloAction.maxCustomChipsPerApp)
                 .compactMap { sanitizedForExport($0, home: home) }
-            if !safe.isEmpty { out[bundleID] = safe }
+            if !safe.isEmpty {
+                out[bundleID] = safe
+                seenKeys.insert(key)
+            }
         }
         return out.isEmpty ? nil : out
     }
@@ -1232,10 +1239,12 @@ public enum ProfileTransfer {
     /// `HaloAction.maxCustomChipsPerApp`. Returns `nil` when empty.
     public static func importSafeActions(_ actions: [String: [HaloAction]]) -> [String: [HaloAction]]? {
         var out: [String: [HaloAction]] = [:]
+        var seenKeys: Set<String> = []
         for rawID in orderedActionKeys(in: actions) {
             guard let list = actions[rawID] else { continue }
             let bundleID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty, out[bundleID] == nil else { continue }
+            let key = bundleID.lowercased()
+            guard !bundleID.isEmpty, !seenKeys.contains(key) else { continue }
             var seenIDs: Set<UUID> = []
             var safe: [HaloAction] = []
             for item in list {
@@ -1258,7 +1267,10 @@ public enum ProfileTransfer {
                 }
                 safe.append(cleaned)
             }
-            if !safe.isEmpty { out[bundleID] = safe }
+            if !safe.isEmpty {
+                out[bundleID] = safe
+                seenKeys.insert(key)
+            }
         }
         return out.isEmpty ? nil : out
     }
@@ -1295,11 +1307,15 @@ public enum ProfileTransfer {
         )
     }
 
-    static func normalizedBundleIDSet<S: Sequence>(_ bundleIDs: S) -> Set<String>
+    static func bundleIDKey(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func normalizedBundleIDKeySet<S: Sequence>(_ bundleIDs: S) -> Set<String>
     where S.Element == String {
         Set(bundleIDs.compactMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            return trimmed.isEmpty ? nil : trimmed.lowercased()
         })
     }
 
@@ -1309,14 +1325,19 @@ public enum ProfileTransfer {
         includeBundleID: (String) -> Bool
     ) -> ActionImportBreakdown {
         guard let map = customActions else { return ActionImportBreakdown() }
-        let normalizedExisting = normalizedBundleIDSet(existingActionBundleIDs)
+        let normalizedExistingKeys = normalizedBundleIDKeySet(existingActionBundleIDs)
+        var seenKeys: Set<String> = []
         var willAdd = 0
         var skippedExisting = 0
-        for bundleID in map.keys.sorted() {
-            guard let list = map[bundleID], !list.isEmpty,
-                  includeBundleID(bundleID)
+        for bundleID in canonicalFirstKeys(in: map) {
+            guard let list = map[bundleID], !list.isEmpty else { continue }
+            let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = trimmed.lowercased()
+            guard !trimmed.isEmpty,
+                  seenKeys.insert(key).inserted,
+                  includeBundleID(trimmed)
             else { continue }
-            if normalizedExisting.contains(bundleID) {
+            if normalizedExistingKeys.contains(key) {
                 skippedExisting += list.count
             } else {
                 willAdd += list.count
@@ -1333,18 +1354,21 @@ public enum ProfileTransfer {
         existingActionBundleIDs: Set<String>,
         includeBundleID: (String) -> Bool
     ) -> ActionImportBreakdown {
-        let normalizedExisting = normalizedBundleIDSet(existingActionBundleIDs)
-        var seenBundleIDs: Set<String> = []
+        let normalizedExistingKeys = normalizedBundleIDKeySet(existingActionBundleIDs)
+        var seenBundleIDKeys: Set<String> = []
         var willAdd = 0
         var skippedExisting = 0
         for profile in profiles {
             guard let map = profile.customActions else { continue }
-            for bundleID in map.keys.sorted() {
-                guard let list = map[bundleID], !list.isEmpty,
-                      seenBundleIDs.insert(bundleID).inserted,
-                      includeBundleID(bundleID)
+            for bundleID in canonicalFirstKeys(in: map) {
+                guard let list = map[bundleID], !list.isEmpty else { continue }
+                let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = trimmed.lowercased()
+                guard !trimmed.isEmpty,
+                      seenBundleIDKeys.insert(key).inserted,
+                      includeBundleID(trimmed)
                 else { continue }
-                if normalizedExisting.contains(bundleID) {
+                if normalizedExistingKeys.contains(key) {
                     skippedExisting += list.count
                 } else {
                     willAdd += list.count
@@ -1366,21 +1390,26 @@ public enum ProfileTransfer {
         existing: [String: [HaloAction]],
         skipMissingApps isAppInstalled: ((String) -> Bool)? = nil
     ) -> [String: [HaloAction]] {
-        let existingBundleIDs: Set<String> = Set(existing.compactMap { rawBundleID, actions in
+        let existingBundleIDKeys: Set<String> = Set(existing.compactMap { rawBundleID, actions in
             guard !actions.isEmpty else { return nil }
             let trimmed = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            return trimmed.isEmpty ? nil : trimmed.lowercased()
         })
         var out: [String: [HaloAction]] = [:]
+        var seenKeys: Set<String> = []
         for profile in document.profiles {
             guard let map = profile.customActions else { continue }
-            for bundleID in map.keys.sorted() {
-                guard out[bundleID] == nil,
-                      !existingBundleIDs.contains(bundleID),
-                      isAppInstalled?(bundleID) ?? true,
+            for bundleID in canonicalFirstKeys(in: map) {
+                let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = trimmed.lowercased()
+                guard !trimmed.isEmpty,
+                      !seenKeys.contains(key),
+                      !existingBundleIDKeys.contains(key),
+                      isAppInstalled?(trimmed) ?? true,
                       let list = map[bundleID], !list.isEmpty
                 else { continue }
-                out[bundleID] = list
+                out[trimmed] = list
+                seenKeys.insert(key)
             }
         }
         return out
@@ -1456,11 +1485,11 @@ public enum ProfileTransfer {
     }
 
     static func referencedBundleIDs(in profile: ExportedProfile) -> [String] {
-        var seen: Set<String> = []
+        var seenKeys: Set<String> = []
         var bundleIDs: [String] = []
         func append(_ raw: String) {
             let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !normalized.isEmpty, seen.insert(normalized).inserted else { return }
+            guard !normalized.isEmpty, seenKeys.insert(normalized.lowercased()).inserted else { return }
             bundleIDs.append(normalized)
         }
         for bundleID in profile.pinnedBundleIDs {
@@ -1488,13 +1517,15 @@ public enum ProfileTransfer {
     /// Collect every distinct app bundle ID referenced across `document.profiles`
     /// (visible pins, overflow pins, auto-switch triggers, identity overrides, and
     /// bundled custom actions). Trims whitespace/newlines, skips blank entries,
-    /// deduplicates preserving first-seen order, and sorts dictionary keys
-    /// (`identityOverrides`, `customActions`) for deterministic output across runs.
+    /// deduplicates case-insensitively preserving first-seen order, and sorts
+    /// dictionary keys (`identityOverrides`, `customActions`) for deterministic
+    /// output across runs.
     public static func referencedBundleIDs(in document: ProfileTransferDocument) -> [String] {
-        var seen: Set<String> = []
+        var seenKeys: Set<String> = []
         var bundleIDs: [String] = []
         for profile in document.profiles {
-            for bundleID in referencedBundleIDs(in: profile) where seen.insert(bundleID).inserted {
+            for bundleID in referencedBundleIDs(in: profile)
+            where seenKeys.insert(bundleID.lowercased()).inserted {
                 bundleIDs.append(bundleID)
             }
         }
@@ -1661,7 +1692,7 @@ extension AppPreferences {
         guard !document.profiles.isEmpty else { return [] }
 
         var usedNames = profiles.map(\.name)
-        var claimedTriggers = ProfileTransfer.normalizedBundleIDSet(profiles.flatMap(\.triggerBundleIDs))
+        var claimedTriggerKeys = ProfileTransfer.normalizedBundleIDKeySet(profiles.flatMap(\.triggerBundleIDs))
         var claimedDisplayTriggers = Set(profiles.map(\.displayTrigger).filter { $0 != .any })
         var created: [BindingProfile] = []
         created.reserveCapacity(document.profiles.count)
@@ -1678,7 +1709,7 @@ extension AppPreferences {
             )
             if !materialized.triggerBundleIDs.isEmpty {
                 materialized.triggerBundleIDs = materialized.triggerBundleIDs.filter { bid in
-                    claimedTriggers.insert(bid).inserted
+                    claimedTriggerKeys.insert(ProfileTransfer.bundleIDKey(bid)).inserted
                 }
             }
             if materialized.displayTrigger != .any,

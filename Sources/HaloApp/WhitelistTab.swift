@@ -97,7 +97,7 @@ struct WhitelistTab: View {
             }
 
             if let recent = suppression.tracker.mostRecent,
-               prefs.whitelistedBundleIDs.contains(recent.bundleID) {
+               prefs.isHaloSuppressed(forFrontmost: recent.bundleID) {
                 suppressionBanner(recent)
                     .padding(.horizontal, SettingsLayout.pageInset)
                     .padding(.top, 16)
@@ -129,14 +129,14 @@ struct WhitelistTab: View {
                 pickerVisible = false
                 guard let bid = picked else { return }
                 var updated = prefs.whitelistedBundleIDs
-                if updated.contains(bid) {
-                    selectedBundleID = bid
+                if let existing = updated.first(where: { $0.caseInsensitiveCompare(bid) == .orderedSame }) {
+                    selectedBundleID = existing
                     let format = NSLocalizedString(
                         "%@ is already excluded.",
                         comment: "Toast when picking an app that is already in the excluded list"
                     )
                     SettingsToastCenter.shared.show(
-                        String(format: format, displayName(for: bid)),
+                        String(format: format, displayName(for: existing)),
                         systemImage: "info.circle",
                         tone: .neutral,
                         duration: 3.5
@@ -167,7 +167,7 @@ struct WhitelistTab: View {
                     pendingRecommended = nil
                     let before = prefs.whitelistedBundleIDs
                     let merged = WhitelistSuggestions.merging(recommended, into: before)
-                    let added = merged.count - before.count
+                    let added = WhitelistSuggestions.addedCount(merging: recommended, into: before)
                     if added > 0 {
                         prefs.whitelistedBundleIDs = merged
                         let format = NSLocalizedString(
@@ -195,8 +195,8 @@ struct WhitelistTab: View {
                 Button("Replace", role: .destructive) {
                     pendingRecommended = nil
                     let previous = prefs.whitelistedBundleIDs
-                    let kept = Set(recommended)
-                    for id in previous where !kept.contains(id) {
+                    let kept = Set(recommended.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+                    for id in previous where !kept.contains(id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
                         suppression.clear(bundleID: id)
                     }
                     prefs.whitelistedBundleIDs = recommended
@@ -616,12 +616,16 @@ struct WhitelistTab: View {
     }
 
     private func removeBundleID(_ id: String) {
-        if revealingBundleID == id {
+        if let revealingBundleID, revealingBundleID.caseInsensitiveCompare(id) == .orderedSame {
             cancelRevealTask()
         }
-        prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter { $0 != id }
+        prefs.whitelistedBundleIDs = prefs.whitelistedBundleIDs.filter {
+            $0.caseInsensitiveCompare(id) != .orderedSame
+        }
         suppression.clear(bundleID: id)
-        if selectedBundleID == id { selectedBundleID = nil }
+        if let selectedBundleID, selectedBundleID.caseInsensitiveCompare(id) == .orderedSame {
+            self.selectedBundleID = nil
+        }
     }
 
     private func displayName(for bundleID: String) -> String {

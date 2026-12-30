@@ -44,7 +44,8 @@ public enum LauncherSummonGate {
     /// 3. Nil or whitespace-only frontmost bundle ID → `.allow`.
     /// 4. Case-insensitive match against Halo's own `selfBundleID` → `.allow`
     ///    (Halo never suppresses itself even if its bundle ID appears in `whitelist`).
-    /// 5. Trimmed frontmost bundle ID present in `whitelist` → `.suppressWhitelisted`.
+    /// 5. Trimmed frontmost bundle ID matches `whitelist` case-insensitively →
+    ///    `.suppressWhitelisted`.
     /// 6. Otherwise → `.allow`.
     public static func evaluate(
         hasModalWindow: Bool,
@@ -82,7 +83,12 @@ public enum LauncherSummonGate {
            normalizedFrontmost.caseInsensitiveCompare(normalizedSelf) == .orderedSame {
             return .allow
         }
-        if whitelist.contains(normalizedFrontmost) {
+        if whitelist.contains(normalizedFrontmost)
+            || whitelist.contains(normalizedFrontmost.lowercased())
+            || whitelist.contains(where: {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare(normalizedFrontmost) == .orderedSame
+            }) {
             return .suppressWhitelisted(bundleID: normalizedFrontmost)
         }
         return .allow

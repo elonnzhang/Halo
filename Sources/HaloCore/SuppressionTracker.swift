@@ -54,8 +54,12 @@ public struct SuppressionTracker: Equatable, Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    internal static func normalizedLowercasedBundleID(_ bundleID: String) -> String? {
+        normalizedBundleID(bundleID)?.lowercased()
+    }
+
     internal static func normalizedBundleIDs(_ bundleIDs: Set<String>) -> Set<String> {
-        Set(bundleIDs.compactMap(normalizedBundleID))
+        Set(bundleIDs.compactMap(normalizedLowercasedBundleID))
     }
 
     private static func saturatingSum<S: Sequence>(_ values: S) -> Int where S.Element == Int {
@@ -69,8 +73,11 @@ public struct SuppressionTracker: Equatable, Sendable {
     public var mostRecent: SuppressionEvent? { events.last }
 
     public func count(forBundleID bundleID: String) -> Int {
-        guard let trimmed = Self.normalizedBundleID(bundleID) else { return 0 }
-        return countsByBundleID[trimmed] ?? 0
+        guard let target = Self.normalizedLowercasedBundleID(bundleID) else { return 0 }
+        let matchingCounts = countsByBundleID.compactMap { key, value -> Int? in
+            Self.normalizedLowercasedBundleID(key) == target ? value : nil
+        }
+        return Self.saturatingSum(matchingCounts)
     }
 
     public mutating func record(
@@ -79,21 +86,37 @@ public struct SuppressionTracker: Equatable, Sendable {
         at date: Date = Date()
     ) {
         guard let trimmed = Self.normalizedBundleID(bundleID) else { return }
+        let target = trimmed.lowercased()
+        let bucketKey: String
+        if countsByBundleID[trimmed] != nil {
+            bucketKey = trimmed
+        } else if let existingKey = countsByBundleID.keys.sorted().first(where: {
+            Self.normalizedLowercasedBundleID($0) == target
+        }) {
+            bucketKey = existingKey
+        } else {
+            bucketKey = trimmed
+        }
         events.append(SuppressionEvent(bundleID: trimmed, trigger: trigger, timestamp: date))
         if events.count > maxEvents {
             events.removeFirst(events.count - maxEvents)
         }
-        let currentBundleCount = max(0, countsByBundleID[trimmed] ?? 0)
-        countsByBundleID[trimmed] = currentBundleCount < Int.max ? currentBundleCount + 1 : Int.max
+        let currentBundleCount = max(0, countsByBundleID[bucketKey] ?? 0)
+        countsByBundleID[bucketKey] = currentBundleCount < Int.max ? currentBundleCount + 1 : Int.max
         let currentTotal = max(0, totalCount)
         totalCount = currentTotal < Int.max ? currentTotal + 1 : Int.max
     }
 
     /// Drop every trace of one app, e.g. after the user resumes Halo in it.
     public mutating func clear(bundleID: String) {
-        guard let trimmed = Self.normalizedBundleID(bundleID) else { return }
-        events.removeAll { $0.bundleID == trimmed }
-        if countsByBundleID.removeValue(forKey: trimmed) != nil {
+        guard let target = Self.normalizedLowercasedBundleID(bundleID) else { return }
+        events.removeAll { Self.normalizedLowercasedBundleID($0.bundleID) == target }
+        var removedAny = false
+        for key in Array(countsByBundleID.keys) where Self.normalizedLowercasedBundleID(key) == target {
+            countsByBundleID.removeValue(forKey: key)
+            removedAny = true
+        }
+        if removedAny {
             totalCount = Self.saturatingSum(countsByBundleID.values)
         }
     }
@@ -101,11 +124,17 @@ public struct SuppressionTracker: Equatable, Sendable {
     /// Keep only suppression traces for bundle IDs still in `allowedBundleIDs`.
     public mutating func prune(keeping allowedBundleIDs: Set<String>) {
         let normalizedAllowed = Self.normalizedBundleIDs(allowedBundleIDs)
-        events.removeAll { !normalizedAllowed.contains($0.bundleID) }
+        events.removeAll { event in
+            guard let key = Self.normalizedLowercasedBundleID(event.bundleID) else { return true }
+            return !normalizedAllowed.contains(key)
+        }
         var removedAny = false
-        for bundleID in Array(countsByBundleID.keys) where !normalizedAllowed.contains(bundleID) {
-            countsByBundleID.removeValue(forKey: bundleID)
-            removedAny = true
+        for bundleID in Array(countsByBundleID.keys) {
+            let keep = Self.normalizedLowercasedBundleID(bundleID).map { normalizedAllowed.contains($0) } ?? false
+            if !keep {
+                countsByBundleID.removeValue(forKey: bundleID)
+                removedAny = true
+            }
         }
         if removedAny {
             totalCount = Self.saturatingSum(countsByBundleID.values)
@@ -145,15 +174,28 @@ public final class SuppressionMonitor: ObservableObject {
     }
 
     public func clear(bundleID: String) {
-        guard tracker.count(forBundleID: bundleID) > 0 else { return }
+        guard let target = SuppressionTracker.normalizedLowercasedBundleID(bundleID) else { return }
+        let hasMatchingCount = tracker.countsByBundleID.keys.contains {
+            SuppressionTracker.normalizedLowercasedBundleID($0) == target
+        }
+        let hasMatchingEvent = tracker.events.contains {
+            SuppressionTracker.normalizedLowercasedBundleID($0.bundleID) == target
+        }
+        guard hasMatchingCount || hasMatchingEvent else { return }
         tracker.clear(bundleID: bundleID)
     }
 
     public func prune(keeping allowedBundleIDs: Set<String>) {
         let normalizedAllowed = SuppressionTracker.normalizedBundleIDs(allowedBundleIDs)
-        guard tracker.countsByBundleID.keys.contains(where: { !normalizedAllowed.contains($0) })
-            || tracker.events.contains(where: { !normalizedAllowed.contains($0.bundleID) })
-        else { return }
+        let hasUnkeptCount = tracker.countsByBundleID.keys.contains { key in
+            guard let normalized = SuppressionTracker.normalizedLowercasedBundleID(key) else { return true }
+            return !normalizedAllowed.contains(normalized)
+        }
+        let hasUnkeptEvent = tracker.events.contains { event in
+            guard let normalized = SuppressionTracker.normalizedLowercasedBundleID(event.bundleID) else { return true }
+            return !normalizedAllowed.contains(normalized)
+        }
+        guard hasUnkeptCount || hasUnkeptEvent else { return }
         tracker.prune(keeping: normalizedAllowed)
     }
 

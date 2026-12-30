@@ -169,6 +169,10 @@ public enum UsageInsights {
         "com.apple.PowerChime",
     ]
 
+    private static func bundleIDKey(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     public static func analyze(
         slotCount: Int,
         frequencyProfile: FrequencyProfile,
@@ -185,6 +189,10 @@ public enum UsageInsights {
         let safeNow = now.timeIntervalSinceReferenceDate.isFinite ? now : Date()
         let cutoff = safeNow.addingTimeInterval(-UsageStore.windowSeconds)
         let maxAllowed = safeNow.addingTimeInterval(UsageStore.maxFutureSkewSeconds)
+        let blocklistKeys = Set(blocklist.compactMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed.lowercased()
+        })
 
         // Keep only active records with finite timestamps inside the rolling 7-day
         // window (bounded by `UsageStore.maxFutureSkewSeconds`), exclude
@@ -197,7 +205,7 @@ public enum UsageInsights {
                   record.lastUsed <= maxAllowed
             else { return nil }
             let trimmedID = record.app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedID.isEmpty, !blocklist.contains(trimmedID) else { return nil }
+            guard !trimmedID.isEmpty, !blocklistKeys.contains(trimmedID.lowercased()) else { return nil }
             if trimmedID == record.app.bundleID {
                 return record
             }
@@ -209,6 +217,32 @@ public enum UsageInsights {
         }
         let canonicalRecords = HaloEngine.canonicalise(windowRecords)
         let recordByID = Dictionary(uniqueKeysWithValues: canonicalRecords.map { ($0.app.bundleID, $0) })
+        var recordByLowercasedID: [String: UsageRecord] = [:]
+        recordByLowercasedID.reserveCapacity(canonicalRecords.count)
+        for record in canonicalRecords {
+            let key = record.app.bundleID.lowercased()
+            if let existing = recordByLowercasedID[key] {
+                let preferIncoming: Bool
+                if record.activations != existing.activations {
+                    preferIncoming = record.activations > existing.activations
+                } else {
+                    switch HaloEngine.compareDatesDescending(record.lastUsed, existing.lastUsed) {
+                    case .orderedAscending: preferIncoming = true
+                    case .orderedDescending: preferIncoming = false
+                    case .orderedSame: preferIncoming = record.app.bundleID < existing.app.bundleID
+                    }
+                }
+                if preferIncoming {
+                    recordByLowercasedID[key] = record
+                }
+            } else {
+                recordByLowercasedID[key] = record
+            }
+        }
+
+        func lookupRecord(for bundleID: String) -> UsageRecord? {
+            recordByID[bundleID] ?? recordByLowercasedID[bundleIDKey(bundleID)]
+        }
 
         let totalActivations7d = canonicalRecords.reduce(0) { acc, record in
             let (sum, overflow) = acc.addingReportingOverflow(record.activations)
@@ -260,30 +294,31 @@ public enum UsageInsights {
             }
         }
 
-        // 1. Place explicit pins at their configured slot positions, deduped by trimmed bundleID.
+        // 1. Place explicit pins at their configured slot positions, deduped case-insensitively by trimmed bundleID.
         var pinnedAtSlot: [Int: String] = [:]
-        var pinnedSet: Set<String> = []
+        var pinnedKeys: Set<String> = []
         for index in 0..<clampedCount {
             if index < pinnedBundleIDs.count,
                let rawID = pinnedBundleIDs[index] {
                 let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty, pinnedSet.insert(trimmed).inserted {
+                if !trimmed.isEmpty, pinnedKeys.insert(trimmed.lowercased()).inserted {
                     pinnedAtSlot[index] = trimmed
                 }
             }
         }
-        let hasPins = !pinnedSet.isEmpty
+        let hasPins = !pinnedKeys.isEmpty
 
         // Open Dock Apps mode mirrors `WheelSlotResolver.resolve(slotSource: .runningDockApps)`:
         // explicit pins stay locked in `0..<clampedCount`, unpinned indices fill from
         // currently open Dock apps, and overflow open apps append up to `maxDynamicSlotCount`.
         if slotSource == .runningDockApps {
-            var seenRunning: Set<String> = []
+            var seenRunningKeys: Set<String> = []
             var filteredRunning: [String] = []
             for rawID in runningBundleIDs {
                 let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !id.isEmpty, !blocklist.contains(id), !pinnedSet.contains(id) else { continue }
-                if seenRunning.insert(id).inserted {
+                let key = id.lowercased()
+                guard !id.isEmpty, !blocklistKeys.contains(key), !pinnedKeys.contains(key) else { continue }
+                if seenRunningKeys.insert(key).inserted {
                     filteredRunning.append(id)
                 }
             }
@@ -301,7 +336,7 @@ public enum UsageInsights {
                         activationShare: 0
                     )
                 }
-                let rec = recordByID[bundleID]
+                let rec = lookupRecord(for: bundleID)
                 let count = rec?.activations ?? 0
                 return SlotExplanation(
                     slotIndex: slotIndex,
@@ -339,9 +374,9 @@ public enum UsageInsights {
                 openSlots = [makeExplanation(slotIndex: 0, bundleID: nil, source: .empty)]
             }
 
-            let displayedSet = Set(openSlots.compactMap(\.bundleID))
+            var seenRunnerUpKeys = Set(openSlots.compactMap { $0.bundleID.map(bundleIDKey) })
             let runnerUps: [AppUsageSummary] = mfuSorted.compactMap { record in
-                guard !displayedSet.contains(record.app.bundleID) else { return nil }
+                guard seenRunnerUpKeys.insert(bundleIDKey(record.app.bundleID)).inserted else { return nil }
                 return AppUsageSummary(
                     bundleID: record.app.bundleID,
                     appName: resolvedAppName(
@@ -373,7 +408,7 @@ public enum UsageInsights {
         if spatialMemoryMode {
             let spatialSlots: [SlotExplanation] = (0..<clampedCount).map { index in
                 if let pinnedID = pinnedAtSlot[index] {
-                    let rec = recordByID[pinnedID]
+                    let rec = lookupRecord(for: pinnedID)
                     let count = rec?.activations ?? 0
                     return SlotExplanation(
                         slotIndex: index,
@@ -398,8 +433,9 @@ public enum UsageInsights {
                 )
             }
             let runnerUpOrder = frequencyProfile == .mruOnly ? mruSorted : mfuSorted
+            var seenRunnerUpKeys = pinnedKeys
             let runnerUps: [AppUsageSummary] = runnerUpOrder.compactMap { record in
-                guard !pinnedSet.contains(record.app.bundleID) else { return nil }
+                guard seenRunnerUpKeys.insert(bundleIDKey(record.app.bundleID)).inserted else { return nil }
                 return AppUsageSummary(
                     bundleID: record.app.bundleID,
                     appName: resolvedAppName(
@@ -431,13 +467,13 @@ public enum UsageInsights {
         // pinned bundle IDs to fill unpinned slots in order.
         let (mfuQuota, mruQuota) = quotas(for: clampedCount, profile: frequencyProfile)
 
-        var topSeen: Set<String> = []
+        var topSeenKeys: Set<String> = []
         var freqTopN: [(record: UsageRecord, source: SlotSource)] = []
         freqTopN.reserveCapacity(clampedCount)
 
         var mfuPicked = 0
         for record in mfuSorted where mfuPicked < mfuQuota {
-            if topSeen.insert(record.app.bundleID).inserted {
+            if topSeenKeys.insert(bundleIDKey(record.app.bundleID)).inserted {
                 freqTopN.append((record, .mfu))
                 mfuPicked += 1
             }
@@ -445,7 +481,7 @@ public enum UsageInsights {
 
         var mruPicked = 0
         for record in mruSorted where mruPicked < mruQuota {
-            if topSeen.insert(record.app.bundleID).inserted {
+            if topSeenKeys.insert(bundleIDKey(record.app.bundleID)).inserted {
                 freqTopN.append((record, .mru))
                 mruPicked += 1
             }
@@ -453,30 +489,30 @@ public enum UsageInsights {
 
         // Backfill any leftover slots from MFU order (matches `HaloEngine`).
         for record in mfuSorted where freqTopN.count < clampedCount {
-            if topSeen.insert(record.app.bundleID).inserted {
+            if topSeenKeys.insert(bundleIDKey(record.app.bundleID)).inserted {
                 freqTopN.append((record, .mfu))
             }
         }
 
-        let freqApps = freqTopN.filter { !pinnedSet.contains($0.record.app.bundleID) }
+        let freqApps = freqTopN.filter { !pinnedKeys.contains(bundleIDKey($0.record.app.bundleID)) }
 
         // 3. Decide visible slot count and slot placements identically to `AppDelegate.refreshSlotsBody()`:
         // with pins, keep full `clampedCount`; without pins, show dynamic `apps + 1` (clamped to 1...clampedCount).
         let displayN = hasPins ? clampedCount : max(1, min(freqApps.count + 1, clampedCount))
         var freqIter = freqApps.makeIterator()
         var autoAtSlot: [Int: (record: UsageRecord, source: SlotSource)] = [:]
-        var slottedIDs: Set<String> = pinnedSet
+        var slottedKeys: Set<String> = pinnedKeys
         for index in 0..<displayN {
             if pinnedAtSlot[index] == nil, let next = freqIter.next() {
                 autoAtSlot[index] = next
-                slottedIDs.insert(next.record.app.bundleID)
+                slottedKeys.insert(bundleIDKey(next.record.app.bundleID))
             }
         }
 
         // 4. Assemble slot explanations in visual slot order.
         let slots: [SlotExplanation] = (0..<displayN).map { index in
             if let pinnedID = pinnedAtSlot[index] {
-                let rec = recordByID[pinnedID]
+                let rec = lookupRecord(for: pinnedID)
                 let count = rec?.activations ?? 0
                 return SlotExplanation(
                     slotIndex: index,
@@ -520,8 +556,9 @@ public enum UsageInsights {
 
         // 5. Runner-ups: remaining 7-day apps ordered by who is next in line.
         let runnerUpOrder = frequencyProfile == .mruOnly ? mruSorted : mfuSorted
+        var seenRunnerUpKeys = slottedKeys
         let runnerUps: [AppUsageSummary] = runnerUpOrder.compactMap { record in
-            guard !slottedIDs.contains(record.app.bundleID) else { return nil }
+            guard seenRunnerUpKeys.insert(bundleIDKey(record.app.bundleID)).inserted else { return nil }
             return AppUsageSummary(
                 bundleID: record.app.bundleID,
                 appName: resolvedAppName(

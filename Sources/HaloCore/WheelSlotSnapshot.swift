@@ -66,6 +66,10 @@ public enum WheelSlotResolver {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    private static func bundleIDKey(_ bundleID: String) -> String {
+        bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
     /// Computes the maximum displayed slot count across `profiles` so the
     /// launcher panel and its `ProfileTabBar` can hold one fixed geometric
     /// envelope across single-ring and multi-ring profiles during a summon.
@@ -74,6 +78,7 @@ public enum WheelSlotResolver {
         runningBundleIDs: [String],
         blocklist: Set<String> = UsageInsights.systemBundleBlocklist
     ) -> Int {
+        let blocklistKeys = Set(blocklist.compactMap { normalizedBundleID($0)?.lowercased() })
         var maxCount = 1
         for profile in profiles {
             let userMaxN = max(4, min(12, profile.slotCount))
@@ -81,25 +86,27 @@ public enum WheelSlotResolver {
             case .usageAndPins:
                 maxCount = max(maxCount, userMaxN)
             case .runningDockApps:
-                var pinnedSet: Set<String> = []
+                var pinnedKeys: Set<String> = []
                 for index in 0..<min(userMaxN, profile.pinnedBundleIDs.count) {
                     if let rawID = profile.pinnedBundleIDs[index],
                        let id = normalizedBundleID(rawID) {
-                        pinnedSet.insert(id)
+                        pinnedKeys.insert(id.lowercased())
                     }
                 }
-                var seenRunning: Set<String> = []
+                var seenRunningKeys: Set<String> = []
                 let extraRunningCount = runningBundleIDs.reduce(into: 0) { count, rawID in
-                    if let id = normalizedBundleID(rawID),
-                       !blocklist.contains(id),
-                       !pinnedSet.contains(id),
-                       seenRunning.insert(id).inserted {
-                        count += 1
+                    if let id = normalizedBundleID(rawID) {
+                        let key = id.lowercased()
+                        if !blocklistKeys.contains(key),
+                           !pinnedKeys.contains(key),
+                           seenRunningKeys.insert(key).inserted {
+                            count += 1
+                        }
                     }
                 }
                 let displayN: Int
-                if !pinnedSet.isEmpty {
-                    displayN = min(maxDynamicSlotCount, max(userMaxN, pinnedSet.count + extraRunningCount))
+                if !pinnedKeys.isEmpty {
+                    displayN = min(maxDynamicSlotCount, max(userMaxN, pinnedKeys.count + extraRunningCount))
                 } else if extraRunningCount > 0 {
                     displayN = min(extraRunningCount, maxDynamicSlotCount)
                 } else {
@@ -130,10 +137,11 @@ public enum WheelSlotResolver {
         spatialMemoryMode: Bool = false
     ) -> WheelSlotSnapshot {
         let userMaxN = max(4, min(12, slotCount))
+        let blocklistKeys = Set(blocklist.compactMap { normalizedBundleID($0)?.lowercased() })
         let filteredRecords: [UsageRecord] = usageRecords.compactMap { record in
             guard record.activations > 0,
                   let normalizedID = normalizedBundleID(record.app.bundleID),
-                  !blocklist.contains(normalizedID)
+                  !blocklistKeys.contains(normalizedID.lowercased())
             else { return nil }
             if normalizedID == record.app.bundleID {
                 return record
@@ -145,15 +153,15 @@ public enum WheelSlotResolver {
             )
         }
         var pinnedAtSlot: [Int: String] = [:]
-        var pinnedSet: Set<String> = []
+        var pinnedKeys: Set<String> = []
         for index in 0..<min(userMaxN, pinnedBundleIDs.count) {
             if let rawID = pinnedBundleIDs[index],
                let id = normalizedBundleID(rawID),
-               pinnedSet.insert(id).inserted {
+               pinnedKeys.insert(id.lowercased()).inserted {
                 pinnedAtSlot[index] = id
             }
         }
-        let hasPins = !pinnedSet.isEmpty
+        let hasPins = !pinnedKeys.isEmpty
 
         // Compute the top-N once for `.usageAndPins` autofill (respecting
         // exact MFU/MRU quotas within `userMaxN`) and extend across ALL active
@@ -179,7 +187,8 @@ public enum WheelSlotResolver {
             }
 
         case .usageAndPins:
-            let freqApps = freqTopN.filter { !pinnedSet.contains($0.bundleID) }
+            var seenFreqKeys: Set<String> = pinnedKeys
+            let freqApps = freqTopN.filter { seenFreqKeys.insert(bundleIDKey($0.bundleID)).inserted }
             if hasPins {
                 // Explicit pins keep their configured indices on the full userMaxN wheel.
                 // Unpinned indices fill with freqApps in order; leftover indices stay empty.
@@ -201,12 +210,13 @@ public enum WheelSlotResolver {
             }
 
         case .runningDockApps:
-            var seenRunning: Set<String> = []
+            var seenRunningKeys: Set<String> = []
             let filteredRunning: [AppRef] = runningBundleIDs.compactMap { rawID in
-                guard let id = normalizedBundleID(rawID),
-                      !blocklist.contains(id),
-                      !pinnedSet.contains(id),
-                      seenRunning.insert(id).inserted
+                guard let id = normalizedBundleID(rawID) else { return nil }
+                let key = id.lowercased()
+                guard !blocklistKeys.contains(key),
+                      !pinnedKeys.contains(key),
+                      seenRunningKeys.insert(key).inserted
                 else { return nil }
                 return appRef(id)
             }
@@ -265,8 +275,8 @@ public enum WheelSlotResolver {
                 frequencyProfile: frequencyProfile
             )
             usageOrder = (0..<displayN).sorted { lhs, rhs in
-                let lr = placed[lhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
-                let rr = placed[rhs].app.flatMap { frequencyRanking[$0.bundleID] } ?? Int.max
+                let lr = placed[lhs].app.flatMap { frequencyRanking[bundleIDKey($0.bundleID)] } ?? Int.max
+                let rr = placed[rhs].app.flatMap { frequencyRanking[bundleIDKey($0.bundleID)] } ?? Int.max
                 return lr == rr ? lhs < rhs : lr < rr
             }
         }
@@ -305,15 +315,20 @@ public enum WheelSlotResolver {
     ) -> [String: Int] {
         var ranking: [String: Int] = [:]
         ranking.reserveCapacity(max(topN.count, filteredRecords.count))
-        for (offset, app) in topN.enumerated() {
-            ranking[app.bundleID] = offset
+        var nextRank = 0
+        for app in topN {
+            let key = bundleIDKey(app.bundleID)
+            if ranking[key] == nil {
+                ranking[key] = nextRank
+                nextRank += 1
+            }
         }
         guard !filteredRecords.isEmpty else { return ranking }
 
         let activeRecords = HaloEngine.canonicalise(filteredRecords).filter { $0.activations > 0 }
-        guard activeRecords.count > ranking.count else { return ranking }
+        let remaining = activeRecords.filter { ranking[bundleIDKey($0.app.bundleID)] == nil }
+        guard !remaining.isEmpty else { return ranking }
 
-        let remaining = activeRecords.filter { ranking[$0.app.bundleID] == nil }
         let orderedRemaining: [UsageRecord]
         switch frequencyProfile {
         case .mruOnly:
@@ -337,10 +352,12 @@ public enum WheelSlotResolver {
             }
         }
 
-        var nextRank = topN.count
         for record in orderedRemaining {
-            ranking[record.app.bundleID] = nextRank
-            nextRank += 1
+            let key = bundleIDKey(record.app.bundleID)
+            if ranking[key] == nil {
+                ranking[key] = nextRank
+                nextRank += 1
+            }
         }
         return ranking
     }
@@ -398,15 +415,20 @@ public enum WheelSlotColorWarmupPolicy {
         identityOverrides: [String: IdentityColor],
         isCached: (String) -> Bool
     ) -> [String] {
-        var seen: Set<String> = []
+        let overrideKeys = Set(identityOverrides.keys.compactMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed.lowercased()
+        })
+        var seenKeys: Set<String> = []
         var missing: [String] = []
         for slot in snapshot.slots {
             guard let rawBundleID = slot.app?.bundleID else { continue }
             let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = bundleID.lowercased()
             guard !bundleID.isEmpty,
-                  identityOverrides[bundleID] == nil,
+                  !overrideKeys.contains(key),
                   !isCached(bundleID),
-                  seen.insert(bundleID).inserted
+                  seenKeys.insert(key).inserted
             else { continue }
             missing.append(bundleID)
         }
@@ -500,14 +522,14 @@ public enum WheelSlotNameWarmupPolicy {
         in snapshot: WheelSlotSnapshot,
         hasCachedName: (String) -> Bool
     ) -> [String] {
-        var seen: Set<String> = []
+        var seenKeys: Set<String> = []
         var missing: [String] = []
         for slot in snapshot.slots {
             guard let rawBundleID = slot.app?.bundleID else { continue }
             let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty,
                   !hasCachedName(bundleID),
-                  seen.insert(bundleID).inserted
+                  seenKeys.insert(bundleID.lowercased()).inserted
             else { continue }
             missing.append(bundleID)
         }

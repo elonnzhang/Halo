@@ -160,14 +160,14 @@ public struct BindingProfile: Codable, Identifiable, Sendable, Equatable {
 
     /// Launchable pinned bundle IDs visible on the active wheel: capped to
     /// `slotCount` (clamped to `4...12`), trimmed of whitespace/newlines,
-    /// omitting blank entries, and deduplicated in slot order.
+    /// omitting blank entries, and deduplicated case-insensitively in slot order.
     public var launchablePinnedBundleIDs: [String] {
         let limit = max(4, min(12, slotCount))
-        var seen: Set<String> = []
+        var seenKeys: Set<String> = []
         var result: [String] = []
         for raw in pinnedBundleIDs.prefix(limit) {
             guard let trimmed = Self.normalizedBundleID(raw),
-                  seen.insert(trimmed).inserted
+                  seenKeys.insert(trimmed.lowercased()).inserted
             else { continue }
             result.append(trimmed)
         }
@@ -235,33 +235,33 @@ extension BindingProfile {
 
         if clamped < pins.count {
             let remainingPins = Array(pins.prefix(clamped))
-            let visibleSet = Set(remainingPins.compactMap { $0 })
+            let visibleKeys = Set(remainingPins.compactMap { $0?.lowercased() })
             overflow = Self.normalizedOverflow(
                 overflowPinnedBundleIDs,
                 spilled: pins[clamped...].compactMap { $0 },
-                excluding: visibleSet
+                excludingKeys: visibleKeys
             )
             pins = remainingPins
         } else if clamped > pins.count {
             pins.append(contentsOf: Array(repeating: nil, count: clamped - pins.count))
-            var visibleSet = Set(pins.compactMap { $0 })
+            var visibleKeys = Set(pins.compactMap { $0?.lowercased() })
             var remaining: [String] = []
-            var remainingSet: Set<String> = []
+            var remainingKeys: Set<String> = []
             for raw in overflowPinnedBundleIDs {
-                guard let id = Self.normalizedBundleID(raw),
-                      !visibleSet.contains(id)
-                else { continue }
+                guard let id = Self.normalizedBundleID(raw) else { continue }
+                let key = id.lowercased()
+                guard !visibleKeys.contains(key) else { continue }
                 if let firstEmpty = pins.firstIndex(where: { $0 == nil }) {
                     pins[firstEmpty] = id
-                    visibleSet.insert(id)
-                } else if remainingSet.insert(id).inserted {
+                    visibleKeys.insert(key)
+                } else if remainingKeys.insert(key).inserted {
                     remaining.append(id)
                 }
             }
             overflow = remaining
         } else {
-            let visibleSet = Set(pins.compactMap { $0 })
-            overflow = Self.normalizedOverflow(overflowPinnedBundleIDs, excluding: visibleSet)
+            let visibleKeys = Set(pins.compactMap { $0?.lowercased() })
+            overflow = Self.normalizedOverflow(overflowPinnedBundleIDs, excludingKeys: visibleKeys)
         }
 
         copy.pinnedBundleIDs = pins
@@ -341,12 +341,12 @@ extension BindingProfile {
             remainingPins = normalizedPins
             spilled = []
         }
-        let visibleSet = Set(remainingPins.compactMap { $0 })
+        let visibleKeys = Set(remainingPins.compactMap { $0?.lowercased() })
         copy.pinnedBundleIDs = remainingPins
         copy.overflowPinnedBundleIDs = Self.normalizedOverflow(
             copy.overflowPinnedBundleIDs,
             spilled: spilled,
-            excluding: visibleSet
+            excludingKeys: visibleKeys
         )
         return copy
     }
@@ -358,9 +358,11 @@ extension BindingProfile {
     }
 
     private static func normalizedUniquePins(_ rawPins: [String?]) -> [String?] {
-        var seen: Set<String> = []
+        var seenKeys: Set<String> = []
         return rawPins.map { raw in
-            guard let id = normalizedBundleID(raw), seen.insert(id).inserted else { return nil }
+            guard let id = normalizedBundleID(raw),
+                  seenKeys.insert(id.lowercased()).inserted
+            else { return nil }
             return id
         }
     }
@@ -368,19 +370,23 @@ extension BindingProfile {
     private static func normalizedOverflow(
         _ rawOverflow: [String],
         spilled: [String] = [],
-        excluding visibleSet: Set<String>
+        excludingKeys visibleKeys: Set<String>
     ) -> [String] {
         var cleaned: [String] = []
-        var seen: Set<String> = []
+        var seenKeys: Set<String> = []
         for raw in rawOverflow {
-            guard let id = normalizedBundleID(raw),
-                  !visibleSet.contains(id),
-                  seen.insert(id).inserted
+            guard let id = normalizedBundleID(raw) else { continue }
+            let key = id.lowercased()
+            guard !visibleKeys.contains(key),
+                  seenKeys.insert(key).inserted
             else { continue }
             cleaned.append(id)
         }
         for id in spilled {
-            guard !visibleSet.contains(id), seen.insert(id).inserted else { continue }
+            let key = id.lowercased()
+            guard !visibleKeys.contains(key),
+                  seenKeys.insert(key).inserted
+            else { continue }
             cleaned.append(id)
         }
         return cleaned

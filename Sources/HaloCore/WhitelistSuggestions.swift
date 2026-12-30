@@ -51,14 +51,33 @@ public enum WhitelistSuggestions {
         result.reserveCapacity(existing.count + recommended.count)
         for raw in existing {
             let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            guard !id.isEmpty, seen.insert(id.lowercased()).inserted else { continue }
             result.append(id)
         }
         for raw in recommended {
             let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, seen.insert(id).inserted else { continue }
+            guard !id.isEmpty, seen.insert(id.lowercased()).inserted else { continue }
             result.append(id)
         }
         return result
+    }
+
+    /// Number of newly introduced bundle IDs (trimmed, case-insensitive) that
+    /// `merging(_:into:)` appends beyond what `existing` already covers.
+    /// Reliable even when `existing` contains legacy case-variant duplicates
+    /// that `merging(_:into:)` collapses.
+    public static func addedCount(merging recommended: [String], into existing: [String]) -> Int {
+        let existingKeys = Set(
+            existing.compactMap { raw -> String? in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed.lowercased()
+            }
+        )
+        let merged = merging(recommended, into: existing)
+        return merged.reduce(into: 0) { count, id in
+            if !existingKeys.contains(id.lowercased()) {
+                count += 1
+            }
+        }
     }
 }

@@ -29,7 +29,7 @@ extension AppPreferences {
             } else {
                 _whitelistDefaultsSnapshot = defaults.data(forKey: Keys.whitelist)
             }
-            _whitelistCache = (ordered: deduped, set: seen)
+            _whitelistCache = (ordered: deduped, set: Set(deduped.map { $0.lowercased() }))
         }
     }
 
@@ -39,7 +39,7 @@ extension AppPreferences {
     /// is trying to recover focus.
     public func isHaloSuppressed(forFrontmost bundleID: String?) -> Bool {
         guard let bundleID, let trimmed = normalizedBundleID(bundleID) else { return false }
-        return loadWhitelistCache().set.contains(trimmed)
+        return loadWhitelistCache().set.contains(trimmed.lowercased())
     }
 
     private func normalizedBundleID(_ raw: String) -> String? {
@@ -65,13 +65,22 @@ extension AppPreferences {
         } else {
             ordered = []
         }
-        let cache = (ordered: ordered, set: seen)
+        let cache = (ordered: ordered, set: Set(ordered.map { $0.lowercased() }))
         _whitelistCache = cache
         _whitelistDefaultsSnapshot = rawData
         return cache
     }
 
     // MARK: - Action bindings (Action Ring layer 2)
+
+    private func resolvedActionKey(for key: String, in map: [String: [HaloAction]]) -> String? {
+        if map[key] != nil {
+            return key
+        }
+        return map.keys.sorted().first { candidate in
+            candidate.caseInsensitiveCompare(key) == .orderedSame
+        }
+    }
 
     /// JSON-encoded map of bundleID → ordered list of HaloAction. Stored as
     /// a single Data blob so the existing `objectWillChange` plumbing fires
@@ -80,7 +89,9 @@ extension AppPreferences {
     /// `HaloAction.maxCustomChipsPerApp` entries.
     public func actions(forBundleID bundleID: String) -> [HaloAction] {
         guard let key = normalizedBundleID(bundleID) else { return [] }
-        return loadActionMap()[key] ?? []
+        let map = loadActionMap()
+        guard let resolvedKey = resolvedActionKey(for: key, in: map) else { return [] }
+        return map[resolvedKey] ?? []
     }
 
     /// All bundleIDs that currently have at least one bound action.
@@ -152,28 +163,34 @@ extension AppPreferences {
     @discardableResult
     public func updateAction(_ action: HaloAction, forBundleID bundleID: String) -> Bool {
         guard let key = normalizedBundleID(bundleID) else { return false }
-        var current = actions(forBundleID: key)
+        let map = loadActionMap()
+        let targetKey = resolvedActionKey(for: key, in: map) ?? key
+        var current = map[targetKey] ?? []
         guard let index = current.firstIndex(where: { $0.id == action.id }) else { return false }
         current[index] = action
-        setActions(current, forBundleID: key)
+        setActions(current, forBundleID: targetKey)
         return true
     }
 
     /// Convenience: replace the action at `index`. No-op when out of bounds.
     public func updateAction(_ action: HaloAction, at index: Int, forBundleID bundleID: String) {
         guard let key = normalizedBundleID(bundleID) else { return }
-        var current = actions(forBundleID: key)
+        let map = loadActionMap()
+        let targetKey = resolvedActionKey(for: key, in: map) ?? key
+        var current = map[targetKey] ?? []
         guard current.indices.contains(index) else { return }
         current[index] = action
-        setActions(current, forBundleID: key)
+        setActions(current, forBundleID: targetKey)
     }
 
     public func removeAction(at index: Int, forBundleID bundleID: String) {
         guard let key = normalizedBundleID(bundleID) else { return }
-        var current = actions(forBundleID: key)
+        let map = loadActionMap()
+        let targetKey = resolvedActionKey(for: key, in: map) ?? key
+        var current = map[targetKey] ?? []
         guard current.indices.contains(index) else { return }
         current.remove(at: index)
-        setActions(current, forBundleID: key)
+        setActions(current, forBundleID: targetKey)
     }
 
     /// Moves the action at `sourceIndex` so it ends up at `destinationIndex`
@@ -182,14 +199,16 @@ extension AppPreferences {
     /// when either index is out of bounds or both are equal.
     public func moveAction(from sourceIndex: Int, to destinationIndex: Int, forBundleID bundleID: String) {
         guard let key = normalizedBundleID(bundleID) else { return }
-        var current = actions(forBundleID: key)
+        let map = loadActionMap()
+        let targetKey = resolvedActionKey(for: key, in: map) ?? key
+        var current = map[targetKey] ?? []
         guard sourceIndex != destinationIndex,
               current.indices.contains(sourceIndex),
               current.indices.contains(destinationIndex)
         else { return }
         let moved = current.remove(at: sourceIndex)
         current.insert(moved, at: destinationIndex)
-        setActions(current, forBundleID: key)
+        setActions(current, forBundleID: targetKey)
     }
 
     /// Appends `action` to the bundle's list. Returns false without writing
@@ -198,10 +217,12 @@ extension AppPreferences {
     @discardableResult
     public func appendAction(_ action: HaloAction, forBundleID bundleID: String) -> Bool {
         guard let key = normalizedBundleID(bundleID) else { return false }
-        var current = actions(forBundleID: key)
+        let map = loadActionMap()
+        let targetKey = resolvedActionKey(for: key, in: map) ?? key
+        var current = map[targetKey] ?? []
         guard current.count < HaloAction.maxCustomChipsPerApp else { return false }
         current.append(action)
-        setActions(current, forBundleID: key)
+        setActions(current, forBundleID: targetKey)
         return true
     }
 
@@ -217,7 +238,9 @@ extension AppPreferences {
         copyLabel: (String) -> String = { "\($0) Copy" }
     ) -> HaloAction? {
         guard let key = normalizedBundleID(bundleID) else { return nil }
-        var current = actions(forBundleID: key)
+        let map = loadActionMap()
+        let targetKey = resolvedActionKey(for: key, in: map) ?? key
+        var current = map[targetKey] ?? []
         guard current.indices.contains(index), current.count < maxCount else { return nil }
         let original = current[index]
         let clone = HaloAction(
@@ -228,7 +251,7 @@ extension AppPreferences {
             sfSymbol: original.sfSymbol
         )
         current.insert(clone, at: index + 1)
-        setActions(current, forBundleID: key)
+        setActions(current, forBundleID: targetKey)
         return clone
     }
 
@@ -245,13 +268,15 @@ extension AppPreferences {
         capacity: Int = HaloAction.maxCustomChipsPerApp
     ) -> Bool {
         guard let key = normalizedBundleID(bundleID), capacity > 0 else { return false }
-        var current = actions(forBundleID: key)
+        let map = loadActionMap()
+        let targetKey = resolvedActionKey(for: key, in: map) ?? key
+        var current = map[targetKey] ?? []
         guard current.count < capacity,
               !current.contains(where: { $0.id == action.id })
         else { return false }
         let clampedIndex = max(0, min(index, current.count))
         current.insert(action, at: clampedIndex)
-        setActions(current, forBundleID: key)
+        setActions(current, forBundleID: targetKey)
         return true
     }
 
@@ -267,7 +292,9 @@ extension AppPreferences {
         capacity: Int = HaloAction.maxCustomChipsPerApp
     ) -> Bool {
         guard let key = normalizedBundleID(bundleID), !actions.isEmpty, capacity > 0 else { return false }
-        var current = self.actions(forBundleID: key)
+        let map = loadActionMap()
+        let targetKey = resolvedActionKey(for: key, in: map) ?? key
+        var current = map[targetKey] ?? []
         guard current.count < capacity else { return false }
         var existingIDs = Set(current.map(\.id))
         let initialCount = current.count
@@ -277,7 +304,7 @@ extension AppPreferences {
             }
         }
         guard current.count > initialCount else { return false }
-        setActions(current, forBundleID: key)
+        setActions(current, forBundleID: targetKey)
         return true
     }
 

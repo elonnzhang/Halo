@@ -92,9 +92,10 @@ public enum MenuBarFocusPresentation {
 /// Whitelist edit applied by the menu bar's focus-app toggle.
 public enum MenuBarWhitelist {
     /// Trims `bundleID`, ignoring blank/whitespace-only inputs. Removes every
-    /// entry matching the trimmed value (even if padded in `list`), otherwise
-    /// appends the trimmed value. Applying it twice restores the original list
-    /// (modulo duplicates of `bundleID`, which storage dedupes anyway).
+    /// entry matching the trimmed value case-insensitively (even if padded in
+    /// `list`), otherwise appends the trimmed value. Applying it twice restores
+    /// the original list (modulo duplicates of `bundleID`, which storage dedupes
+    /// anyway).
     public static func toggling(_ bundleID: String,
                                 in list: [String]) -> (list: [String], isSuppressed: Bool)
     {
@@ -102,8 +103,12 @@ public enum MenuBarWhitelist {
         guard !trimmed.isEmpty else {
             return (list, false)
         }
-        if list.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed }) {
-            return (list.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines) != trimmed }, false)
+        let matches: (String) -> Bool = {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+        if list.contains(where: matches) {
+            return (list.filter { !matches($0) }, false)
         }
         return (list + [trimmed], true)
     }

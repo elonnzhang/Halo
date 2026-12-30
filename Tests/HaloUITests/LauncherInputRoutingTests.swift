@@ -117,7 +117,7 @@ final class LauncherInputRoutingTests: XCTestCase {
 
     func test_summonGate_evaluate_allowsNilBlankAndNonWhitelistedFrontmost() {
         let whitelist: Set<String> = ["com.microsoft.VSCode"]
-        for frontmost: String? in [nil, "", "   ", "\t\n", "com.apple.Safari", "com.microsoft.vscode"] {
+        for frontmost: String? in [nil, "", "   ", "\t\n", "com.apple.Safari", "com.apple.Notes"] {
             XCTAssertEqual(
                 LauncherSummonGate.evaluate(
                     hasModalWindow: false,
@@ -131,6 +131,18 @@ final class LauncherInputRoutingTests: XCTestCase {
                 "Expected .allow for frontmost \(String(describing: frontmost))"
             )
         }
+        XCTAssertEqual(
+            LauncherSummonGate.evaluate(
+                hasModalWindow: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                frontmostBundleID: "com.microsoft.vscode",
+                selfBundleID: "com.halo.launcher",
+                whitelist: whitelist
+            ),
+            .suppressWhitelisted(bundleID: "com.microsoft.vscode"),
+            "Expected case-insensitive whitelist match for frontmost com.microsoft.vscode"
+        )
     }
 
     func test_summonGate_suppressesSilentlyWhileCapturingHotkeyAndPreservesDefaultFalse() {

@@ -236,18 +236,19 @@ extension AppPreferences {
                 let sanitizedPins = pinNormalized.pinnedBundleIDs
                 let sanitizedOverflow = pinNormalized.overflowPinnedBundleIDs
                 var sanitizedOverrides: [String: IdentityColor] = [:]
+                var seenOverrideKeys: Set<String> = []
                 for key in ProfileTransfer.canonicalFirstKeys(in: profile.identityOverrides) {
                     let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty,
-                          sanitizedOverrides[trimmed] == nil,
+                          seenOverrideKeys.insert(trimmed.lowercased()).inserted,
                           let color = profile.identityOverrides[key]
                     else { continue }
                     sanitizedOverrides[trimmed] = color.sanitized()
                 }
-                var seenTriggers: Set<String> = []
+                var seenTriggerKeys: Set<String> = []
                 let sanitizedTriggers: [String] = profile.triggerBundleIDs.compactMap { raw in
                     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty, seenTriggers.insert(trimmed).inserted else { return nil }
+                    guard !trimmed.isEmpty, seenTriggerKeys.insert(trimmed.lowercased()).inserted else { return nil }
                     return trimmed
                 }
                 let resolvedID: UUID
@@ -679,14 +680,13 @@ extension AppPreferences {
         _ bundleID: String,
         excluding profileID: UUID
     ) -> [String] {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+        guard let targetKey = Self.normalizedBundleIDKey(bundleID) else { return [] }
         loadProfilesIfNeeded()
         return _profiles
             .filter { profile in
                 profile.id != profileID
                     && profile.triggerBundleIDs.contains {
-                        $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                        Self.normalizedBundleIDKey($0) == targetKey
                     }
             }
             .map(\.name)
@@ -697,8 +697,8 @@ extension AppPreferences {
     /// 1-app-to-1-profile invariant by moving `bundleID` out of any
     /// other profile that previously claimed it.
     public func addTriggerApp(_ bundleID: String, to profileID: UUID) {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return }
+        let targetKey = trimmed.lowercased()
         var boundProfileName: String?
         mutateProfiles { profiles in
             guard let targetIdx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
@@ -706,14 +706,14 @@ extension AppPreferences {
             for idx in profiles.indices where idx != targetIdx {
                 let beforeCount = profiles[idx].triggerBundleIDs.count
                 profiles[idx].triggerBundleIDs.removeAll {
-                    $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                    Self.normalizedBundleIDKey($0) == targetKey
                 }
                 if profiles[idx].triggerBundleIDs.count != beforeCount {
                     changed = true
                 }
             }
             if !profiles[targetIdx].triggerBundleIDs.contains(where: {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                Self.normalizedBundleIDKey($0) == targetKey
             }) {
                 profiles[targetIdx].triggerBundleIDs.append(trimmed)
                 changed = true
@@ -729,14 +729,14 @@ extension AppPreferences {
 
     /// Remove `bundleID` from `profileID`'s auto-switch trigger list.
     public func removeTriggerApp(_ bundleID: String, from profileID: UUID) {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return }
+        let targetKey = trimmed.lowercased()
         var removedProfileName: String?
         mutateProfiles { profiles in
             guard let targetIdx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
             let beforeCount = profiles[targetIdx].triggerBundleIDs.count
             profiles[targetIdx].triggerBundleIDs.removeAll {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+                Self.normalizedBundleIDKey($0) == targetKey
             }
             guard profiles[targetIdx].triggerBundleIDs.count != beforeCount else { return false }
             removedProfileName = profiles[targetIdx].name
@@ -751,13 +751,14 @@ extension AppPreferences {
     /// (trimmed, deduped in order) while removing any of those bundle IDs
     /// from other profiles so 1 app never triggers multiple profiles.
     public func setTriggerApps(_ bundleIDs: [String], for profileID: UUID) {
-        var seen: Set<String> = []
+        var seenKeys: Set<String> = []
         let cleaned = bundleIDs.compactMap { raw -> String? in
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { return nil }
+            guard let trimmed = Self.normalizedBundleID(raw),
+                  seenKeys.insert(trimmed.lowercased()).inserted
+            else { return nil }
             return trimmed
         }
-        let claimed = Set(cleaned)
+        let claimedKeys = seenKeys
 
         mutateProfiles { profiles in
             guard let targetIdx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
@@ -765,7 +766,8 @@ extension AppPreferences {
             for idx in profiles.indices where idx != targetIdx {
                 let beforeCount = profiles[idx].triggerBundleIDs.count
                 profiles[idx].triggerBundleIDs.removeAll {
-                    claimed.contains($0.trimmingCharacters(in: .whitespacesAndNewlines))
+                    guard let key = Self.normalizedBundleIDKey($0) else { return false }
+                    return claimedKeys.contains(key)
                 }
                 if profiles[idx].triggerBundleIDs.count != beforeCount {
                     changed = true
@@ -810,12 +812,13 @@ extension AppPreferences {
     @discardableResult
     public func removeOverflowPinnedBundleID(_ bundleID: String, for profileID: UUID) -> Bool {
         guard let normalized = Self.normalizedBundleID(bundleID) else { return false }
+        let targetKey = normalized.lowercased()
         var removedProfileName: String?
         mutateProfiles { profiles in
             guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
             let beforeCount = profiles[idx].overflowPinnedBundleIDs.count
             profiles[idx].overflowPinnedBundleIDs.removeAll {
-                Self.normalizedBundleID($0) == normalized
+                Self.normalizedBundleIDKey($0) == targetKey
             }
             guard profiles[idx].overflowPinnedBundleIDs.count != beforeCount else { return false }
             removedProfileName = profiles[idx].name
@@ -843,10 +846,7 @@ extension AppPreferences {
         guard let idx = _profiles.firstIndex(where: { $0.id == profileID }) else { return }
         let n = max(4, min(12, _profiles[idx].slotCount))
         guard (0..<n).contains(slot) else { return }
-        let normalized: String? = id.flatMap { raw in
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
+        let normalized = Self.normalizedBundleID(id)
         var profile = _profiles[idx]
         // Realign before the mutation in case the array drifted
         // from the profile's `slotCount`.
@@ -854,13 +854,14 @@ extension AppPreferences {
             profile = profile.resizing(slotCount: n)
         }
         if let normalized {
+            let targetKey = normalized.lowercased()
             for index in profile.pinnedBundleIDs.indices where index != slot {
-                if profile.pinnedBundleIDs[index]?.trimmingCharacters(in: .whitespacesAndNewlines) == normalized {
+                if Self.normalizedBundleIDKey(profile.pinnedBundleIDs[index]) == targetKey {
                     profile.pinnedBundleIDs[index] = nil
                 }
             }
             profile.overflowPinnedBundleIDs.removeAll {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines) == normalized
+                Self.normalizedBundleIDKey($0) == targetKey
             }
         }
         profile.pinnedBundleIDs[slot] = normalized
@@ -943,12 +944,12 @@ extension AppPreferences {
     /// pinned slot (including any unaligned trailing slot before resize) or
     /// in the overflow list.
     public func isPinnedInActiveProfile(_ bundleID: String) -> Bool {
-        guard let trimmed = Self.normalizedBundleID(bundleID) else { return false }
+        guard let targetKey = Self.normalizedBundleIDKey(bundleID) else { return false }
         let profile = activeProfile
         return profile.pinnedBundleIDs.contains {
-            Self.normalizedBundleID($0) == trimmed
+            Self.normalizedBundleIDKey($0) == targetKey
         } || profile.overflowPinnedBundleIDs.contains {
-            Self.normalizedBundleID($0) == trimmed
+            Self.normalizedBundleIDKey($0) == targetKey
         }
     }
 
@@ -965,22 +966,23 @@ extension AppPreferences {
     ) -> PinToggleOutcome {
         guard activeProfile.slotSource != .runningDockApps else { return .unsupportedSlotSource }
         guard let trimmed = Self.normalizedBundleID(bundleID) else { return .unpinned }
+        let targetKey = trimmed.lowercased()
         let n = slotCount
         objectWillChange.send()
         var outcome = PinToggleOutcome.unpinned
         updateActiveProfile { profile in
             profile = profile.resizing(slotCount: n)
             let wasPinned = profile.pinnedBundleIDs.contains {
-                Self.normalizedBundleID($0) == trimmed
+                Self.normalizedBundleIDKey($0) == targetKey
             } || profile.overflowPinnedBundleIDs.contains {
-                Self.normalizedBundleID($0) == trimmed
+                Self.normalizedBundleIDKey($0) == targetKey
             }
             if wasPinned {
                 profile.pinnedBundleIDs = profile.pinnedBundleIDs.map {
-                    Self.normalizedBundleID($0) == trimmed ? nil : $0
+                    Self.normalizedBundleIDKey($0) == targetKey ? nil : $0
                 }
                 profile.overflowPinnedBundleIDs.removeAll {
-                    Self.normalizedBundleID($0) == trimmed
+                    Self.normalizedBundleIDKey($0) == targetKey
                 }
                 outcome = .unpinned
             } else if let preferred = preferredSlot,
@@ -1008,11 +1010,24 @@ extension AppPreferences {
 
     /// Return the identity color override for `bundleID` in a specific profile,
     /// or `nil` when `profileID` does not exist or `bundleID` is blank.
+    /// Checks exact trimmed key first, then falls back deterministically to a
+    /// case-insensitive trimmed match.
     public func identityOverride(for bundleID: String, in profileID: UUID) -> IdentityColor? {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return nil }
         loadProfilesIfNeeded()
-        return _profiles.first(where: { $0.id == profileID })?.identityOverrides[trimmed]
+        guard let overrides = _profiles.first(where: { $0.id == profileID })?.identityOverrides else {
+            return nil
+        }
+        if let exact = overrides[trimmed] {
+            return exact
+        }
+        let targetKey = trimmed.lowercased()
+        for key in ProfileTransfer.canonicalFirstKeys(in: overrides) {
+            if Self.normalizedBundleIDKey(key) == targetKey {
+                return overrides[key]
+            }
+        }
+        return nil
     }
 
     public func setIdentityOverride(_ color: IdentityColor?, for bundleID: String) {
@@ -1024,18 +1039,33 @@ extension AppPreferences {
     /// profile if they differ. Strict no-op when `profileID` does not exist,
     /// `bundleID` is blank, or the sanitized override is unchanged.
     public func setIdentityOverride(_ color: IdentityColor?, for bundleID: String, in profileID: UUID) {
-        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let trimmed = Self.normalizedBundleID(bundleID) else { return }
+        let targetKey = trimmed.lowercased()
         let sanitized = color?.sanitized()
         mutateProfiles { profiles in
             guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { return false }
-            guard profiles[idx].identityOverrides[trimmed] != sanitized else { return false }
-            if let sanitized = sanitized {
-                profiles[idx].identityOverrides[trimmed] = sanitized
-            } else {
-                profiles[idx].identityOverrides.removeValue(forKey: trimmed)
+            let matchingKeys = profiles[idx].identityOverrides.keys.filter {
+                Self.normalizedBundleIDKey($0) == targetKey
             }
-            return true
+            if let sanitized {
+                if matchingKeys.count == 1,
+                   let existingKey = matchingKeys.first,
+                   existingKey == existingKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                   profiles[idx].identityOverrides[existingKey] == sanitized {
+                    return false
+                }
+                for key in matchingKeys {
+                    profiles[idx].identityOverrides.removeValue(forKey: key)
+                }
+                profiles[idx].identityOverrides[trimmed] = sanitized
+                return true
+            } else {
+                guard !matchingKeys.isEmpty else { return false }
+                for key in matchingKeys {
+                    profiles[idx].identityOverrides.removeValue(forKey: key)
+                }
+                return true
+            }
         }
     }
 
@@ -1078,5 +1108,9 @@ extension AppPreferences {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func normalizedBundleIDKey(_ raw: String?) -> String? {
+        normalizedBundleID(raw)?.lowercased()
     }
 }

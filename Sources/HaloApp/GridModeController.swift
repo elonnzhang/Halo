@@ -386,7 +386,7 @@ final class GridModeController {
             isTerminated: false,
             processIdentifier: 1
         ) != nil {
-            let suppressFormat = prefs.whitelistedBundleIDs.contains(app.bundleID)
+            let suppressFormat = prefs.isHaloSuppressed(forFrontmost: app.bundleID)
                 ? NSLocalizedString("Resume Halo in %@", comment: "Menu bar: remove the frontmost app from the whitelist")
                 : NSLocalizedString("Suppress Halo in %@", comment: "Menu bar: add the frontmost app to the whitelist")
             menu.addItem(ClosureMenuItem(title: String(format: suppressFormat, app.name)) { [weak self] in
