@@ -719,7 +719,9 @@ public enum DiagnosticLogParser {
         let fractional = makeFractionalISOFormatter()
         let fallback = makeBasicISOFormatter()
 
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
         let rawLines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
 
         var entries: [DiagnosticLogEntry] = []

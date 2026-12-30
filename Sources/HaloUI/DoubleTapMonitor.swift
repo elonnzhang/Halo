@@ -23,10 +23,28 @@ public final class DoubleTapMonitor {
     public var onTriggered: (() -> Void)?
     public var onReleased: (() -> Void)?
 
+    internal static let defaultGap: TimeInterval = 0.30
+    internal static let validGapRange: ClosedRange<TimeInterval> = 0.05...2.0
+
+    /// Clamps `raw` into `validGapRange` (`0.05...2.0`), falling back to
+    /// `defaultGap` (`0.30`) for `NaN` so malformed persisted preferences or
+    /// programmatic mutations never disable expiration or arm infinite windows.
+    internal static func sanitizedGap(_ raw: TimeInterval) -> TimeInterval {
+        guard !raw.isNaN else { return defaultGap }
+        return min(max(raw, validGapRange.lowerBound), validGapRange.upperBound)
+    }
+
     /// Max delay between releasing the first tap and pressing the
     /// second. Mutable at runtime so Settings changes take effect
     /// without rebuilding the monitor.
-    public var gap: TimeInterval
+    public var gap: TimeInterval {
+        didSet {
+            let clean = Self.sanitizedGap(gap)
+            if clean != gap {
+                gap = clean
+            }
+        }
+    }
 
     /// Which physical key/button this monitor watches. Changing it
     /// resets the state machine so a half-completed tap on the old
@@ -75,7 +93,7 @@ public final class DoubleTapMonitor {
 
     public init(trigger: DoubleTapTrigger, gap: TimeInterval) {
         self.trigger = trigger
-        self.gap = gap
+        self.gap = Self.sanitizedGap(gap)
     }
 
     private struct TimerHandle: @unchecked Sendable {
@@ -251,6 +269,7 @@ public final class DoubleTapMonitor {
     /// Visible internally so HaloUITests can drive transitions with
     /// synthetic (matchedDown, otherPresent) inputs + clock stamps.
     func tickKeyboard(matchedKeyDown: Bool, otherModifiersPresent: Bool, at now: Date) {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { return }
         let onlyMatched = matchedKeyDown && !otherModifiersPresent
 
         switch state {
@@ -270,7 +289,7 @@ public final class DoubleTapMonitor {
                 return
             }
             let held = now.timeIntervalSince(since)
-            if held < 0 {
+            if !held.isFinite || held < 0 {
                 state = onlyMatched ? .firstDown(since: now) : .idle
                 return
             }
@@ -281,7 +300,7 @@ public final class DoubleTapMonitor {
             }
         case .firstReleased(let at):
             let elapsed = now.timeIntervalSince(at)
-            if elapsed < 0 || elapsed > gap {
+            if !elapsed.isFinite || elapsed < 0 || elapsed > gap {
                 if onlyMatched {
                     state = .firstDown(since: now)
                 } else if matchedKeyDown {
@@ -322,6 +341,7 @@ public final class DoubleTapMonitor {
     /// Internal entry for tests; the real Timer feeds the polled
     /// `CGEventSource.buttonState(.combinedSessionState, button: .center)` result.
     func tickMouse(pressed: Bool, at now: Date) {
+        guard now.timeIntervalSinceReferenceDate.isFinite else { return }
         switch state {
         case .idle:
             if pressed { state = .firstDown(since: now) }
@@ -329,7 +349,7 @@ public final class DoubleTapMonitor {
             if !pressed { state = .idle }
         case .firstDown(let since):
             let held = now.timeIntervalSince(since)
-            if held < 0 {
+            if !held.isFinite || held < 0 {
                 state = pressed ? .firstDown(since: now) : .idle
                 return
             }
@@ -340,7 +360,7 @@ public final class DoubleTapMonitor {
             }
         case .firstReleased(let at):
             let elapsed = now.timeIntervalSince(at)
-            if elapsed < 0 || elapsed > gap {
+            if !elapsed.isFinite || elapsed < 0 || elapsed > gap {
                 state = pressed ? .firstDown(since: now) : .idle
                 return
             }

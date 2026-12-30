@@ -1081,13 +1081,31 @@ public final class HoneycombLensModel: ObservableObject {
     /// when Reduce Motion becomes active mid-flight (zero `@Published` writes
     /// so it stays safe to call inside `advance(dt:)`).
     private func settleActiveMotionForReduceMotion() {
+        cancelActivePinchIdle()
+        isPinching = false
+
         if let zTarget = zoomTarget {
-            applyZoom(zTarget, anchorOffset: zoomAnchorOffset)
-            zoomTarget = nil
-            zoomVelocity = 0
+            let rawTarget = zTarget.isFinite ? zTarget : (zoom.isFinite ? zoom : 1.0)
+            let settled = min(max(rawTarget, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
+            if zoom.isFinite && zoom > 0 {
+                applyZoom(settled, anchorOffset: zoomAnchorOffset)
+            }
+            if zoom != settled {
+                zoom = settled
+            }
+        } else if !zoom.isFinite {
+            zoom = 1.0
+        } else if zoom < HoneycombLensGeometry.minZoom || zoom > HoneycombLensGeometry.maxZoom {
+            zoom = min(max(zoom, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
         }
+        zoomTarget = nil
+        zoomVelocity = 0
+        zoomAnchorOffset = .zero
+        rawPinchZoom = zoom
+        noteZoomOverscrollIfNeeded()
+
         if let target = panTarget {
-            at = target
+            at = cells.isEmpty ? target : HoneycombLensGeometry.clamp(target, to: bounds)
             cancelPanMotion()
         } else if isCoasting {
             at = HoneycombLensGeometry.clamp(at, to: bounds)

@@ -177,6 +177,144 @@ final class ArcWindowHoverCommitTests: XCTestCase {
         }
     }
 
+    func test_arcWindowShelfLayout_windowIndex_hitsInclusiveEdgesAndRejectsJustOutside() {
+        let layout = RadialGeometry.liveRingLayout(slotCount: 8)
+        let canvasDiameter = layout.totalDiameter
+        let half = canvasDiameter / 2
+
+        let boundsCases: [(label: String, bounds: CGRect?)] = [
+            ("unclipped", nil),
+            (
+                "topRightClipped",
+                CGRect(x: -half, y: -half + 140, width: canvasDiameter - 150, height: canvasDiameter - 140)
+            ),
+            (
+                "bottomLeftClipped",
+                CGRect(x: -half + 150, y: -half, width: canvasDiameter - 150, height: canvasDiameter - 140)
+            ),
+        ]
+
+        for boundsCase in boundsCases {
+            for slot in [0, 2, 4, 6] {
+                let slotAngle = layout.bearingRadians(forSlot: slot)
+                let chipCenters = (0..<4).map {
+                    ActionArcGeometry.chipCenter(
+                        chipIndex: $0,
+                        slotIndex: slot,
+                        layout: layout,
+                        chipCount: 4
+                    )
+                }
+
+                for windowCount in 2...5 {
+                    let shelf = ArcWindowShelfLayout.resolve(
+                        slotAngle: slotAngle,
+                        windowCount: windowCount,
+                        canvasDiameter: canvasDiameter,
+                        visibleBounds: boundsCase.bounds,
+                        discRadius: layout.visibleOuterRadius,
+                        chipCenters: chipCenters
+                    )
+                    let rects = ArcWindowShelfLayout.capsuleRects(for: shelf, windowCount: windowCount)
+                    let context = "bounds=\(boundsCase.label) slot=\(slot) count=\(windowCount)"
+                    XCTAssertEqual(rects.count, windowCount, context)
+
+                    for (index, rect) in rects.enumerated() {
+                        // All 4 corners + all 4 edge midpoints (including maxX and maxY) must hit inclusively.
+                        let inclusivePoints: [(String, CGPoint)] = [
+                            ("minX,minY", CGPoint(x: rect.minX, y: rect.minY)),
+                            ("maxX,minY", CGPoint(x: rect.maxX, y: rect.minY)),
+                            ("minX,maxY", CGPoint(x: rect.minX, y: rect.maxY)),
+                            ("maxX,maxY", CGPoint(x: rect.maxX, y: rect.maxY)),
+                            ("minX,midY", CGPoint(x: rect.minX, y: rect.midY)),
+                            ("maxX,midY", CGPoint(x: rect.maxX, y: rect.midY)),
+                            ("midX,minY", CGPoint(x: rect.midX, y: rect.minY)),
+                            ("midX,maxY", CGPoint(x: rect.midX, y: rect.maxY)),
+                        ]
+                        for (edgeLabel, pt) in inclusivePoints {
+                            let hit = ArcWindowShelfLayout.windowIndex(
+                                forCenteredPoint: pt,
+                                slotAngle: slotAngle,
+                                windowCount: windowCount,
+                                canvasDiameter: canvasDiameter,
+                                visibleBounds: boundsCase.bounds,
+                                discRadius: layout.visibleOuterRadius,
+                                chipCenters: chipCenters
+                            )
+                            XCTAssertEqual(hit, index, "\(context) capsule=\(index) edge=\(edgeLabel)")
+                        }
+
+                        // 0.01 pt outside any edge must return nil.
+                        let epsilon: CGFloat = 0.01
+                        let outsidePoints: [(String, CGPoint)] = [
+                            ("left", CGPoint(x: rect.minX - epsilon, y: rect.midY)),
+                            ("right", CGPoint(x: rect.maxX + epsilon, y: rect.midY)),
+                            ("bottom", CGPoint(x: rect.midX, y: rect.minY - epsilon)),
+                            ("top", CGPoint(x: rect.midX, y: rect.maxY + epsilon)),
+                            ("topRightOutside", CGPoint(x: rect.maxX + epsilon, y: rect.maxY + epsilon)),
+                        ]
+                        for (outLabel, pt) in outsidePoints {
+                            let hit = ArcWindowShelfLayout.windowIndex(
+                                forCenteredPoint: pt,
+                                slotAngle: slotAngle,
+                                windowCount: windowCount,
+                                canvasDiameter: canvasDiameter,
+                                visibleBounds: boundsCase.bounds,
+                                discRadius: layout.visibleOuterRadius,
+                                chipCenters: chipCenters
+                            )
+                            XCTAssertNil(hit, "\(context) capsule=\(index) outside=\(outLabel)")
+                        }
+
+                        // Points inside the capsuleSpacing gap between adjacent capsules must return nil.
+                        if index + 1 < rects.count {
+                            let nextRect = rects[index + 1]
+                            let gapPoints = [
+                                CGPoint(x: rect.midX, y: rect.minY - epsilon),
+                                CGPoint(x: rect.midX, y: (rect.minY + nextRect.maxY) / 2),
+                                CGPoint(x: rect.midX, y: nextRect.maxY + epsilon),
+                            ]
+                            for gapPt in gapPoints {
+                                let hit = ArcWindowShelfLayout.windowIndex(
+                                    forCenteredPoint: gapPt,
+                                    slotAngle: slotAngle,
+                                    windowCount: windowCount,
+                                    canvasDiameter: canvasDiameter,
+                                    visibleBounds: boundsCase.bounds,
+                                    discRadius: layout.visibleOuterRadius,
+                                    chipCenters: chipCenters
+                                )
+                                XCTAssertNil(hit, "\(context) gap between \(index) and \(index + 1)")
+                            }
+                        }
+                    }
+
+                    // Non-finite points always return nil.
+                    let nonFinitePoints = [
+                        CGPoint(x: .nan, y: rects[0].midY),
+                        CGPoint(x: rects[0].midX, y: .nan),
+                        CGPoint(x: .infinity, y: rects[0].midY),
+                        CGPoint(x: rects[0].midX, y: -.infinity),
+                    ]
+                    for badPt in nonFinitePoints {
+                        XCTAssertNil(
+                            ArcWindowShelfLayout.windowIndex(
+                                forCenteredPoint: badPt,
+                                slotAngle: slotAngle,
+                                windowCount: windowCount,
+                                canvasDiameter: canvasDiameter,
+                                visibleBounds: boundsCase.bounds,
+                                discRadius: layout.visibleOuterRadius,
+                                chipCenters: chipCenters
+                            ),
+                            "\(context) nonFinite=\(badPt)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - 2. HaloState pointer hover, keyboard focus, and chip mutual exclusion
 
     func test_haloState_updateArcPointer_setsAndClearsArcHoverWindowIndex_mutuallyExclusiveWithChipAndKeyboard() {

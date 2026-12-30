@@ -1266,7 +1266,7 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
             chipCenters: chipCenters
         )
         let rects = capsuleRects(for: shelf, windowCount: displayed)
-        return rects.firstIndex { $0.contains(point) }
+        return rects.firstIndex { RadialPanelFrame.containsInclusive($0, point: point) }
     }
 }
 

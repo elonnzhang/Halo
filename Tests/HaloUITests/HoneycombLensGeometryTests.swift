@@ -3283,4 +3283,193 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertFalse(lens.needsDisplayTick)
         lens.stop()
     }
+
+    // MARK: - Batch 396 / Wave-183: Mid-flight Reduce Motion settlement in advance(dt:)
+
+    func testReduceMotionToggledMidFlightSettlesOverscrolledPinchAndSyncsZoomState() {
+        let ids = (0..<19).map { "app.\($0)" }
+
+        // 1. Overscrolled (> maxZoom) pinch + active entry bloom, then Reduce Motion enabled mid-flight.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            lens.sync(ids: ids, metrics: m)
+            let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+            lens.magnify(by: 1.5, phase: .began, anchorOffset: CGSize(width: 180, height: -90))
+            lens.startEntryBloom(reduceMotion: false)
+            XCTAssertTrue(lens.isPinching)
+            XCTAssertGreaterThan(lens.zoom, HoneycombLensGeometry.maxZoom)
+            XCTAssertGreaterThan(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom)
+            XCTAssertTrue(lens.isZoomOverscrolled)
+            XCTAssertTrue(lens.hasActiveAnimation)
+
+            var publishedWrites = 0
+            let cancellable = lens.objectWillChange.sink { _ in
+                publishedWrites += 1
+            }
+            defer { cancellable.cancel() }
+
+            lens.reduceMotionOverride = true
+            let stillActive = lens.advance(dt: 1.0 / 60.0)
+            XCTAssertFalse(stillActive)
+            XCTAssertEqual(publishedWrites, 0, "settleActiveMotionForReduceMotion must perform zero @Published writes")
+            XCTAssertFalse(lens.isPinching)
+            XCTAssertEqual(lens.zoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertEqual(lens.zoomAnchorOffset, .zero)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+            XCTAssertFalse(lens.isPanOverscrolled)
+            XCTAssertEqual(lens.at, HoneycombLensGeometry.clamp(lens.at, to: bounds))
+            XCTAssertEqual(lens.entryProgress, 1, accuracy: 0.0001)
+            XCTAssertFalse(lens.hasActiveAnimation)
+
+            // Subsequent pinch must start cleanly from settled maxZoom with zero jump.
+            lens.magnify(by: -0.1, phase: .began)
+            let expectedNext = HoneycombLensGeometry.maxZoom * 0.9
+            XCTAssertEqual(lens.zoom, expectedNext, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, expectedNext, accuracy: 0.0001)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+            lens.magnify(by: 0, phase: .ended)
+            lens.stop()
+        }
+
+        // 2. Underscrolled (< minZoom) pinch + active entry bloom, then Reduce Motion enabled mid-flight.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            lens.sync(ids: ids, metrics: m)
+            let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+            lens.magnify(by: -0.9, phase: .began, anchorOffset: CGSize(width: -180, height: 90))
+            lens.startEntryBloom(reduceMotion: false)
+            XCTAssertTrue(lens.isPinching)
+            XCTAssertLessThan(lens.zoom, HoneycombLensGeometry.minZoom)
+            XCTAssertLessThan(lens.rawPinchZoom, HoneycombLensGeometry.minZoom)
+            XCTAssertTrue(lens.isZoomOverscrolled)
+            XCTAssertTrue(lens.hasActiveAnimation)
+
+            var publishedWrites = 0
+            let cancellable = lens.objectWillChange.sink { _ in
+                publishedWrites += 1
+            }
+            defer { cancellable.cancel() }
+
+            lens.reduceMotionOverride = true
+            let stillActive = lens.advance(dt: 1.0 / 60.0)
+            XCTAssertFalse(stillActive)
+            XCTAssertEqual(publishedWrites, 0, "settleActiveMotionForReduceMotion must perform zero @Published writes")
+            XCTAssertFalse(lens.isPinching)
+            XCTAssertEqual(lens.zoom, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, HoneycombLensGeometry.minZoom, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertEqual(lens.zoomAnchorOffset, .zero)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+            XCTAssertFalse(lens.isPanOverscrolled)
+            XCTAssertEqual(lens.at, HoneycombLensGeometry.clamp(lens.at, to: bounds))
+            XCTAssertEqual(lens.entryProgress, 1, accuracy: 0.0001)
+            XCTAssertFalse(lens.hasActiveAnimation)
+
+            // Subsequent pinch starts cleanly from settled minZoom without jumping.
+            lens.magnify(by: 0.2, phase: .began)
+            let expectedNext = HoneycombLensGeometry.minZoom * 1.2
+            XCTAssertEqual(lens.zoom, expectedNext, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, expectedNext, accuracy: 0.0001)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+            lens.magnify(by: 0, phase: .ended)
+            lens.stop()
+        }
+    }
+
+    func testReduceMotionToggledMidFlightClampsOutOfRangeAndNonFiniteZoomTargets() {
+        let ids = (0..<19).map { "app.\($0)" }
+        let anchor = CGSize(width: 220, height: -140)
+
+        // 1. Finite out-of-range zoom targets clamp to [minZoom, maxZoom].
+        let outOfRangeCases: [(injected: CGFloat, expected: CGFloat)] = [
+            (5.0, HoneycombLensGeometry.maxZoom),
+            (0.1, HoneycombLensGeometry.minZoom),
+        ]
+        for c in outOfRangeCases {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            lens.sync(ids: ids, metrics: m)
+            let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+            lens.zoomBy(factor: 1.2, anchorOffset: anchor)
+            XCTAssertEqual(lens.zoomAnchorOffset, anchor)
+            lens._setZoomTargetForTests(c.injected)
+
+            var publishedWrites = 0
+            let cancellable = lens.objectWillChange.sink { _ in
+                publishedWrites += 1
+            }
+
+            lens.reduceMotionOverride = true
+            let stillActive = lens.advance(dt: 1.0 / 60.0)
+            cancellable.cancel()
+
+            XCTAssertFalse(stillActive)
+            XCTAssertEqual(publishedWrites, 0)
+            XCTAssertTrue(lens.zoom.isFinite)
+            XCTAssertTrue(lens.rawPinchZoom.isFinite)
+            XCTAssertEqual(lens.zoom, c.expected, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, c.expected, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertEqual(lens.zoomAnchorOffset, .zero)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+            XCTAssertFalse(lens.isPanOverscrolled)
+            XCTAssertTrue(lens.at.x.isFinite && lens.at.y.isFinite)
+            XCTAssertEqual(lens.at, HoneycombLensGeometry.clamp(lens.at, to: bounds))
+            lens.stop()
+        }
+
+        // 2. Non-finite zoom targets (.nan, +.infinity, -.infinity) fall back safely
+        //    to finite clamped zoom while clearing zoomTarget and zoomAnchorOffset.
+        for badTarget: CGFloat in [.nan, .infinity, -.infinity] {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            lens.sync(ids: ids, metrics: m)
+            let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+            // Reach a finite in-bounds zoom (1.25), then arm a non-zero zoomAnchorOffset
+            // and inject the non-finite zoomTarget.
+            lens.zoomBy(factor: 1.25)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            let settledBefore = lens.zoom
+            XCTAssertEqual(settledBefore, 1.25, accuracy: 0.005)
+
+            lens.zoomBy(factor: 1.1, anchorOffset: anchor)
+            XCTAssertEqual(lens.zoomAnchorOffset, anchor)
+            lens._setZoomTargetForTests(badTarget)
+
+            var publishedWrites = 0
+            let cancellable = lens.objectWillChange.sink { _ in
+                publishedWrites += 1
+            }
+
+            lens.reduceMotionOverride = true
+            let stillActive = lens.advance(dt: 1.0 / 60.0)
+            cancellable.cancel()
+
+            XCTAssertFalse(stillActive)
+            XCTAssertEqual(publishedWrites, 0)
+            XCTAssertTrue(lens.zoom.isFinite)
+            XCTAssertTrue(lens.rawPinchZoom.isFinite)
+            XCTAssertEqual(lens.zoom, settledBefore, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, settledBefore, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertEqual(lens.zoomAnchorOffset, .zero)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+            XCTAssertFalse(lens.isPanOverscrolled)
+            XCTAssertTrue(lens.at.x.isFinite && lens.at.y.isFinite)
+            XCTAssertEqual(lens.at, HoneycombLensGeometry.clamp(lens.at, to: bounds))
+            lens.stop()
+        }
+    }
 }

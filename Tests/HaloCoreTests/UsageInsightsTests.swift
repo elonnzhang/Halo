@@ -1870,4 +1870,67 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertFalse(DiagnosticLogParser.regularLogFileExists(at: viaSymlinkParent))
         XCTAssertTrue(DiagnosticLogParser.readTail(from: viaSymlinkParent, limit: 5, flush: false).isEmpty)
     }
+
+    // MARK: - Batch 396 / Wave-183: Bare carriage-return normalization in DiagnosticLogParser.parse
+
+    func test_parser_parse_normalizesBareCarriageReturnsConsistentWithParseLine() {
+        // 1. Bare `\r`-delimited [INFO ] + [ERROR] entries split into 2 independent records.
+        let bareCRLog = "2026-06-15T08:30:00.100Z [INFO ] [lifecycle] started\r2026-06-15T08:30:01.200Z [ERROR] [switcher] activation failed"
+        let bareEntries = DiagnosticLogParser.parse(bareCRLog)
+        XCTAssertEqual(bareEntries.count, 2)
+        XCTAssertEqual(bareEntries[0].level, .info)
+        XCTAssertEqual(bareEntries[0].category, "lifecycle")
+        XCTAssertEqual(bareEntries[0].message, "started")
+        XCTAssertEqual(bareEntries[1].level, .error)
+        XCTAssertEqual(bareEntries[1].category, "switcher")
+        XCTAssertEqual(bareEntries[1].message, "activation failed")
+        XCTAssertEqual(DiagnosticLogParser.summarize(bareEntries).errorCount, 1)
+
+        let errorOnly = DiagnosticLogParser.filter(bareEntries, minimumLevel: .error)
+        XCTAssertEqual(errorOnly.count, 1)
+        XCTAssertEqual(errorOnly.first?.message, "activation failed")
+
+        // 2. Empty-message structured header with trailing bare `\r` matches parseLine.
+        let emptyHeaderLine = "2026-06-15T08:30:00.000Z [INFO ] [usage]\r"
+        let parsedSingle = DiagnosticLogParser.parse(emptyHeaderLine)
+        let parsedViaParseLine = DiagnosticLogParser.parseLine(emptyHeaderLine)
+        XCTAssertEqual(parsedSingle.count, 1)
+        XCTAssertEqual(parsedSingle.first?.level, .info)
+        XCTAssertEqual(parsedSingle.first?.category, "usage")
+        XCTAssertEqual(parsedSingle.first?.message, "")
+        XCTAssertEqual(parsedSingle.first?.rawLine, "2026-06-15T08:30:00.000Z [INFO ] [usage]")
+        XCTAssertEqual(parsedSingle.first, parsedViaParseLine)
+
+        // 3. Mixed `\r\r\n` and `\r`-only / whitespace blank lines are ignored without
+        //    producing `.unknown` junk or polluting preceding `message`/`rawLine`.
+        let mixedBlankLog = "\r\r   \r2026-06-15T08:30:00.000Z [INFO ] [usage] first\r\r\n\r   \r\n2026-06-15T08:30:02.000Z [WARN ] [hotkey] second\r\r\n"
+        let mixedEntries = DiagnosticLogParser.parse(mixedBlankLog)
+        XCTAssertEqual(mixedEntries.count, 2)
+        XCTAssertEqual(mixedEntries[0].level, .info)
+        XCTAssertEqual(mixedEntries[0].category, "usage")
+        XCTAssertEqual(mixedEntries[0].message, "first")
+        XCTAssertEqual(mixedEntries[0].rawLine, "2026-06-15T08:30:00.000Z [INFO ] [usage] first")
+        XCTAssertEqual(mixedEntries[1].level, .warning)
+        XCTAssertEqual(mixedEntries[1].category, "hotkey")
+        XCTAssertEqual(mixedEntries[1].message, "second")
+        XCTAssertEqual(mixedEntries[1].rawLine, "2026-06-15T08:30:02.000Z [WARN ] [hotkey] second")
+
+        // 4. Continuation lines delimited by bare `\r` still fold cleanly onto the preceding entry.
+        let crContinuationLog = "2026-06-15T08:30:10.000Z [ERROR] [switcher] Activation failed:\r  reason: timeout\r  bundle: com.example.App\r2026-06-15T08:30:11.000Z [INFO ] [summon] dismissed\r"
+        let contEntries = DiagnosticLogParser.parse(crContinuationLog)
+        XCTAssertEqual(contEntries.count, 2)
+        XCTAssertEqual(contEntries[0].level, .error)
+        XCTAssertEqual(contEntries[0].category, "switcher")
+        XCTAssertEqual(
+            contEntries[0].message,
+            "Activation failed:\n  reason: timeout\n  bundle: com.example.App"
+        )
+        XCTAssertEqual(
+            contEntries[0].rawLine,
+            "2026-06-15T08:30:10.000Z [ERROR] [switcher] Activation failed:\n  reason: timeout\n  bundle: com.example.App"
+        )
+        XCTAssertEqual(contEntries[1].level, .info)
+        XCTAssertEqual(contEntries[1].category, "summon")
+        XCTAssertEqual(contEntries[1].message, "dismissed")
+    }
 }

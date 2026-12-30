@@ -748,6 +748,166 @@ final class DoubleTapMonitorStateTests: XCTestCase {
         XCTAssertFalse(mouseSample.otherModifiersPresent)
     }
 
+    func test_gapSanitization_clampsInvalidAndNonFiniteValuesOnInitAndMutation() {
+        let cases: [(raw: TimeInterval, expected: TimeInterval, label: String)] = [
+            (.nan, 0.30, "nan"),
+            (.infinity, 2.0, "+infinity"),
+            (-.infinity, 0.05, "-infinity"),
+            (0.0, 0.05, "zero"),
+            (-0.5, 0.05, "negative"),
+            (0.01, 0.05, "below lowerBound"),
+            (5.0, 2.0, "above upperBound"),
+            (0.05, 0.05, "lowerBound"),
+            (0.15, 0.15, "valid 0.15"),
+            (0.30, 0.30, "valid 0.30"),
+            (0.50, 0.50, "valid 0.50"),
+            (2.0, 2.0, "upperBound"),
+        ]
+
+        let mutableMonitor = DoubleTapMonitor(trigger: .command, gap: 0.30)
+        for c in cases {
+            XCTAssertEqual(DoubleTapMonitor.sanitizedGap(c.raw), c.expected, accuracy: 1e-12, "sanitizedGap(\(c.label))")
+
+            let initialized = DoubleTapMonitor(trigger: .command, gap: c.raw)
+            XCTAssertEqual(initialized.gap, c.expected, accuracy: 1e-12, "init(gap: \(c.label))")
+
+            mutableMonitor.gap = c.raw
+            XCTAssertEqual(mutableMonitor.gap, c.expected, accuracy: 1e-12, "didSet(gap = \(c.label))")
+        }
+
+        // Behavioral check: `.nan` gap falls back to `defaultGap` (0.30s) rather than
+        // disabling `elapsed > gap` and firing minutes later.
+        let (nanMonitor, nanLog) = makeMonitor(trigger: .command, gap: .nan)
+        XCTAssertEqual(nanMonitor.gap, DoubleTapMonitor.defaultGap, accuracy: 1e-12)
+        nanMonitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(0.00))
+        nanMonitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(0.08))
+        XCTAssertEqual(nanMonitor.state, .firstReleased(at: t(0.08)))
+        // Pressing 5 minutes later must expire `.firstReleased` and start a fresh `.firstDown`.
+        nanMonitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(300.00))
+        XCTAssertEqual(nanLog.value.triggers, 0)
+        XCTAssertEqual(nanMonitor.state, .firstDown(since: t(300.00)))
+        // Mutating `gap` to `.nan` at runtime also resets to 0.30s.
+        nanMonitor.gap = .nan
+        XCTAssertEqual(nanMonitor.gap, DoubleTapMonitor.defaultGap, accuracy: 1e-12)
+        nanMonitor.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(300.08))
+        nanMonitor.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(300.28))
+        XCTAssertEqual(nanLog.value.triggers, 1)
+        XCTAssertEqual(nanMonitor.state, .secondDown)
+
+        // Behavioral check: `+.infinity` gap clamps to 2.0s so a press minutes later never fires.
+        let (infMonitor, infLog) = makeMonitor(trigger: .middleMouse, gap: .infinity)
+        XCTAssertEqual(infMonitor.gap, DoubleTapMonitor.validGapRange.upperBound, accuracy: 1e-12)
+        infMonitor.tickMouse(pressed: true, at: t(0.00))
+        infMonitor.tickMouse(pressed: false, at: t(0.08))
+        XCTAssertEqual(infMonitor.state, .firstReleased(at: t(0.08)))
+        // 5 minutes later (> 2.0s) must NOT fire `onTriggered`.
+        infMonitor.tickMouse(pressed: true, at: t(300.00))
+        XCTAssertEqual(infLog.value.triggers, 0)
+        XCTAssertEqual(infMonitor.state, .firstDown(since: t(300.00)))
+        // Mutating `gap = .infinity` and pressing within 2.0s triggers; pressing > 2.0s expires.
+        infMonitor.gap = .infinity
+        XCTAssertEqual(infMonitor.gap, 2.0, accuracy: 1e-12)
+        infMonitor.tickMouse(pressed: false, at: t(300.08))
+        infMonitor.tickMouse(pressed: true, at: t(301.90))
+        XCTAssertEqual(infLog.value.triggers, 1)
+        XCTAssertEqual(infMonitor.state, .secondDown)
+    }
+
+    func test_tickKeyboardAndMouse_rejectNonFiniteTimestampsWithoutPoisoningState() {
+        let badDates: [Date] = [
+            Date(timeIntervalSinceReferenceDate: .nan),
+            Date(timeIntervalSinceReferenceDate: .infinity),
+            Date(timeIntervalSinceReferenceDate: -.infinity),
+        ]
+
+        // Keyboard path across .idle, .firstDown, .firstReleased.
+        let (kb, kbLog) = makeMonitor(trigger: .command, gap: 0.30)
+
+        for bad in badDates {
+            kb.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: bad)
+            XCTAssertEqual(kb.state, .idle)
+            XCTAssertEqual(kbLog.value.triggers, 0)
+        }
+
+        kb.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(1.00))
+        XCTAssertEqual(kb.state, .firstDown(since: t(1.00)))
+        for bad in badDates {
+            kb.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: bad)
+            XCTAssertEqual(kb.state, .firstDown(since: t(1.00)))
+            kb.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: bad)
+            XCTAssertEqual(kb.state, .firstDown(since: t(1.00)))
+            XCTAssertEqual(kbLog.value.triggers, 0)
+        }
+
+        kb.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(1.08))
+        XCTAssertEqual(kb.state, .firstReleased(at: t(1.08)))
+        for bad in badDates {
+            kb.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: bad)
+            XCTAssertEqual(kb.state, .firstReleased(at: t(1.08)))
+            kb.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: bad)
+            XCTAssertEqual(kb.state, .firstReleased(at: t(1.08)))
+            XCTAssertEqual(kbLog.value.triggers, 0)
+        }
+
+        // Subsequent finite second press completes cleanly.
+        kb.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: t(1.20))
+        XCTAssertEqual(kbLog.value.triggers, 1)
+        XCTAssertEqual(kb.state, .secondDown)
+        kb.tickKeyboard(matchedKeyDown: false, otherModifiersPresent: false, at: t(1.30))
+        XCTAssertEqual(kbLog.value.releases, 1)
+        XCTAssertEqual(kb.state, .idle)
+
+        // Mouse path across .idle, .firstDown, .firstReleased.
+        let (mouse, mouseLog) = makeMonitor(trigger: .middleMouse, gap: 0.30)
+
+        for bad in badDates {
+            mouse.tickMouse(pressed: true, at: bad)
+            XCTAssertEqual(mouse.state, .idle)
+            XCTAssertEqual(mouseLog.value.triggers, 0)
+        }
+
+        mouse.tickMouse(pressed: true, at: t(2.00))
+        XCTAssertEqual(mouse.state, .firstDown(since: t(2.00)))
+        for bad in badDates {
+            mouse.tickMouse(pressed: true, at: bad)
+            XCTAssertEqual(mouse.state, .firstDown(since: t(2.00)))
+            mouse.tickMouse(pressed: false, at: bad)
+            XCTAssertEqual(mouse.state, .firstDown(since: t(2.00)))
+            XCTAssertEqual(mouseLog.value.triggers, 0)
+        }
+
+        mouse.tickMouse(pressed: false, at: t(2.08))
+        XCTAssertEqual(mouse.state, .firstReleased(at: t(2.08)))
+        for bad in badDates {
+            mouse.tickMouse(pressed: true, at: bad)
+            XCTAssertEqual(mouse.state, .firstReleased(at: t(2.08)))
+            mouse.tickMouse(pressed: false, at: bad)
+            XCTAssertEqual(mouse.state, .firstReleased(at: t(2.08)))
+            XCTAssertEqual(mouseLog.value.triggers, 0)
+        }
+
+        // Subsequent finite second press completes cleanly.
+        mouse.tickMouse(pressed: true, at: t(2.20))
+        XCTAssertEqual(mouseLog.value.triggers, 1)
+        XCTAssertEqual(mouse.state, .secondDown)
+        mouse.tickMouse(pressed: false, at: t(2.30))
+        XCTAssertEqual(mouseLog.value.releases, 1)
+        XCTAssertEqual(mouse.state, .idle)
+
+        // Defense-in-depth: even if internal state holds a non-finite delta
+        // (e.g. overflow from extreme finite timestamps), finite ticks recover
+        // safely without firing a spurious trigger.
+        kb.state = .firstReleased(at: Date(timeIntervalSinceReferenceDate: -.greatestFiniteMagnitude))
+        kb.tickKeyboard(matchedKeyDown: true, otherModifiersPresent: false, at: Date(timeIntervalSinceReferenceDate: .greatestFiniteMagnitude))
+        XCTAssertEqual(kbLog.value.triggers, 1)
+        XCTAssertEqual(kb.state, .firstDown(since: Date(timeIntervalSinceReferenceDate: .greatestFiniteMagnitude)))
+
+        mouse.state = .firstReleased(at: Date(timeIntervalSinceReferenceDate: -.greatestFiniteMagnitude))
+        mouse.tickMouse(pressed: true, at: Date(timeIntervalSinceReferenceDate: .greatestFiniteMagnitude))
+        XCTAssertEqual(mouseLog.value.triggers, 1)
+        XCTAssertEqual(mouse.state, .firstDown(since: Date(timeIntervalSinceReferenceDate: .greatestFiniteMagnitude)))
+    }
+
     // MARK: helpers
 
     private struct CallLog {
