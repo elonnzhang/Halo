@@ -407,17 +407,26 @@ public struct StudioDraft: Sendable {
         theme = next
     }
 
-    public mutating func endGesture() { continuousKey = nil }
+    public mutating func endGesture() {
+        guard continuousKey != nil else { return }
+        continuousKey = nil
+        history.discardTopIfEqual(to: theme)
+    }
+
+    public mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) {
+        theme = next
+        endGesture()
+    }
 
     public mutating func undo() {
-        guard let previous = history.undo(current: theme) else { return }
         endGesture()
+        guard let previous = history.undo(current: theme) else { return }
         theme = previous
     }
 
     public mutating func redo() {
-        guard let next = history.redo(current: theme) else { return }
         endGesture()
+        guard let next = history.redo(current: theme) else { return }
         theme = next
     }
 

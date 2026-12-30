@@ -1125,6 +1125,11 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
                     guard nextY.isFinite, nextY > y else { break }
                     y = nextY
                 }
+                if safe.maxY - height >= safe.minY - 0.01 {
+                    let terminalY = max(safe.minY, safe.maxY - height)
+                    consider(CGRect(x: safe.maxX - width, y: terminalY, width: width, height: height))
+                    consider(CGRect(x: safe.minX, y: terminalY, width: width, height: height))
+                }
                 var x = safe.minX
                 var xIterations = 0
                 while xIterations < maxSlideIterations && x + width <= safe.maxX + 0.01 {
@@ -1134,6 +1139,11 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
                     let nextX = x + slideStep
                     guard nextX.isFinite, nextX > x else { break }
                     x = nextX
+                }
+                if safe.maxX - width >= safe.minX - 0.01 {
+                    let terminalX = max(safe.minX, safe.maxX - width)
+                    consider(CGRect(x: terminalX, y: safe.minY, width: width, height: height))
+                    consider(CGRect(x: terminalX, y: safe.maxY - height, width: width, height: height))
                 }
                 if let best { return layout(best.rect) }
             }

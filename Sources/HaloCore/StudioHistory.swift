@@ -60,6 +60,15 @@ public struct StudioHistory<Value: Equatable & Sendable>: Equatable, Sendable {
         return next
     }
 
+    /// Removes the most recent undo snapshot when it equals `current`,
+    /// preventing no-op entries after a continuous gesture returns to its starting state.
+    @discardableResult
+    public mutating func discardTopIfEqual(to current: Value) -> Bool {
+        guard past.last == current else { return false }
+        past.removeLast()
+        return true
+    }
+
     /// Resets both undo and redo stacks to empty.
     public mutating func clear() {
         past.removeAll()

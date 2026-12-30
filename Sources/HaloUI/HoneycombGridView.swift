@@ -244,10 +244,28 @@ public struct HoneycombGridView: View {
         )
     }
 
+    /// Resolved pre-scale proposal/placement width and final post-scale layout
+    /// size for `ProfileTabBar` inside `HoneycombGridView.topChrome`.
+    public struct ProfileTabBarLayoutMetrics: Equatable, Sendable {
+        public let proposedPreScaleWidth: CGFloat
+        public let placedPreScaleWidth: CGFloat
+        public let scaledSize: CGSize
+
+        public init(
+            proposedPreScaleWidth: CGFloat,
+            placedPreScaleWidth: CGFloat,
+            scaledSize: CGSize
+        ) {
+            self.proposedPreScaleWidth = proposedPreScaleWidth
+            self.placedPreScaleWidth = placedPreScaleWidth
+            self.scaledSize = scaledSize
+        }
+    }
+
     /// Computes the horizontal width cap for `ProfileTabBar` inside the ALL
     /// viewport so scaled multi-profile strips stay within `viewportWidth`
     /// with 16pt breathing room on each edge.
-    internal static func profileTabBarMaxWidth(
+    nonisolated internal static func profileTabBarMaxWidth(
         viewportWidth: CGFloat,
         scale: CGFloat
     ) -> CGFloat {
@@ -258,6 +276,48 @@ public struct HoneycombGridView: View {
         let clampedScale = min(max(scale, 0.5), 1.15)
         let available = max(0, (viewportWidth - 32) / clampedScale)
         return available.isFinite ? available : 0
+    }
+
+    /// Resolves pre-scale proposal/placement width and final post-scale layout
+    /// size for `ProfileTabBar` inside `HoneycombGridView.topChrome`.
+    ///
+    /// When `scale < 1.0`, `ProfileTabBar` may measure wider than
+    /// `viewportWidth` (up to `(viewportWidth - 32) / scale`) and still fit
+    /// strictly inside `viewportWidth - 32` once `.scaleEffect(scale)` is
+    /// applied. Reporting `scaledSize` to the parent `VStack` also reserves the
+    /// true scaled height so `scale > 1.0` never collides with `searchBarRow`.
+    nonisolated public static func profileTabBarLayoutMetrics(
+        naturalWidth: CGFloat,
+        naturalHeight: CGFloat,
+        viewportWidth: CGFloat,
+        scale: CGFloat
+    ) -> ProfileTabBarLayoutMetrics {
+        let clampedScale = scale.isFinite ? min(max(scale, 0.5), 1.15) : 1.0
+        let preScaleMaxWidth = profileTabBarMaxWidth(
+            viewportWidth: viewportWidth,
+            scale: clampedScale
+        )
+        let outerLimit: CGFloat = (viewportWidth.isFinite && viewportWidth > 0)
+            ? max(0, viewportWidth - 32)
+            : 0
+        let safeNaturalWidth: CGFloat = naturalWidth.isFinite ? max(0, naturalWidth) : 0
+        let safeNaturalHeight: CGFloat = naturalHeight.isFinite ? max(0, naturalHeight) : 0
+        let placedPreScaleWidth = preScaleMaxWidth > 0
+            ? min(safeNaturalWidth, preScaleMaxWidth)
+            : safeNaturalWidth
+        let rawScaledWidth = placedPreScaleWidth * clampedScale
+        let scaledWidth: CGFloat = outerLimit > 0
+            ? min(rawScaledWidth, outerLimit)
+            : rawScaledWidth
+        let scaledHeight = safeNaturalHeight * clampedScale
+        return ProfileTabBarLayoutMetrics(
+            proposedPreScaleWidth: preScaleMaxWidth,
+            placedPreScaleWidth: placedPreScaleWidth,
+            scaledSize: CGSize(
+                width: scaledWidth.isFinite ? max(0, scaledWidth) : 0,
+                height: scaledHeight.isFinite ? max(0, scaledHeight) : 0
+            )
+        )
     }
 
     /// Maximum width for the typed search query inside ALL's `searchPill` so
@@ -607,21 +667,26 @@ public struct HoneycombGridView: View {
         )
         VStack(spacing: 10) {
             if state.profilePills.count > 1 {
-                ProfileTabBar(
-                    pills: state.profilePills,
-                    activeID: state.activeProfileID,
-                    onSwitch: { id in
-                        guard Self.canHandleChromeInteraction(
-                            isGridMode: state.isGridMode,
-                            committingBundleID: gridState.committingBundleID
-                        ) else { return }
-                        state.onSwitchProfile?(id)
-                    },
-                    maxWidth: tabBarMaxWidth,
-                    reduceTransparencyOverride: isReduceTransparency
-                )
-                .frame(maxWidth: tabBarMaxWidth > 0 ? min(viewportWidth, tabBarMaxWidth) : nil)
-                .scaleEffect(tabBarScale)
+                ScaledWidthLayout(
+                    preScaleMaxWidth: tabBarMaxWidth,
+                    scale: tabBarScale,
+                    viewportWidth: viewportWidth
+                ) {
+                    ProfileTabBar(
+                        pills: state.profilePills,
+                        activeID: state.activeProfileID,
+                        onSwitch: { id in
+                            guard Self.canHandleChromeInteraction(
+                                isGridMode: state.isGridMode,
+                                committingBundleID: gridState.committingBundleID
+                            ) else { return }
+                            state.onSwitchProfile?(id)
+                        },
+                        maxWidth: tabBarMaxWidth,
+                        reduceTransparencyOverride: isReduceTransparency
+                    )
+                    .scaleEffect(tabBarScale)
+                }
                 .allowsHitTesting(canInteract)
             }
             searchBarRow(viewportWidth: viewportWidth)
@@ -1432,6 +1497,73 @@ public struct CappedWidthLayout: Layout {
             at: bounds.origin,
             anchor: .topLeading,
             proposal: ProposedViewSize(bounds.size)
+        )
+    }
+}
+
+/// Single-child layout that proposes `preScaleMaxWidth` to a `.scaleEffect`-ed
+/// child (such as `ProfileTabBar`), places it centered at its clamped pre-scale
+/// size, and reports the post-scale `CGSize` to the parent container so
+/// `scale < 1.0` preserves pre-scale width and `scale > 1.0` reserves true
+/// vertical clearance.
+internal struct ScaledWidthLayout: Layout {
+    internal let preScaleMaxWidth: CGFloat
+    internal let scale: CGFloat
+    internal let viewportWidth: CGFloat
+
+    internal init(
+        preScaleMaxWidth: CGFloat,
+        scale: CGFloat,
+        viewportWidth: CGFloat
+    ) {
+        self.preScaleMaxWidth = preScaleMaxWidth
+        self.scale = scale
+        self.viewportWidth = viewportWidth
+    }
+
+    internal func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let safePreScaleMax = preScaleMaxWidth.isFinite ? max(0, preScaleMaxWidth) : 0
+        let measured = subview.sizeThatFits(
+            ProposedViewSize(
+                width: safePreScaleMax > 0 ? safePreScaleMax : proposal.width,
+                height: proposal.height
+            )
+        )
+        let metrics = HoneycombGridView.profileTabBarLayoutMetrics(
+            naturalWidth: measured.width,
+            naturalHeight: measured.height,
+            viewportWidth: viewportWidth,
+            scale: scale
+        )
+        return metrics.scaledSize
+    }
+
+    internal func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let subview = subviews.first else { return }
+        let safePreScaleMax = preScaleMaxWidth.isFinite ? max(0, preScaleMaxWidth) : 0
+        let measured = subview.sizeThatFits(
+            ProposedViewSize(
+                width: safePreScaleMax > 0 ? safePreScaleMax : proposal.width,
+                height: proposal.height
+            )
+        )
+        let placedWidth = safePreScaleMax > 0
+            ? min(measured.width, safePreScaleMax)
+            : measured.width
+        subview.place(
+            at: CGPoint(x: bounds.midX, y: bounds.midY),
+            anchor: .center,
+            proposal: ProposedViewSize(width: placedWidth, height: measured.height)
         )
     }
 }

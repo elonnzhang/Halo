@@ -394,9 +394,7 @@ public enum StudioGeometry {
         return [first]
     }
 
-    /// Normalized coordinates refer to available travel, so edge placement
-    /// stays in bounds when the screen or the widget size changes.
-    public static func widget(_ widget: StudioTheme.Widget, size: CGSize, in area: CGRect, avoiding: [CGRect]) -> CGRect? {
+    private static func widgetBounds(in area: CGRect, for size: CGSize) -> CGRect? {
         guard size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0,
               !area.isNull, !area.isInfinite,
@@ -413,24 +411,50 @@ public enum StudioGeometry {
               bounds.width >= size.width, bounds.height >= size.height else {
             return nil
         }
+        return bounds
+    }
+
+    private static func widgetFrame(
+        _ widget: StudioTheme.Widget,
+        size: CGSize,
+        inBounds bounds: CGRect
+    ) -> CGRect {
         let safeX = widget.x.isFinite ? max(0, min(1, widget.x)) : 0.5
         let safeY = widget.y.isFinite ? max(0, min(1, widget.y)) : 0.5
+        return CGRect(
+            x: bounds.minX + (bounds.width - size.width) * safeX,
+            y: bounds.minY + (bounds.height - size.height) * safeY,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private static func overlapsObstacles(_ rect: CGRect, avoiding: [CGRect]) -> Bool {
+        avoiding.contains { obstacle in
+            guard !obstacle.isNull, !obstacle.isInfinite,
+                  obstacle.origin.x.isFinite, obstacle.origin.y.isFinite,
+                  obstacle.size.width.isFinite, obstacle.size.height.isFinite,
+                  obstacle.maxX.isFinite, obstacle.maxY.isFinite else {
+                return false
+            }
+            return obstacle.insetBy(dx: -8, dy: -8).intersects(rect)
+        }
+    }
+
+    /// Normalized coordinates refer to available travel, so edge placement
+    /// stays in bounds when the screen or the widget size changes.
+    public static func widget(_ widget: StudioTheme.Widget, size: CGSize, in area: CGRect, avoiding: [CGRect]) -> CGRect? {
+        guard let bounds = widgetBounds(in: area, for: size) else {
+            return nil
+        }
         func frame(x: Double, y: Double) -> CGRect {
             CGRect(x: bounds.minX + (bounds.width - size.width) * x,
                    y: bounds.minY + (bounds.height - size.height) * y, width: size.width, height: size.height)
         }
-        let candidates = [frame(x: safeX, y: safeY), frame(x: 0, y: 0), frame(x: 1, y: 0),
+        let candidates = [widgetFrame(widget, size: size, inBounds: bounds), frame(x: 0, y: 0), frame(x: 1, y: 0),
                           frame(x: 0, y: 1), frame(x: 1, y: 1)]
         return candidates.first { rect in
-            !avoiding.contains { obstacle in
-                guard !obstacle.isNull, !obstacle.isInfinite,
-                      obstacle.origin.x.isFinite, obstacle.origin.y.isFinite,
-                      obstacle.size.width.isFinite, obstacle.size.height.isFinite,
-                      obstacle.maxX.isFinite, obstacle.maxY.isFinite else {
-                    return false
-                }
-                return obstacle.insetBy(dx: -8, dy: -8).intersects(rect)
-            }
+            !overlapsObstacles(rect, avoiding: avoiding)
         }
     }
 
@@ -498,6 +522,57 @@ public enum StudioGeometry {
             return fallback
         }
         return normalizedWidget(candidate, forFrame: settled, in: area)
+    }
+
+    /// Moves `start` by `step` for keyboard nudging without corner teleportation.
+    /// When the full step would enter an obstacle's 8pt safety margin from a clear
+    /// starting position, binary-searches along the step segment to stop flush
+    /// against the margin. Falls back to `settledWidget` only if `start` already
+    /// overlaps an obstacle (e.g. after a window shrink).
+    public static func nudgedWidget(
+        _ start: StudioTheme.Widget,
+        by step: CGSize,
+        size: CGSize,
+        in area: CGRect,
+        avoiding blocked: [CGRect]
+    ) -> StudioTheme.Widget {
+        guard step.width.isFinite, step.height.isFinite,
+              let bounds = widgetBounds(in: area, for: size) else {
+            return start
+        }
+
+        func overlaps(_ candidate: StudioTheme.Widget) -> Bool {
+            overlapsObstacles(widgetFrame(candidate, size: size, inBounds: bounds), avoiding: blocked)
+        }
+
+        let fullMoved = moved(start, by: step, size: size, area: area.size)
+        if !overlaps(fullMoved) {
+            return fullMoved
+        }
+
+        if !overlaps(start) {
+            var lo = 0.0
+            var hi = 1.0
+            var best = start
+            for _ in 0..<12 {
+                let mid = (lo + hi) * 0.5
+                let candidate = moved(
+                    start,
+                    by: CGSize(width: step.width * mid, height: step.height * mid),
+                    size: size,
+                    area: area.size
+                )
+                if !overlaps(candidate) {
+                    best = candidate
+                    lo = mid
+                } else {
+                    hi = mid
+                }
+            }
+            return best
+        }
+
+        return settledWidget(fullMoved, size: size, in: area, avoiding: blocked)
     }
 
     public static func moved(_ start: StudioTheme.Widget, by distance: CGSize, size: CGSize, area: CGSize) -> StudioTheme.Widget {

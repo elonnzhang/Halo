@@ -1053,12 +1053,18 @@ public struct StudioWidgets: View {
                 default: return
                 }
                 let start = StudioGeometry.normalizedWidget(item, forFrame: frame, in: area)
-                let moved = StudioGeometry.moved(start, by: step, size: frame.size, area: area.size)
-                let settled = StudioGeometry.settledWidget(moved, size: frame.size, in: area, avoiding: avoiding)
+                let nudged = StudioGeometry.nudgedWidget(
+                    start,
+                    by: step,
+                    size: frame.size,
+                    in: area,
+                    avoiding: avoiding
+                )
+                guard nudged != start else { return }
                 onMove?(MoveEvent(
                     kind: kind,
-                    value: settled,
-                    settled: settled,
+                    value: nudged,
+                    settled: nudged,
                     phase: .finished,
                     sessionToken: dragInvalidationToken
                 ))

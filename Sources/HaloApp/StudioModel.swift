@@ -131,27 +131,30 @@ final class StudioModel: ObservableObject {
             theme = next
         }
 
-        mutating func endGesture() { continuousKey = nil }
+        mutating func endGesture() {
+            guard continuousKey != nil else { return }
+            continuousKey = nil
+            history.discardTopIfEqual(to: theme)
+        }
 
         /// Replaces `theme` in place without recording an additional Undo
         /// snapshot and clears `continuousKey`, used when settling an
         /// interrupted widget drag so temporary wheel-overlapping coordinates
         /// never split Undo history.
         mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) {
-            endGesture()
-            guard theme != next else { return }
             theme = next
+            endGesture()
         }
 
         mutating func undo() {
-            guard let previous = history.undo(current: theme) else { return }
             endGesture()
+            guard let previous = history.undo(current: theme) else { return }
             theme = previous
         }
 
         mutating func redo() {
-            guard let next = history.redo(current: theme) else { return }
             endGesture()
+            guard let next = history.redo(current: theme) else { return }
             theme = next
         }
 
