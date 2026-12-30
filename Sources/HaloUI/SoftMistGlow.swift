@@ -391,7 +391,8 @@ extension EnvironmentValues {
 /// Multi-lobe breathing soft-mist aura rendered behind the radial wheel.
 ///
 /// Uses a 30fps `TimelineView` that pauses cleanly to 0% CPU whenever the wheel
-/// is hidden (`isPresented == false`) or Reduce Motion is enabled.
+/// is hidden (`isPresented == false`), Reduce Motion is enabled, or Reduce
+/// Transparency suppresses translucent mist rendering altogether.
 public struct SoftMistHaloView: View {
     public let identityColor: IdentityColor?
     public let isHovering: Bool
@@ -399,6 +400,7 @@ public struct SoftMistHaloView: View {
     public let isDark: Bool
     public let highContrast: Bool
     public let reduceMotion: Bool
+    public let reduceTransparency: Bool
     public let haloDiameter: CGFloat
     public let totalDiameter: CGFloat
 
@@ -411,6 +413,7 @@ public struct SoftMistHaloView: View {
         isDark: Bool,
         highContrast: Bool,
         reduceMotion: Bool,
+        reduceTransparency: Bool = false,
         haloDiameter: CGFloat = 380,
         totalDiameter: CGFloat = 660
     ) {
@@ -420,12 +423,29 @@ public struct SoftMistHaloView: View {
         self.isDark = isDark
         self.highContrast = highContrast
         self.reduceMotion = reduceMotion
+        self.reduceTransparency = reduceTransparency
         self.haloDiameter = haloDiameter
         self.totalDiameter = totalDiameter
     }
 
+    public static func shouldRender(reduceTransparency: Bool) -> Bool {
+        !reduceTransparency
+    }
+
+    public static func shouldAnimate(
+        isPresented: Bool,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> Bool {
+        isPresented && !reduceMotion && !reduceTransparency
+    }
+
     private var shouldAnimate: Bool {
-        isPresented && !reduceMotion
+        Self.shouldAnimate(
+            isPresented: isPresented,
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency
+        )
     }
 
     private var palette: SoftMistPalette {
@@ -452,47 +472,55 @@ public struct SoftMistHaloView: View {
     }
 
     public var body: some View {
-        let resolvedPalette = palette
-        let resolvedMetrics = metrics
-        Group {
-            if let fixedTime = phaseTimeOverride {
-                mistCanvas(
-                    at: fixedTime,
-                    animated: shouldAnimate,
-                    palette: resolvedPalette,
-                    metrics: resolvedMetrics
-                )
-            } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
+        if !Self.shouldRender(reduceTransparency: reduceTransparency) {
+            Color.clear
+                .frame(width: totalDiameter, height: totalDiameter)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else {
+            let resolvedPalette = palette
+            let resolvedMetrics = metrics
+            let animate = shouldAnimate
+            Group {
+                if let fixedTime = phaseTimeOverride {
                     mistCanvas(
-                        at: context.date.timeIntervalSinceReferenceDate,
-                        animated: shouldAnimate,
+                        at: fixedTime,
+                        animated: animate,
                         palette: resolvedPalette,
                         metrics: resolvedMetrics
                     )
+                } else {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animate)) { context in
+                        mistCanvas(
+                            at: context.date.timeIntervalSinceReferenceDate,
+                            animated: animate,
+                            palette: resolvedPalette,
+                            metrics: resolvedMetrics
+                        )
+                    }
                 }
             }
-        }
-        .frame(width: totalDiameter, height: totalDiameter)
-        // Outer radial safety feather guarantees alpha reaches 0 before the
-        // square panel boundary even under extreme wheel scale/diameter configs.
-        .mask(
-            Circle()
-                .fill(
-                    RadialGradient(
-                        stops: [
-                            .init(color: .black, location: 0.0),
-                            .init(color: .black, location: 0.84),
-                            .init(color: .clear, location: 0.98),
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: max(1, totalDiameter / 2)
+            .frame(width: totalDiameter, height: totalDiameter)
+            // Outer radial safety feather guarantees alpha reaches 0 before the
+            // square panel boundary even under extreme wheel scale/diameter configs.
+            .mask(
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            stops: [
+                                .init(color: .black, location: 0.0),
+                                .init(color: .black, location: 0.84),
+                                .init(color: .clear, location: 0.98),
+                            ],
+                            center: .center,
+                            startRadius: 0,
+                            endRadius: max(1, totalDiameter / 2)
+                        )
                     )
-                )
-        )
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+            )
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
     }
 
     private func mistCanvas(
@@ -566,31 +594,56 @@ public struct SoftMistHaloView: View {
 
 /// Restrained multi-lobe breathing soft-mist wash anchored along the upper
 /// crown of a card (such as Settings → Apps hero card). Clipped cleanly to the
-/// card's continuous corner radius and completely still under Reduce Motion.
+/// card's continuous corner radius, completely still under Reduce Motion, and
+/// omitted cleanly under Reduce Transparency.
 public struct SoftMistWashView: View {
     public let identityColor: IdentityColor?
     public let fallbackColor: Color
     public let cornerRadius: CGFloat
     public let isActive: Bool
+    public let reduceTransparencyOverride: Bool?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     public init(
         identityColor: IdentityColor?,
         fallbackColor: Color = .accentColor,
         cornerRadius: CGFloat = 16,
-        isActive: Bool = true
+        isActive: Bool = true,
+        reduceTransparencyOverride: Bool? = nil
     ) {
         self.identityColor = identityColor
         self.fallbackColor = fallbackColor
         self.cornerRadius = cornerRadius
         self.isActive = isActive
+        self.reduceTransparencyOverride = reduceTransparencyOverride
+    }
+
+    public static func shouldRender(reduceTransparency: Bool) -> Bool {
+        !reduceTransparency
+    }
+
+    public static func shouldAnimate(
+        isActive: Bool,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> Bool {
+        isActive && !reduceMotion && !reduceTransparency
+    }
+
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
     }
 
     private var shouldAnimate: Bool {
-        isActive && !reduceMotion
+        Self.shouldAnimate(
+            isActive: isActive,
+            reduceMotion: reduceMotion,
+            reduceTransparency: effectiveReduceTransparency
+        )
     }
 
     private var resolvedSourceColor: IdentityColor? {
@@ -608,29 +661,36 @@ public struct SoftMistWashView: View {
     }
 
     public var body: some View {
-        let resolvedPalette = palette
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        GeometryReader { proxy in
-            let w = proxy.size.width.isFinite ? max(proxy.size.width, 1) : 1
-            let h = proxy.size.height.isFinite ? max(proxy.size.height, 1) : 1
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
-                let sample = SoftMistBreathingSample.evaluate(
-                    at: context.date.timeIntervalSinceReferenceDate,
-                    period: SoftMistBreathingSample.defaultCardPeriod,
-                    driftAmplitude: SoftMistBreathingSample.defaultCardDrift,
-                    animated: shouldAnimate
-                )
-                washLobes(
-                    palette: resolvedPalette,
-                    size: CGSize(width: w, height: h),
-                    sample: sample
-                )
+        if !Self.shouldRender(reduceTransparency: effectiveReduceTransparency) {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else {
+            let resolvedPalette = palette
+            let animate = shouldAnimate
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            GeometryReader { proxy in
+                let w = proxy.size.width.isFinite ? max(proxy.size.width, 1) : 1
+                let h = proxy.size.height.isFinite ? max(proxy.size.height, 1) : 1
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animate)) { context in
+                    let sample = SoftMistBreathingSample.evaluate(
+                        at: context.date.timeIntervalSinceReferenceDate,
+                        period: SoftMistBreathingSample.defaultCardPeriod,
+                        driftAmplitude: SoftMistBreathingSample.defaultCardDrift,
+                        animated: animate
+                    )
+                    washLobes(
+                        palette: resolvedPalette,
+                        size: CGSize(width: w, height: h),
+                        sample: sample
+                    )
+                }
+                .frame(width: w, height: h)
             }
-            .frame(width: w, height: h)
+            .clipShape(shape)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
-        .clipShape(shape)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     /// Per-lobe feather expansion radius replacing the former offscreen `.blur(radius: 34)` FBO pass.

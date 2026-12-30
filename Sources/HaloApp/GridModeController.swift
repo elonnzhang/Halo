@@ -658,13 +658,23 @@ final class GridModeController {
                    keyCode: event.keyCode,
                    hasShift: effective.hasShift
                ) {
+                guard GridKeyRouting.allowsZoomShortcut(
+                    action: zoomAction,
+                    isRepeat: event.isARepeat
+                ) else {
+                    return .handled
+                }
                 switch zoomAction {
                 case .zoomIn:
                     state.gridState.lens.zoomBy(factor: 1.18)
                 case .zoomOut:
                     state.gridState.lens.zoomBy(factor: 1 / 1.18)
                 case .reset:
-                    state.gridState.lens.resetZoom()
+                    state.gridState.lens.resetZoom(
+                        centeringOn: GridKeyRouting.resetZoomCenterBundleID(
+                            selectedBundleID: state.gridState.selectedBundleID
+                        )
+                    )
                 }
                 return .handled
             }

@@ -1000,6 +1000,31 @@ public enum GridKeyRouting {
         !isRepeat
     }
 
+    /// Guards ALL zoom shortcuts (`⌘+`/`⌘=`, `⌘-`, `⌘0`) against key-repeat
+    /// spam where appropriate: `.zoomIn` and `.zoomOut` remain repeatable while
+    /// held, whereas discrete `.reset` (`⌘0`) fires once per physical press.
+    public static func allowsZoomShortcut(
+        action: KeyboardLayoutResolver.GridZoomAction,
+        isRepeat: Bool
+    ) -> Bool {
+        switch action {
+        case .zoomIn, .zoomOut:
+            return true
+        case .reset:
+            return allowsDiscreteCommandShortcut(isRepeat: isRepeat)
+        }
+    }
+
+    /// Normalizes the bundle ID used to keep the current selection centered on
+    /// `⌘0` reset zoom, returning `nil` for empty or whitespace-only values.
+    public static func resetZoomCenterBundleID(
+        selectedBundleID: String?
+    ) -> String? {
+        guard let trimmed = selectedBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
     /// Guards discrete ALL commit keys (`Return`, keypad `Enter`, and empty-search
     /// `Space`) against OS key-repeat floods when held down. Returning `false`
     /// lets the caller swallow the repeat without re-running the commit.

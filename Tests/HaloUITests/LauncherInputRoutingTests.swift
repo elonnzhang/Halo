@@ -5127,4 +5127,97 @@ final class LauncherInputRoutingTests: XCTestCase {
         }
         XCTAssertEqual(seen.count, 8, "Truth table must cover all 8 combinations")
     }
+
+    // MARK: - GridKeyRouting Zoom Shortcut & Reset Centering (Wave 158 F2)
+
+    func test_gridKeyRouting_allowsZoomShortcut_allowsRepeatsForZoomInOutAndBlocksResetRepeat() {
+        // Initial key press is allowed for all zoom actions.
+        XCTAssertTrue(GridKeyRouting.allowsZoomShortcut(action: .zoomIn, isRepeat: false))
+        XCTAssertTrue(GridKeyRouting.allowsZoomShortcut(action: .zoomOut, isRepeat: false))
+        XCTAssertTrue(GridKeyRouting.allowsZoomShortcut(action: .reset, isRepeat: false))
+
+        // OS key-repeats remain allowed for continuous zoomIn / zoomOut, but blocked for discrete ⌘0 reset.
+        XCTAssertTrue(GridKeyRouting.allowsZoomShortcut(action: .zoomIn, isRepeat: true))
+        XCTAssertTrue(GridKeyRouting.allowsZoomShortcut(action: .zoomOut, isRepeat: true))
+        XCTAssertFalse(GridKeyRouting.allowsZoomShortcut(action: .reset, isRepeat: true))
+    }
+
+    @MainActor
+    func test_gridKeyRouting_resetZoomCenterBundleID_preservesSelectionAndTrimsBlank() throws {
+        // Pure normalization matrix.
+        XCTAssertNil(GridKeyRouting.resetZoomCenterBundleID(selectedBundleID: nil))
+        XCTAssertNil(GridKeyRouting.resetZoomCenterBundleID(selectedBundleID: ""))
+        XCTAssertNil(GridKeyRouting.resetZoomCenterBundleID(selectedBundleID: "   \t\n  "))
+        XCTAssertEqual(
+            GridKeyRouting.resetZoomCenterBundleID(selectedBundleID: "com.apple.Safari"),
+            "com.apple.Safari"
+        )
+        XCTAssertEqual(
+            GridKeyRouting.resetZoomCenterBundleID(selectedBundleID: "  com.apple.Safari \n"),
+            "com.apple.Safari"
+        )
+
+        // End-to-end check with HoneycombLensModel.resetZoom(centeringOn:):
+        // Camera centers on the selected peripheral cell rather than yanking back to cells.first.
+        let gridState = GridState()
+        gridState.apps = (0..<19).map { i in
+            GridState.GridApp(
+                bundleID: "com.example.app\(i)",
+                name: "App \(i)",
+                url: URL(fileURLWithPath: "/Applications/App\(i).app")
+            )
+        }
+        let lens = gridState.lens
+        lens.sync(ids: gridState.filteredApps.map(\.bundleID), metrics: .scaled(1))
+
+        let peripheralID = "com.example.app14"
+        let peripheralIdx = try XCTUnwrap(lens.ids.firstIndex(of: peripheralID))
+        let peripheralCell = lens.cells[peripheralIdx]
+        let originCell = try XCTUnwrap(lens.cells.first)
+        XCTAssertGreaterThan(
+            hypot(peripheralCell.x - originCell.x, peripheralCell.y - originCell.y),
+            100,
+            "Sanity check: selected app must sit well away from origin cell #0"
+        )
+
+        // Animated mode: resetZoom targets 1.0x and glides camera to peripheralCell.
+        lens.reduceMotionOverride = false
+        gridState.selectedBundleID = peripheralID
+        lens.zoomBy(factor: 1.4)
+        for _ in 0..<120 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertGreaterThan(lens.zoom, 1.2)
+
+        lens.resetZoom(
+            centeringOn: GridKeyRouting.resetZoomCenterBundleID(
+                selectedBundleID: gridState.selectedBundleID
+            )
+        )
+        XCTAssertEqual(lens.zoomTarget ?? 0, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.panTarget, peripheralCell)
+        for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+        XCTAssertEqual(lens.at.x, peripheralCell.x, accuracy: 0.01)
+        XCTAssertEqual(lens.at.y, peripheralCell.y, accuracy: 0.01)
+
+        // Reduce Motion mode: resetZoom snaps zoom to 1.0x and camera synchronously onto peripheralCell.
+        lens.reduceMotionOverride = true
+        lens.zoomBy(factor: 0.65)
+        XCTAssertLessThan(lens.zoom, 0.8)
+        lens.resetZoom(
+            centeringOn: GridKeyRouting.resetZoomCenterBundleID(
+                selectedBundleID: "  \(peripheralID)  "
+            )
+        )
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.at.x, peripheralCell.x, accuracy: 0.0001)
+        XCTAssertEqual(lens.at.y, peripheralCell.y, accuracy: 0.0001)
+
+        // Blank/nil selection falls back gracefully to origin cell #0.
+        lens.resetZoom(
+            centeringOn: GridKeyRouting.resetZoomCenterBundleID(selectedBundleID: "   ")
+        )
+        XCTAssertEqual(lens.at.x, originCell.x, accuracy: 0.0001)
+        XCTAssertEqual(lens.at.y, originCell.y, accuracy: 0.0001)
+        lens.stop()
+    }
 }

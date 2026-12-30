@@ -128,6 +128,114 @@ struct HoneycombLensView: View {
         let textOpacity: Double
     }
 
+    /// One app paired with its resolved world-space honeycomb cell for a
+    /// single `HoneycombLensCanvas` frame.
+    internal struct RenderItem: Equatable, Sendable {
+        let app: GridState.GridApp
+        let cell: CGPoint
+    }
+
+    /// Snapshot resolved before projecting `HoneycombLensCanvas` so 1-frame
+    /// lags between `gridState.filteredApps` mutations and `lens.sync(...)`
+    /// never flash blank or pair new apps with stale coordinates.
+    internal struct RenderSnapshot: Equatable, Sendable {
+        let items: [RenderItem]
+        let cameraOverride: CGPoint?
+    }
+
+    /// Resolves the `(app, cell)` pairs and optional camera override for a
+    /// single `HoneycombLensCanvas` frame without mutating any `@Published`
+    /// state during drawing:
+    /// - Empty `filteredApps` → empty snapshot (keeps empty-search state clean).
+    /// - Tier 1 (synchronized fast path): `lensIDs` matches `filteredApps` in
+    ///   count and order and aligns with `displayCells` → draw directly.
+    /// - Tier 2 (1-frame reflow-lag bridge): `lensIDs` is non-empty and aligns
+    ///   with `displayCells` → resolve previous frame's apps by bundle ID via
+    ///   `appLookup` (falling back to `filteredApps`) so icons stay anchored
+    ///   until `syncModel` starts the animated reflow on the next tick.
+    /// - Tier 3 (empty `displayCells` / empty-bridge fallback, e.g. `0 → N` or
+    ///   cold mount before `.onAppear`): compute fresh lattice cells and center
+    ///   the camera override on `selectedBundleID` (or index 0).
+    internal static func resolveRenderSnapshot(
+        filteredApps: [GridState.GridApp],
+        lensIDs: [String],
+        displayCells: [CGPoint],
+        appLookup: (String) -> GridState.GridApp?,
+        selectedBundleID: String?,
+        metrics: HoneycombLensGeometry.Metrics
+    ) -> RenderSnapshot {
+        guard !filteredApps.isEmpty else {
+            return RenderSnapshot(items: [], cameraOverride: nil)
+        }
+
+        // Tier 1: Synchronized fast path.
+        if lensIDs.count == displayCells.count, lensIDs.count == filteredApps.count {
+            var allMatch = true
+            for i in filteredApps.indices where lensIDs[i] != filteredApps[i].bundleID {
+                allMatch = false
+                break
+            }
+            if allMatch {
+                var items: [RenderItem] = []
+                items.reserveCapacity(filteredApps.count)
+                for i in filteredApps.indices {
+                    items.append(RenderItem(app: filteredApps[i], cell: displayCells[i]))
+                }
+                return RenderSnapshot(items: items, cameraOverride: nil)
+            }
+        }
+
+        // Tier 2: 1-frame reflow-lag bridge using the previous frame's IDs/cells.
+        if !lensIDs.isEmpty, lensIDs.count == displayCells.count {
+            var bridgedItems: [RenderItem] = []
+            bridgedItems.reserveCapacity(lensIDs.count)
+            var filteredFallbackByID: [String: GridState.GridApp]?
+            for i in lensIDs.indices {
+                let id = lensIDs[i]
+                let resolvedApp: GridState.GridApp?
+                if let lookedUp = appLookup(id) {
+                    resolvedApp = lookedUp
+                } else {
+                    if filteredFallbackByID == nil {
+                        var map: [String: GridState.GridApp] = [:]
+                        map.reserveCapacity(filteredApps.count)
+                        for candidate in filteredApps {
+                            map[candidate.bundleID] = candidate
+                        }
+                        filteredFallbackByID = map
+                    }
+                    resolvedApp = filteredFallbackByID?[id]
+                }
+                if let resolvedApp {
+                    bridgedItems.append(RenderItem(app: resolvedApp, cell: displayCells[i]))
+                }
+            }
+            if !bridgedItems.isEmpty {
+                return RenderSnapshot(items: bridgedItems, cameraOverride: nil)
+            }
+        }
+
+        // Tier 3: Empty displayCells / empty-bridge fallback (e.g. 0 → N or cold mount).
+        let fallbackCells = HoneycombLensGeometry.cells(
+            count: filteredApps.count,
+            spacing: metrics.spacing,
+            stretch: metrics.stretch
+        )
+        let pairCount = min(filteredApps.count, fallbackCells.count)
+        var fallbackItems: [RenderItem] = []
+        fallbackItems.reserveCapacity(pairCount)
+        for i in 0..<pairCount {
+            fallbackItems.append(RenderItem(app: filteredApps[i], cell: fallbackCells[i]))
+        }
+        let selectedIndex = selectedBundleID.flatMap { id in
+            filteredApps.firstIndex(where: { $0.bundleID == id })
+        } ?? 0
+        let cameraOverride = fallbackCells.indices.contains(selectedIndex)
+            ? fallbackCells[selectedIndex]
+            : nil
+        return RenderSnapshot(items: fallbackItems, cameraOverride: cameraOverride)
+    }
+
     /// Pure render-pass input describing one visible honeycomb item for
     /// deterministic two-pass z-order verification.
     internal struct RenderPassInput: Equatable, Sendable {
@@ -948,15 +1056,22 @@ private struct HoneycombLensCanvas: View {
         size: CGSize,
         metrics: HoneycombLensGeometry.Metrics
     ) {
-        let apps = gridState.filteredApps
-        let cells = lens.displayCells
-        guard !apps.isEmpty, apps.count == cells.count, size.width > 0, size.height > 0 else { return }
+        guard size.width > 0, size.height > 0 else { return }
+        let snapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: gridState.filteredApps,
+            lensIDs: lens.ids,
+            displayCells: lens.displayCells,
+            appLookup: { gridState.app(forBundleID: $0) },
+            selectedBundleID: selection.selectedBundleID,
+            metrics: metrics
+        )
+        guard !snapshot.items.isEmpty else { return }
 
         let effectiveHeight = max(1, size.height - topSafeInset)
         let centre = CGPoint(x: size.width / 2, y: topSafeInset + effectiveHeight / 2)
         let maxRadius = hypot(size.width / 2, effectiveHeight / 2)
         let zoom = lens.zoom
-        let at = lens.at
+        let at = snapshot.cameraOverride ?? lens.at
         let running = gridState.runningBundleIDs
         let selectedID = selection.selectedBundleID
         let hoveredID = lens.isMoving ? nil : (selection.hoveredBundleID ?? lens.lastHoveredID)
@@ -969,7 +1084,7 @@ private struct HoneycombLensCanvas: View {
         // in ascending index order; only the <= 3 elevated items (selected /
         // hovered / committing) are deferred and drawn last above neighbors.
         var baseVisible: [DrawItem] = []
-        baseVisible.reserveCapacity(min(apps.count, 160))
+        baseVisible.reserveCapacity(min(snapshot.items.count, 160))
         var elevatedVisible: [DrawItem] = []
         elevatedVisible.reserveCapacity(3)
 
@@ -977,9 +1092,9 @@ private struct HoneycombLensCanvas: View {
         var commitAnchor: CGPoint = centre
 
         PerfSignpost.measure("lensProject") {
-            for i in cells.indices {
+            for (i, renderItem) in snapshot.items.enumerated() {
                 let placement = HoneycombLensGeometry.place(
-                    cell: cells[i],
+                    cell: renderItem.cell,
                     at: at,
                     viewSize: size,
                     metrics: metrics,
@@ -987,7 +1102,7 @@ private struct HoneycombLensCanvas: View {
                     centre: centre
                 )
                 guard placement.opacity > 0.015 else { continue }
-                let app = apps[i]
+                let app = renderItem.app
                 let isSel = app.bundleID == selectedID
                 let isHov = app.bundleID == hoveredID && hoverStrength > 0.01
                 let isCom = app.bundleID == committingID

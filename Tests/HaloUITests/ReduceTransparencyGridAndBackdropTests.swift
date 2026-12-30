@@ -135,6 +135,75 @@ final class ReduceTransparencyGridAndBackdropTests: XCTestCase {
         XCTAssertGreaterThan(rtHC.radialOuterOpacity, rtLow.radialOuterOpacity)
     }
 
+    // MARK: - HoneycombGridView.showsAtmosphereOverlay
+
+    func test_honeycombGridView_showsAtmosphereOverlay_disablesUnderReduceTransparency() throws {
+        XCTAssertTrue(HoneycombGridView.showsAtmosphereOverlay(reduceTransparency: false))
+        XCTAssertFalse(HoneycombGridView.showsAtmosphereOverlay(reduceTransparency: true))
+
+        let gridState = GridState()
+        let size = CGSize(width: 200, height: 200)
+
+        func visibleAlphaPixels(reduceTransparency: Bool) throws -> Int {
+            let view = GridAtmosphereOverlay(
+                gridState: gridState,
+                selection: gridState.selection,
+                viewSize: size,
+                topSafeInset: 0,
+                reduceTransparency: reduceTransparency
+            )
+            .frame(width: size.width, height: size.height)
+
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            var renderedSize: CGSize = .zero
+            var visible = 0
+            var createdContext = false
+            renderer.render(rasterizationScale: 1) { rendered, draw in
+                renderedSize = rendered
+                let width = max(1, Int(rendered.width.rounded()))
+                let height = max(1, Int(rendered.height.rounded()))
+                var rgba = [UInt8](repeating: 0, count: width * height * 4)
+                let colorSpace = CGColorSpaceCreateDeviceRGB()
+                rgba.withUnsafeMutableBytes { rawBuffer in
+                    guard let baseAddress = rawBuffer.baseAddress,
+                          let ctx = CGContext(
+                              data: baseAddress,
+                              width: width,
+                              height: height,
+                              bitsPerComponent: 8,
+                              bytesPerRow: width * 4,
+                              space: colorSpace,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                          ) else { return }
+                    createdContext = true
+                    draw(ctx)
+                }
+                for alphaIndex in stride(from: 3, to: rgba.count, by: 4) where rgba[alphaIndex] > 0 {
+                    visible += 1
+                }
+            }
+            XCTAssertTrue(createdContext, "Expected CGContext for GridAtmosphereOverlay render")
+            XCTAssertEqual(renderedSize.width, size.width, accuracy: 0.5)
+            XCTAssertEqual(renderedSize.height, size.height, accuracy: 0.5)
+            return visible
+        }
+
+        let standardVisible = try visibleAlphaPixels(reduceTransparency: false)
+        let reducedVisible = try visibleAlphaPixels(reduceTransparency: true)
+
+        XCTAssertGreaterThan(
+            standardVisible,
+            0,
+            "GridAtmosphereOverlay with reduceTransparency=false must render visible glow pixels"
+        )
+        XCTAssertEqual(
+            reducedVisible,
+            0,
+            "GridAtmosphereOverlay with reduceTransparency=true must render 0 visible alpha pixels"
+        )
+    }
+
     // MARK: - HoneycombGridView.capsuleChromeStyle
 
     func test_honeycombGridView_capsuleChromeStyle_reduceTransparencySwitchesToOpaqueDarkCapsule() {

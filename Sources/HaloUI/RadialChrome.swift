@@ -49,6 +49,7 @@ extension RadialView {
             isDark: colorScheme == .dark,
             highContrast: isHighContrast,
             reduceMotion: reduceMotion,
+            reduceTransparency: isReduceTransparency,
             haloDiameter: layout.discDiameter,
             totalDiameter: layout.totalDiameter
         )

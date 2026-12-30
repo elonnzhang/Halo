@@ -774,4 +774,178 @@ final class SoftMistGlowTests: XCTestCase {
             "Reduce Motion mean delta between phase 0.0 and 3.0 too large (\(reducedMetrics.meanDelta))"
         )
     }
+
+    // MARK: - Reduce Transparency suppression (Halo & Wash)
+
+    private func countVisibleAlphaPixels<V: View>(
+        in view: V,
+        expectedSize: CGSize
+    ) throws -> Int {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1
+        var renderedSize: CGSize = .zero
+        var visible = 0
+        var createdContext = false
+        renderer.render(rasterizationScale: 1) { size, draw in
+            renderedSize = size
+            let width = max(1, Int(size.width.rounded()))
+            let height = max(1, Int(size.height.rounded()))
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            rgba.withUnsafeMutableBytes { rawBuffer in
+                guard let baseAddress = rawBuffer.baseAddress,
+                      let ctx = CGContext(
+                          data: baseAddress,
+                          width: width,
+                          height: height,
+                          bitsPerComponent: 8,
+                          bytesPerRow: width * 4,
+                          space: colorSpace,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                      ) else { return }
+                createdContext = true
+                draw(ctx)
+            }
+            for pixelStart in stride(from: 3, to: rgba.count, by: 4) where rgba[pixelStart] > 0 {
+                visible += 1
+            }
+        }
+        XCTAssertTrue(createdContext, "Expected CGContext for ImageRenderer.render")
+        XCTAssertEqual(renderedSize.width, expectedSize.width, accuracy: 0.5)
+        XCTAssertEqual(renderedSize.height, expectedSize.height, accuracy: 0.5)
+        return visible
+    }
+
+    func test_softMistHaloView_reduceTransparencySuppressesRenderingAndAnimation() throws {
+        var checkedCases = 0
+        for isPresented in [false, true] {
+            for reduceMotion in [false, true] {
+                for reduceTransparency in [false, true] {
+                    checkedCases += 1
+                    XCTAssertEqual(
+                        SoftMistHaloView.shouldRender(reduceTransparency: reduceTransparency),
+                        !reduceTransparency,
+                        "SoftMistHaloView.shouldRender mismatch for reduceTransparency=\(reduceTransparency)"
+                    )
+                    XCTAssertEqual(
+                        SoftMistHaloView.shouldAnimate(
+                            isPresented: isPresented,
+                            reduceMotion: reduceMotion,
+                            reduceTransparency: reduceTransparency
+                        ),
+                        isPresented && !reduceMotion && !reduceTransparency,
+                        "SoftMistHaloView.shouldAnimate mismatch for isPresented=\(isPresented), reduceMotion=\(reduceMotion), reduceTransparency=\(reduceTransparency)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(checkedCases, 8)
+
+        let total: CGFloat = 240
+        let sampleColor = IdentityColor.fromSRGB(r: 0.96, g: 0.24, b: 0.44)
+        let expectedSize = CGSize(width: total, height: total)
+
+        let standardView = SoftMistHaloView(
+            identityColor: sampleColor,
+            isHovering: true,
+            isPresented: true,
+            isDark: true,
+            highContrast: false,
+            reduceMotion: false,
+            reduceTransparency: false,
+            haloDiameter: 140,
+            totalDiameter: total
+        )
+        .environment(\.softMistPhaseTimeOverride, 3.0)
+
+        let reducedView = SoftMistHaloView(
+            identityColor: sampleColor,
+            isHovering: true,
+            isPresented: true,
+            isDark: true,
+            highContrast: false,
+            reduceMotion: false,
+            reduceTransparency: true,
+            haloDiameter: 140,
+            totalDiameter: total
+        )
+        .environment(\.softMistPhaseTimeOverride, 3.0)
+
+        let standardVisible = try countVisibleAlphaPixels(in: standardView, expectedSize: expectedSize)
+        let reducedVisible = try countVisibleAlphaPixels(in: reducedView, expectedSize: expectedSize)
+
+        XCTAssertGreaterThan(
+            standardVisible,
+            0,
+            "SoftMistHaloView with reduceTransparency=false must render visible glow pixels"
+        )
+        XCTAssertEqual(
+            reducedVisible,
+            0,
+            "SoftMistHaloView with reduceTransparency=true must render 0 visible alpha pixels"
+        )
+    }
+
+    func test_softMistWashView_reduceTransparencySuppressesRenderingAndAnimation() throws {
+        var checkedCases = 0
+        for isActive in [false, true] {
+            for reduceMotion in [false, true] {
+                for reduceTransparency in [false, true] {
+                    checkedCases += 1
+                    XCTAssertEqual(
+                        SoftMistWashView.shouldRender(reduceTransparency: reduceTransparency),
+                        !reduceTransparency,
+                        "SoftMistWashView.shouldRender mismatch for reduceTransparency=\(reduceTransparency)"
+                    )
+                    XCTAssertEqual(
+                        SoftMistWashView.shouldAnimate(
+                            isActive: isActive,
+                            reduceMotion: reduceMotion,
+                            reduceTransparency: reduceTransparency
+                        ),
+                        isActive && !reduceMotion && !reduceTransparency,
+                        "SoftMistWashView.shouldAnimate mismatch for isActive=\(isActive), reduceMotion=\(reduceMotion), reduceTransparency=\(reduceTransparency)"
+                    )
+                }
+            }
+        }
+        XCTAssertEqual(checkedCases, 8)
+
+        let cardSize = CGSize(width: 240, height: 140)
+        let sampleColor = IdentityColor.fromSRGB(r: 0.24, g: 0.62, b: 0.96)
+
+        let standardWash = SoftMistWashView(
+            identityColor: sampleColor,
+            fallbackColor: .accentColor,
+            cornerRadius: 16,
+            isActive: true,
+            reduceTransparencyOverride: false
+        )
+        .frame(width: cardSize.width, height: cardSize.height)
+        .environment(\.colorScheme, .dark)
+
+        let reducedWash = SoftMistWashView(
+            identityColor: sampleColor,
+            fallbackColor: .accentColor,
+            cornerRadius: 16,
+            isActive: true,
+            reduceTransparencyOverride: true
+        )
+        .frame(width: cardSize.width, height: cardSize.height)
+        .environment(\.colorScheme, .dark)
+
+        let standardVisible = try countVisibleAlphaPixels(in: standardWash, expectedSize: cardSize)
+        let reducedVisible = try countVisibleAlphaPixels(in: reducedWash, expectedSize: cardSize)
+
+        XCTAssertGreaterThan(
+            standardVisible,
+            0,
+            "SoftMistWashView with reduceTransparencyOverride=false must render visible wash pixels"
+        )
+        XCTAssertEqual(
+            reducedVisible,
+            0,
+            "SoftMistWashView with reduceTransparencyOverride=true must render 0 visible alpha pixels"
+        )
+    }
 }

@@ -397,6 +397,14 @@ public struct HoneycombGridView: View {
             && filteredCount == 0
     }
 
+    /// Returns `true` when ALL Launchpad should mount its translucent
+    /// content-aware `.plusLighter` ambient glow behind the honeycomb.
+    /// Suppressed under Reduce Transparency so the opaque dark slate backdrop
+    /// stays crisp without translucent radial washes.
+    internal static func showsAtmosphereOverlay(reduceTransparency: Bool) -> Bool {
+        !reduceTransparency
+    }
+
     /// Returns `true` when ALL chrome controls (`ProfileTabBar`, search clear,
     /// running-only filter, and empty-running reset) may respond to pointer or
     /// VoiceOver interaction. Blocks late taps during dismiss/leave fades
@@ -445,12 +453,15 @@ public struct HoneycombGridView: View {
         GeometryReader { proxy in
             ZStack(alignment: .top) {
                 backdrop
-                GridAtmosphereOverlay(
-                    gridState: gridState,
-                    selection: gridState.selection,
-                    viewSize: proxy.size,
-                    topSafeInset: topSafeInset
-                )
+                if Self.showsAtmosphereOverlay(reduceTransparency: isReduceTransparency) {
+                    GridAtmosphereOverlay(
+                        gridState: gridState,
+                        selection: gridState.selection,
+                        viewSize: proxy.size,
+                        topSafeInset: topSafeInset,
+                        reduceTransparency: isReduceTransparency
+                    )
+                }
 
                 if gridState.isLoading && gridState.apps.isEmpty {
                     loadingHint
@@ -982,40 +993,56 @@ public struct HoneycombGridView: View {
 /// Isolated subview for the content-aware ambient halo behind the honeycomb so
 /// hover / selection / async identity-color updates never invalidate
 /// `HoneycombGridView.body`, `backdrop`, or `topChrome`.
-private struct GridAtmosphereOverlay: View {
+internal struct GridAtmosphereOverlay: View {
     let gridState: GridState
     @ObservedObject var selection: GridState.SelectionState
     let viewSize: CGSize
     let topSafeInset: CGFloat
-    @ObservedObject private var prefs = AppPreferences.shared
+    let reduceTransparency: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        let _ = selection.identityColorRevision
-        let activeID = selection.hoveredBundleID ?? selection.selectedBundleID
-        let accent = activeID.flatMap { gridState.identityColor(for: $0) }
-        let tintColor = accent?.swiftUIColor ?? Color.white
-        let hasActiveTint = accent != nil
-        let diameter = min(viewSize.width, viewSize.height) * 0.88
+    internal init(
+        gridState: GridState,
+        selection: GridState.SelectionState,
+        viewSize: CGSize,
+        topSafeInset: CGFloat,
+        reduceTransparency: Bool = false
+    ) {
+        self.gridState = gridState
+        self.selection = selection
+        self.viewSize = viewSize
+        self.topSafeInset = topSafeInset
+        self.reduceTransparency = reduceTransparency
+    }
 
-        Circle()
-            .fill(
-                RadialGradient(
-                    colors: [
-                        tintColor.opacity(hasActiveTint ? 0.15 : 0.055),
-                        tintColor.opacity(hasActiveTint ? 0.045 : 0.015),
-                        Color.clear,
-                    ],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: diameter * 0.5
+    var body: some View {
+        if HoneycombGridView.showsAtmosphereOverlay(reduceTransparency: reduceTransparency) {
+            let _ = selection.identityColorRevision
+            let activeID = selection.hoveredBundleID ?? selection.selectedBundleID
+            let accent = activeID.flatMap { gridState.identityColor(for: $0) }
+            let tintColor = accent?.swiftUIColor ?? Color.white
+            let hasActiveTint = accent != nil
+            let diameter = min(viewSize.width, viewSize.height) * 0.88
+
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [
+                            tintColor.opacity(hasActiveTint ? 0.15 : 0.055),
+                            tintColor.opacity(hasActiveTint ? 0.045 : 0.015),
+                            Color.clear,
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: diameter * 0.5
+                    )
                 )
-            )
-            .frame(width: diameter, height: diameter)
-            .blendMode(.plusLighter)
-            .position(x: viewSize.width / 2, y: topSafeInset + (viewSize.height - topSafeInset) / 2)
-            .allowsHitTesting(false)
-            .animation(reduceMotion ? nil : .Halo.surface(reduceMotion: false), value: activeID)
+                .frame(width: diameter, height: diameter)
+                .blendMode(.plusLighter)
+                .position(x: viewSize.width / 2, y: topSafeInset + (viewSize.height - topSafeInset) / 2)
+                .allowsHitTesting(false)
+                .animation(reduceMotion ? nil : .Halo.surface(reduceMotion: false), value: activeID)
+        }
     }
 }
 

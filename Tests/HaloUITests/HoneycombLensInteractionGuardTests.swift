@@ -1022,4 +1022,199 @@ final class HoneycombLensInteractionGuardTests: XCTestCase {
         lens.stop()
         XCTAssertTrue(lens._activeTasksForTests.isEmpty)
     }
+
+    // MARK: - Canvas Render Snapshot Reflow-Lag Bridge (Wave 158 F1)
+
+    func test_resolveRenderSnapshot_synchronizedFastPathMatchesDisplayCells() {
+        let gridState = makeGridState(appCount: 5)
+        let metrics = HoneycombLensGeometry.Metrics.scaled(1)
+        let customCells: [CGPoint] = [
+            CGPoint(x: 10, y: 20),
+            CGPoint(x: 110, y: 25),
+            CGPoint(x: -90, y: 40),
+            CGPoint(x: 45, y: -80),
+            CGPoint(x: -55, y: -60),
+        ]
+        let apps = gridState.filteredApps
+        let lensIDs = apps.map(\.bundleID)
+
+        var lookupCalled = false
+        let snapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: apps,
+            lensIDs: lensIDs,
+            displayCells: customCells,
+            appLookup: { _ in
+                lookupCalled = true
+                return nil
+            },
+            selectedBundleID: apps[2].bundleID,
+            metrics: metrics
+        )
+
+        XCTAssertFalse(lookupCalled, "Synchronized Tier 1 fast path must not hit appLookup")
+        XCTAssertNil(snapshot.cameraOverride)
+        XCTAssertEqual(snapshot.items.count, apps.count)
+        for i in apps.indices {
+            XCTAssertEqual(snapshot.items[i].app, apps[i])
+            XCTAssertEqual(snapshot.items[i].cell, customCells[i])
+        }
+    }
+
+    func test_resolveRenderSnapshot_countMismatchFallsBackToPreviousLensIDsWithoutBlankFrame() {
+        let gridState = makeGridState(appCount: 6)
+        let metrics = HoneycombLensGeometry.Metrics.scaled(1)
+        // Lens is synced to all 6 apps before search narrows filteredApps down to 2 apps.
+        let previousIDs = gridState.lens.ids
+        let previousCells = gridState.lens.displayCells
+        XCTAssertEqual(previousIDs.count, 6)
+        XCTAssertEqual(previousCells.count, 6)
+
+        // Simulate 1-frame reflow lag: filteredApps changes count (6 -> 2) before lens.sync runs.
+        let narrowedApps = [gridState.apps[1], gridState.apps[4]]
+        let snapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: narrowedApps,
+            lensIDs: previousIDs,
+            displayCells: previousCells,
+            appLookup: { gridState.app(forBundleID: $0) },
+            selectedBundleID: narrowedApps[0].bundleID,
+            metrics: metrics
+        )
+
+        XCTAssertNil(snapshot.cameraOverride, "Tier 2 bridge must keep lens.at steady until syncModel starts glide")
+        XCTAssertEqual(snapshot.items.count, 6, "Count mismatch must bridge previous frame's icons instead of flashing blank")
+        for i in previousIDs.indices {
+            XCTAssertEqual(snapshot.items[i].app.bundleID, previousIDs[i])
+            XCTAssertEqual(snapshot.items[i].cell, previousCells[i])
+        }
+
+        // Also verify reverse count mismatch (2 -> 6, e.g. clearing search with ⌘⌫ or toggling ⌘L).
+        let smallIDs = ["com.example.app1", "com.example.app4"]
+        let smallCells = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0)]
+        let expandSnapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: gridState.apps,
+            lensIDs: smallIDs,
+            displayCells: smallCells,
+            appLookup: { gridState.app(forBundleID: $0) },
+            selectedBundleID: "com.example.app0",
+            metrics: metrics
+        )
+        XCTAssertNil(expandSnapshot.cameraOverride)
+        XCTAssertEqual(expandSnapshot.items.map(\.app.bundleID), smallIDs)
+        XCTAssertEqual(expandSnapshot.items.map(\.cell), smallCells)
+    }
+
+    func test_resolveRenderSnapshot_sameCountDifferentOrderAvoidsWrongAppAtWrongCell() {
+        let gridState = makeGridState(appCount: 5)
+        let metrics = HoneycombLensGeometry.Metrics.scaled(1)
+
+        // Case A: Same count (3 == 3), different members ("ca" -> "co").
+        let oldIDs = ["com.example.app0", "com.example.app1", "com.example.app2"]
+        let oldCells = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: -100, y: 0)]
+        let newSameCountDifferentMembers = [gridState.apps[2], gridState.apps[3], gridState.apps[4]]
+
+        let diffMembersSnapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: newSameCountDifferentMembers,
+            lensIDs: oldIDs,
+            displayCells: oldCells,
+            appLookup: { gridState.app(forBundleID: $0) },
+            selectedBundleID: "com.example.app2",
+            metrics: metrics
+        )
+        XCTAssertNil(diffMembersSnapshot.cameraOverride)
+        XCTAssertEqual(
+            diffMembersSnapshot.items.map(\.app.bundleID),
+            oldIDs,
+            "Same-count member change must draw previous frame's apps at their matching cells, never new apps at stale cells"
+        )
+        XCTAssertEqual(diffMembersSnapshot.items.map(\.cell), oldCells)
+
+        // Case B: Same count (3 == 3), same members but reordered.
+        let reorderedApps = [gridState.apps[2], gridState.apps[0], gridState.apps[1]]
+        let reorderedSnapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: reorderedApps,
+            lensIDs: oldIDs,
+            displayCells: oldCells,
+            appLookup: { gridState.app(forBundleID: $0) },
+            selectedBundleID: "com.example.app2",
+            metrics: metrics
+        )
+        XCTAssertNil(reorderedSnapshot.cameraOverride)
+        XCTAssertEqual(
+            reorderedSnapshot.items.map(\.app.bundleID),
+            oldIDs,
+            "Same-count reordering must preserve previous (id, cell) pairing during 1-frame reflow lag"
+        )
+        XCTAssertEqual(reorderedSnapshot.items.map(\.cell), oldCells)
+    }
+
+    func test_resolveRenderSnapshot_emptyDisplayCellsComputesFallbackCellsCenteredOnSelection() {
+        let gridState = makeGridState(appCount: 7)
+        let metrics = HoneycombLensGeometry.Metrics.scaled(1)
+        let apps = gridState.apps
+        let expectedCells = HoneycombLensGeometry.cells(
+            count: apps.count,
+            spacing: metrics.spacing,
+            stretch: metrics.stretch
+        )
+
+        // Cold mount or 0 -> N recovery: empty lensIDs & displayCells, selected peripheral app #4.
+        let selectedTarget = apps[4].bundleID
+        let snapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: apps,
+            lensIDs: [],
+            displayCells: [],
+            appLookup: { gridState.app(forBundleID: $0) },
+            selectedBundleID: selectedTarget,
+            metrics: metrics
+        )
+
+        XCTAssertEqual(snapshot.items.map(\.app), apps)
+        XCTAssertEqual(snapshot.items.map(\.cell), expectedCells)
+        XCTAssertEqual(snapshot.cameraOverride, expectedCells[4])
+
+        // When selectedBundleID is nil or absent from filteredApps, cameraOverride centers on index 0.
+        let fallbackToOriginSnapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: apps,
+            lensIDs: [],
+            displayCells: [],
+            appLookup: { gridState.app(forBundleID: $0) },
+            selectedBundleID: "com.example.missing",
+            metrics: metrics
+        )
+        XCTAssertEqual(fallbackToOriginSnapshot.items.map(\.app), apps)
+        XCTAssertEqual(fallbackToOriginSnapshot.items.map(\.cell), expectedCells)
+        XCTAssertEqual(fallbackToOriginSnapshot.cameraOverride, expectedCells[0])
+
+        // Also falls through cleanly to Tier 3 when stale lensIDs resolve to zero apps (empty bridge).
+        let emptyBridgeSnapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: apps,
+            lensIDs: ["com.example.removed0", "com.example.removed1"],
+            displayCells: [CGPoint(x: 10, y: 10), CGPoint(x: 20, y: 20)],
+            appLookup: { _ in nil },
+            selectedBundleID: apps[2].bundleID,
+            metrics: metrics
+        )
+        XCTAssertEqual(emptyBridgeSnapshot.items.map(\.app), apps)
+        XCTAssertEqual(emptyBridgeSnapshot.items.map(\.cell), expectedCells)
+        XCTAssertEqual(emptyBridgeSnapshot.cameraOverride, expectedCells[2])
+    }
+
+    func test_resolveRenderSnapshot_emptyFilteredAppsReturnsEmpty() {
+        let gridState = makeGridState(appCount: 4)
+        let metrics = HoneycombLensGeometry.Metrics.scaled(1)
+
+        // Even when lens still holds previous frame's IDs and displayCells, empty filteredApps returns empty
+        // so the empty-search placeholder is never occluded by stale icons.
+        let snapshot = HoneycombLensView.resolveRenderSnapshot(
+            filteredApps: [],
+            lensIDs: gridState.lens.ids,
+            displayCells: gridState.lens.displayCells,
+            appLookup: { gridState.app(forBundleID: $0) },
+            selectedBundleID: nil,
+            metrics: metrics
+        )
+
+        XCTAssertTrue(snapshot.items.isEmpty)
+        XCTAssertNil(snapshot.cameraOverride)
+    }
 }
