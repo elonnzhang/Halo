@@ -2020,8 +2020,8 @@ struct DiagnosticViewerSheet: View {
             for bundleID in toResolve {
                 guard !Task.isCancelled else { return }
                 if let resolved = Self.resolveAppInfoOffMain(for: bundleID) {
-                    newlyResolved[bundleID] = .resolved(resolved.name)
                     resolvedURLs[bundleID] = resolved.url
+                    newlyResolved[bundleID] = resolved.name.map { .resolved($0) } ?? .missing
                 } else {
                     newlyResolved[bundleID] = .missing
                 }
@@ -2505,11 +2505,15 @@ struct DiagnosticViewerSheet: View {
         )
     }
 
-    private nonisolated static func resolveAppInfoOffMain(for bundleID: String) -> (name: String, url: URL)? {
+    private nonisolated static func resolveAppInfoOffMain(for bundleID: String) -> (name: String?, url: URL)? {
         guard let url = AppIconResolver.applicationURL(for: bundleID) else {
             return nil
         }
-        return (AppIconResolver.localizedAppName(for: url), url)
+        let name = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: AppIconResolver.localizedAppName(for: url),
+            forBundleID: bundleID
+        )
+        return (name, url)
     }
 
     private nonisolated static func fetchRunningDockBundleIDsOffMain() -> [String] {
@@ -2517,24 +2521,29 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func cachedResolvedName(for bundleID: String) -> String? {
-        if case .resolved(let name) = appNameCache[bundleID] {
-            return name
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .resolved(let name) = appNameCache[key] {
+            return SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                candidate: name,
+                forBundleID: key
+            )
         }
         return nil
     }
 
     private func displayName(for bundleID: String, fallback: String?) -> String {
-        if let cached = appNameCache[bundleID] {
-            switch cached {
-            case .resolved(let name):
-                return name
-            case .missing:
-                if let fallback, !fallback.isEmpty { return fallback }
-                return bundleID
-            }
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cachedNames: [String: String]
+        if let cached = cachedResolvedName(for: key) {
+            cachedNames = [key: cached]
+        } else {
+            cachedNames = [:]
         }
-        if let fallback, !fallback.isEmpty { return fallback }
-        return bundleID
+        return SettingsAppMetadataPolicy.displayNameOrFallback(
+            forBundleID: bundleID,
+            cachedNames: cachedNames,
+            fallback: fallback
+        )
     }
 
     private func formattedTimestamp(_ entry: DiagnosticLogEntry) -> String {

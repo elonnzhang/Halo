@@ -40,22 +40,16 @@ public final class UsageStore: @unchecked Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private static func normalizedDisplayName(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     /// Normalize a `names` dictionary to trimmed non-empty bundleID keys and
     /// trimmed non-empty display names (omitting raw bundleID placeholders
-    /// where `value == key`), giving canonical (`rawKey == trimmed`) keys
-    /// precedence over whitespace-padded duplicates.
+    /// matching `key` case-insensitively), giving canonical (`rawKey == trimmed`)
+    /// keys precedence over whitespace-padded duplicates.
     private static func normalizedNames(_ names: [String: String]) -> [String: String] {
         var result: [String: String] = [:]
         var hasCanonicalKey: Set<String> = []
         for rawKey in names.keys.sorted() {
             guard let key = normalizedBundleID(rawKey),
-                  let value = names[rawKey].flatMap(normalizedDisplayName),
-                  value != key
+                  let value = WheelSlotNameWarmupPolicy.normalizedDisplayName(names[rawKey], for: key)
             else { continue }
             if rawKey == key {
                 result[key] = value
@@ -75,8 +69,7 @@ public final class UsageStore: @unchecked Sendable {
         var bestDate: Date?
         for (app, stamps) in timestamps {
             guard normalizedBundleID(app.bundleID) == bundleID,
-                  let candidateName = normalizedDisplayName(app.name),
-                  candidateName != bundleID
+                  let candidateName = WheelSlotNameWarmupPolicy.normalizedDisplayName(app.name, for: bundleID)
             else { continue }
             let candidateDate = stamps.filter(isFiniteDate).max()
             if let currentName = bestName {
@@ -136,8 +129,7 @@ public final class UsageStore: @unchecked Sendable {
             let recent = filterRecentFinite(stamps, now: safeNow)
             guard !recent.isEmpty else { continue }
             let latest = recent.max() ?? safeNow
-            let incomingName = normalizedDisplayName(app.name)
-                .flatMap { $0 != bundleID ? $0 : nil }
+            let incomingName = WheelSlotNameWarmupPolicy.normalizedDisplayName(app.name, for: bundleID)
             if let existing = merged[bundleID] {
                 var resolvedName = existing.name
                 var resolvedNameLastUsed = existing.nameLastUsed
@@ -191,8 +183,7 @@ public final class UsageStore: @unchecked Sendable {
         queue.sync {
             var blob = loadBlob()
             let now = currentDate()
-            let incomingName = Self.normalizedDisplayName(app.name)
-                .flatMap { $0 != bid ? $0 : nil }
+            let incomingName = WheelSlotNameWarmupPolicy.normalizedDisplayName(app.name, for: bid)
             let priorName = Self.normalizedNames(blob.names)[bid]
                 ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
             if let incomingName {
@@ -213,8 +204,8 @@ public final class UsageStore: @unchecked Sendable {
                 stamps.sort()
             }
             blob.timestamps[canonicalApp] = stamps
-            if resolvedName != bid {
-                blob.names[bid] = resolvedName
+            if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(resolvedName, for: bid) {
+                blob.names[bid] = validName
             } else {
                 blob.names.removeValue(forKey: bid)
             }
@@ -265,7 +256,7 @@ public final class UsageStore: @unchecked Sendable {
         for entry in recentEntries {
             stampsByBundleID[entry.bundleID, default: []].append(contentsOf: entry.stamps)
             if fallbackAppNameByBundleID[entry.bundleID] == nil,
-               let normalizedName = Self.normalizedDisplayName(entry.app.name) {
+               let normalizedName = WheelSlotNameWarmupPolicy.normalizedDisplayName(entry.app.name, for: entry.bundleID) {
                 fallbackAppNameByBundleID[entry.bundleID] = normalizedName
             }
         }
@@ -283,8 +274,7 @@ public final class UsageStore: @unchecked Sendable {
 
             if let canonical = canonicalNames[bid] {
                 prunedNames[bid] = canonical
-            } else if resolvedName != bid,
-                      let validName = Self.normalizedDisplayName(resolvedName) {
+            } else if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(resolvedName, for: bid) {
                 prunedNames[bid] = validName
             }
         }

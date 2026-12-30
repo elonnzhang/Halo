@@ -1355,4 +1355,145 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(fallbackStore.allRecords(), fallbackBefore)
         XCTAssertEqual(UsageStore(defaults: fallbackDefaults, clock: { now }).allRecords(), fallbackBefore)
     }
+
+    // MARK: - Wave-170 Batch 369: Case-insensitive raw bundleID placeholder rejection
+
+    func test_caseVariantRawBundleIDPlaceholders_neverPersistAndNeverOverwriteRealNames() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let t1 = Date(timeIntervalSince1970: 7_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+        let now = t3.addingTimeInterval(30)
+        let bid = "com.example.App"
+
+        // 1. recordActivation with case-variant raw bundleID falls back to `bid` in AppRef.name
+        //    without persisting any case-variant placeholder into `blob.names`.
+        do {
+            var current = t1
+            let defaults = makeIsolatedDefaults()
+            let store = UsageStore(defaults: defaults, clock: { current })
+            store.recordActivation(of: AppRef(bundleID: bid, name: "com.example.app"))
+            current = t2
+            store.recordActivation(of: AppRef(bundleID: " \(bid) ", name: "  COM.EXAMPLE.APP \n"))
+            store.flush()
+
+            let payload = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+            let decoded = try JSONDecoder().decode(RawBlob.self, from: payload)
+            XCTAssertTrue(decoded.names.isEmpty, "case-variant placeholders must never be persisted into names")
+            XCTAssertEqual(store.allRecords().count, 1)
+            XCTAssertEqual(store.allRecords()[0].app, AppRef(bundleID: bid, name: bid))
+            XCTAssertEqual(store.allRecords()[0].activations, 2)
+
+            // Once a real display name arrives, it replaces the fallback and resists later case-variant placeholders.
+            current = t3
+            store.recordActivation(of: AppRef(bundleID: bid, name: "Example App"))
+            current = now
+            store.recordActivation(of: AppRef(bundleID: bid, name: "com.example.app"))
+            store.flush()
+
+            let updatedPayload = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+            let updatedDecoded = try JSONDecoder().decode(RawBlob.self, from: updatedPayload)
+            XCTAssertEqual(updatedDecoded.names, [bid: "Example App"])
+            for records in [store.allRecords(), UsageStore(defaults: defaults, clock: { now }).allRecords()] {
+                XCTAssertEqual(records.count, 1)
+                XCTAssertEqual(records[0].app, AppRef(bundleID: bid, name: "Example App"))
+                XCTAssertEqual(records[0].activations, 4)
+                XCTAssertEqual(records[0].lastUsed, now)
+            }
+        }
+
+        // 2. allRecords() and compact() ignore newer and equal-timestamp case-variant placeholders
+        //    (including when `names` holds a case-variant placeholder) across both entry orderings.
+        XCTAssertGreaterThan("com.example.app", "Example App")
+        let orderings: [[RawEntry]] = [
+            [
+                RawEntry(app: AppRef(bundleID: bid, name: "Example App"), stamps: [t1]),
+                RawEntry(app: AppRef(bundleID: bid, name: "com.example.app"), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: bid, name: "COM.EXAMPLE.APP"), stamps: [t1]),
+            ],
+            [
+                RawEntry(app: AppRef(bundleID: bid, name: "com.example.app"), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: bid, name: "COM.EXAMPLE.APP"), stamps: [t1]),
+                RawEntry(app: AppRef(bundleID: bid, name: "Example App"), stamps: [t1]),
+            ],
+        ]
+        for entries in orderings {
+            let defaults = makeIsolatedDefaults()
+            let seeded = RawBlob(entries: entries, names: [bid: "COM.EXAMPLE.APP"])
+            defaults.set(try JSONEncoder().encode(seeded), forKey: UsageStore.storageKey)
+            let store = UsageStore(defaults: defaults, clock: { now })
+
+            let beforeCompact = store.allRecords()
+            XCTAssertEqual(beforeCompact.count, 1)
+            XCTAssertEqual(beforeCompact[0].app, AppRef(bundleID: bid, name: "Example App"))
+            XCTAssertEqual(beforeCompact[0].activations, 3)
+            XCTAssertEqual(beforeCompact[0].lastUsed, t2)
+
+            store.compact()
+            store.flush()
+            let persistedData = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+            let decoded = try JSONDecoder().decode(RawBlob.self, from: persistedData)
+            XCTAssertEqual(decoded.entries.count, 1)
+            XCTAssertEqual(decoded.entries[0].app, AppRef(bundleID: bid, name: "Example App"))
+            XCTAssertEqual(decoded.names, [bid: "Example App"])
+            XCTAssertEqual(store.allRecords(), beforeCompact)
+        }
+
+        // 3. compact() (`pruned` including `fallbackAppNameByBundleID` and `prunedNames`) cleans
+        //    blobs that contain ONLY case-variant placeholders without persisting them into `names`.
+        do {
+            let defaults = makeIsolatedDefaults()
+            let seeded = RawBlob(
+                entries: [
+                    RawEntry(app: AppRef(bundleID: bid, name: "com.example.app"), stamps: [t1]),
+                    RawEntry(app: AppRef(bundleID: " \(bid) ", name: "  COM.EXAMPLE.APP "), stamps: [t2]),
+                ],
+                names: [
+                    bid: "com.example.app",
+                    " \(bid) ": "COM.EXAMPLE.APP",
+                ]
+            )
+            defaults.set(try JSONEncoder().encode(seeded), forKey: UsageStore.storageKey)
+            let store = UsageStore(defaults: defaults, clock: { now })
+
+            let beforeCompact = store.allRecords()
+            XCTAssertEqual(beforeCompact.count, 1)
+            XCTAssertEqual(beforeCompact[0].app, AppRef(bundleID: bid, name: bid))
+            XCTAssertEqual(beforeCompact[0].activations, 2)
+            XCTAssertEqual(beforeCompact[0].lastUsed, t2)
+
+            store.compact()
+            store.flush()
+            let cleanedData = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+            let decoded = try JSONDecoder().decode(RawBlob.self, from: cleanedData)
+            XCTAssertEqual(decoded.entries.count, 1)
+            XCTAssertEqual(decoded.entries[0].app, AppRef(bundleID: bid, name: bid))
+            XCTAssertEqual(decoded.entries[0].stamps, [t1, t2])
+            XCTAssertTrue(decoded.names.isEmpty, "compact must not persist case-variant raw bundleID in names")
+            XCTAssertEqual(store.allRecords(), beforeCompact)
+
+            // Second compact on cleaned blob is a strict zero-write no-op.
+            let writes = AtomicWriteCounter()
+            let observer = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: defaults,
+                queue: nil
+            ) { _ in
+                writes.increment()
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+
+            store.compact()
+            store.flush()
+            XCTAssertEqual(writes.value, 0)
+        }
+    }
 }

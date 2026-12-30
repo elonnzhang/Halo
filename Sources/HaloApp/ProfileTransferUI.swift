@@ -66,10 +66,16 @@ enum ProfileTransferUI {
     }
 
     nonisolated static func displayName(for bundleID: String) -> String {
-        if let url = AppIconResolver.liveApplicationURL(for: bundleID) {
-            return AppIconResolver.localizedAppName(for: url)
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = trimmed.isEmpty ? bundleID : trimmed
+        if let url = AppIconResolver.liveApplicationURL(for: key),
+           let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+               candidate: AppIconResolver.localizedAppName(for: url),
+               forBundleID: key
+           ) {
+            return validName
         }
-        return bundleID
+        return key
     }
 
     /// Maximum size accepted for an imported `.haloprofile` / `.json` file (5 MiB).
@@ -579,7 +585,10 @@ struct ProfileImportPreviewSheet: View {
     }
 
     private func cachedDisplayName(for bundleID: String) -> String {
-        appNameCache[bundleID] ?? bundleID
+        SettingsAppMetadataPolicy.displayNameOrFallback(
+            forBundleID: bundleID,
+            cachedNames: appNameCache
+        )
     }
 
     private func loadInstalledAppMetadata(for key: MetadataWarmupKey) async {
@@ -598,13 +607,9 @@ struct ProfileImportPreviewSheet: View {
         else { return }
         canRunMetadataWarmup = true
 
-        var seen = Set<String>()
-        var uniqueBundleIDs: [String] = []
-        for entry in preview.profiles {
-            for bundleID in entry.installedBundleIDs where seen.insert(bundleID).inserted {
-                uniqueBundleIDs.append(bundleID)
-            }
-        }
+        let uniqueBundleIDs = SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(
+            preview.profiles.flatMap(\.installedBundleIDs)
+        )
         guard !uniqueBundleIDs.isEmpty else {
             appNameCache = [:]
             appIconCache = [:]
@@ -620,11 +625,14 @@ struct ProfileImportPreviewSheet: View {
             for bundleID in uniqueBundleIDs {
                 if Task.isCancelled { return ([:], []) }
                 if let url = AppIconResolver.liveApplicationURL(for: bundleID) {
-                    names[bundleID] = AppIconResolver.localizedAppName(for: url)
+                    if let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                        candidate: AppIconResolver.localizedAppName(for: url),
+                        forBundleID: bundleID
+                    ) {
+                        names[bundleID] = validName
+                    }
                     AppIconResolver.prefetchIcon(bundleID: bundleID, url: url)
                     installedIDs.append(bundleID)
-                } else {
-                    names[bundleID] = bundleID
                 }
             }
             return (names, installedIDs)
@@ -843,7 +851,7 @@ struct ProfileImportPreviewSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(entry.installedBundleIDs, id: \.self) { bundleID in
                         HStack(spacing: 7) {
-                            if let icon = appIconCache[bundleID] {
+                            if let icon = appIconCache[bundleID.trimmingCharacters(in: .whitespacesAndNewlines)] {
                                 Image(nsImage: icon)
                                     .resizable()
                                     .frame(width: 16, height: 16)

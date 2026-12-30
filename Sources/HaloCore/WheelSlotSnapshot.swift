@@ -458,13 +458,13 @@ public enum WheelSlotNameWarmupPolicy {
 
     /// Returns a trimmed localized display name for `bundleID`, or `nil` when
     /// either `bundleID` or `rawName` is blank or `rawName` merely echoes the
-    /// raw `bundleID` placeholder.
+    /// raw `bundleID` placeholder (case-insensitively).
     public static func normalizedDisplayName(_ rawName: String?, for bundleID: String) -> String? {
         let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty,
               let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty,
-              trimmed != key else {
+              trimmed.caseInsensitiveCompare(key) != .orderedSame else {
             return nil
         }
         return trimmed

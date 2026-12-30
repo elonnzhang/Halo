@@ -515,4 +515,67 @@ final class HaloEngineTests: XCTestCase {
             }
         }
     }
+
+    func test_canonicaliseAndTop_filterCaseVariantRawBundleIDPlaceholders() {
+        let t1 = Date(timeIntervalSince1970: 5_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+
+        let appID = "com.example.App"
+        let fallbackID = "com.example.Fallback"
+        XCTAssertGreaterThan("com.example.app", "Example", "lowercase raw bundleID sorts after capitalized name")
+
+        // 1. Newer case-variant raw bundleIDs never overwrite an earlier real display name.
+        let realOlder = UsageRecord(app: AppRef(bundleID: appID, name: "Example"), activations: 2, lastUsed: t1)
+        let lowerNewer = UsageRecord(app: AppRef(bundleID: appID, name: "com.example.app"), activations: 3, lastUsed: t2)
+        let upperNewest = UsageRecord(app: AppRef(bundleID: " \(appID) ", name: "  COM.EXAMPLE.APP \n"), activations: 4, lastUsed: t3)
+
+        for perm in [
+            [realOlder, lowerNewer, upperNewest],
+            [upperNewest, lowerNewer, realOlder],
+        ] {
+            let canonical = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(canonical.count, 1)
+            XCTAssertEqual(canonical[0].app, AppRef(bundleID: appID, name: "Example"))
+            XCTAssertEqual(canonical[0].activations, 9)
+            XCTAssertEqual(canonical[0].lastUsed, t3)
+
+            for profile in FrequencyProfile.allCases {
+                let top = HaloEngine(profile: profile).top(n: 4, from: perm)
+                XCTAssertEqual(top, [AppRef(bundleID: appID, name: "Example")], "profile=\(profile)")
+            }
+        }
+
+        // 2. Equal-timestamp case-variant raw bundleIDs never win lexicographic tie-breaks over real names.
+        let realEqual = UsageRecord(app: AppRef(bundleID: appID, name: "Example"), activations: 2, lastUsed: t2)
+        let lowerEqual = UsageRecord(app: AppRef(bundleID: appID, name: "com.example.app"), activations: 3, lastUsed: t2)
+        let mixedEqual = UsageRecord(app: AppRef(bundleID: " \(appID) ", name: " Com.Example.App "), activations: 5, lastUsed: t2)
+
+        for perm in [
+            [realEqual, lowerEqual, mixedEqual],
+            [mixedEqual, lowerEqual, realEqual],
+        ] {
+            let canonical = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(canonical.count, 1)
+            XCTAssertEqual(canonical[0].app, AppRef(bundleID: appID, name: "Example"))
+            XCTAssertEqual(canonical[0].activations, 10)
+            XCTAssertEqual(canonical[0].lastUsed, t2)
+
+            for profile in FrequencyProfile.allCases {
+                let top = HaloEngine(profile: profile).top(n: 4, from: perm)
+                XCTAssertEqual(top, [AppRef(bundleID: appID, name: "Example")], "profile=\(profile)")
+            }
+        }
+
+        // 3. When all records carry only blank or case-variant raw bundleIDs, canonicalise falls back to `fallbackID`.
+        let onlyLower = UsageRecord(app: AppRef(bundleID: fallbackID, name: "com.example.fallback"), activations: 2, lastUsed: t1)
+        let onlyUpper = UsageRecord(app: AppRef(bundleID: " \(fallbackID) ", name: "  COM.EXAMPLE.FALLBACK "), activations: 3, lastUsed: t2)
+        for perm in [[onlyLower, onlyUpper], [onlyUpper, onlyLower]] {
+            let canonical = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(canonical.count, 1)
+            XCTAssertEqual(canonical[0].app, AppRef(bundleID: fallbackID, name: fallbackID))
+            XCTAssertEqual(canonical[0].activations, 5)
+            XCTAssertEqual(canonical[0].lastUsed, t2)
+        }
+    }
 }

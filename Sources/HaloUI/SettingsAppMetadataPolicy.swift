@@ -157,4 +157,51 @@ public enum SettingsAppMetadataPolicy {
             return lhsID < rhsID
         }
     }
+
+    /// Resolves a user-facing display label for `bundleID` by preferring a
+    /// validated entry in `cachedNames`, then a validated `fallback`, and
+    /// finally the trimmed `bundleID` itself.
+    public static func displayNameOrFallback(
+        forBundleID bundleID: String,
+        cachedNames: [String: String],
+        fallback: String? = nil
+    ) -> String {
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cached = normalizedEditorDisplayName(
+            candidate: cachedNames[key],
+            forBundleID: key
+        ) {
+            return cached
+        }
+        if let validFallback = normalizedEditorDisplayName(
+            candidate: fallback,
+            forBundleID: key
+        ) {
+            return validFallback
+        }
+        return key
+    }
+
+    /// Returns whether a single-app chip (such as `TriggerAppChip`) should run
+    /// an off-main Launch Services probe for `targetBundleID`.
+    public static func shouldProbeSingleAppChip(
+        targetBundleID: String,
+        resolvedBundleID: String?,
+        resolvedName: String?,
+        hasCachedIcon: Bool,
+        isProbedMissing: Bool
+    ) -> Bool {
+        let target = targetBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return false }
+        if resolvedBundleID?.trimmingCharacters(in: .whitespacesAndNewlines) != target {
+            return true
+        }
+        if isProbedMissing {
+            return false
+        }
+        return normalizedEditorDisplayName(
+            candidate: resolvedName,
+            forBundleID: target
+        ) == nil || !hasCachedIcon
+    }
 }

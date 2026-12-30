@@ -302,4 +302,280 @@ final class SettingsAppMetadataPolicyTests: XCTestCase {
 
         XCTAssertEqual(pending, ["com.snap.Placeholder"])
     }
+
+    // MARK: - displayNameOrFallback
+
+    func test_displayNameOrFallback_prefersValidCachedNameIncludingTrimmingAndCJK() {
+        let cachedNames: [String: String] = [
+            "com.apple.Safari": "  Safari \n",
+            "com.tencent.xinWeChat": "\t微信  ",
+            "com.apple.Notes": " メモ ",
+        ]
+
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: " com.apple.Safari ",
+                cachedNames: cachedNames,
+                fallback: "Fallback Safari"
+            ),
+            "Safari"
+        )
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "com.tencent.xinWeChat",
+                cachedNames: cachedNames,
+                fallback: "WeChat"
+            ),
+            "微信"
+        )
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "com.apple.Notes",
+                cachedNames: cachedNames,
+                fallback: nil
+            ),
+            "メモ"
+        )
+    }
+
+    func test_displayNameOrFallback_ignoresInvalidCachedPlaceholdersAndFallsBackToValidFallback() {
+        let cachedNames: [String: String] = [
+            "com.blank.App": "   \n\t ",
+            "com.exact.App": "com.exact.App",
+            "com.case.App": "  COM.CASE.APP ",
+        ]
+
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "com.blank.App",
+                cachedNames: cachedNames,
+                fallback: "  Blank App  "
+            ),
+            "Blank App"
+        )
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "com.exact.App",
+                cachedNames: cachedNames,
+                fallback: "\tExact App\n"
+            ),
+            "Exact App"
+        )
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "com.case.App",
+                cachedNames: cachedNames,
+                fallback: "  微信  "
+            ),
+            "微信"
+        )
+    }
+
+    func test_displayNameOrFallback_fallsBackToTrimmedBundleIDWhenFallbackIsBlankOrRawBundleID() {
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "  com.example.Tool \n",
+                cachedNames: [:],
+                fallback: "   \t\n "
+            ),
+            "com.example.Tool"
+        )
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "com.example.Tool",
+                cachedNames: [:],
+                fallback: "com.example.Tool"
+            ),
+            "com.example.Tool"
+        )
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "com.example.Tool",
+                cachedNames: [:],
+                fallback: "  COM.EXAMPLE.TOOL "
+            ),
+            "com.example.Tool"
+        )
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: " com.example.Tool ",
+                cachedNames: [:],
+                fallback: nil
+            ),
+            "com.example.Tool"
+        )
+    }
+
+    // MARK: - shouldProbeSingleAppChip
+
+    func test_shouldProbeSingleAppChip_handlesTargetMismatchMissingStateReopenAndInvalidName() {
+        // Blank target never probes.
+        XCTAssertFalse(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "   \n ",
+                resolvedBundleID: nil,
+                resolvedName: nil,
+                hasCachedIcon: false,
+                isProbedMissing: false
+            )
+        )
+
+        // Unresolved or mismatched bundle ID always probes, even if isProbedMissing was stale.
+        XCTAssertTrue(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.apple.Safari",
+                resolvedBundleID: nil,
+                resolvedName: nil,
+                hasCachedIcon: false,
+                isProbedMissing: true
+            )
+        )
+        XCTAssertTrue(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.apple.Safari",
+                resolvedBundleID: "com.apple.Notes",
+                resolvedName: "Notes",
+                hasCachedIcon: true,
+                isProbedMissing: true
+            )
+        )
+
+        // Matching target with nil name probes when not yet probed missing.
+        XCTAssertTrue(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.missing.App",
+                resolvedBundleID: "com.missing.App",
+                resolvedName: nil,
+                hasCachedIcon: false,
+                isProbedMissing: false
+            )
+        )
+
+        // Already probed missing suppresses repeat probe within the same session.
+        XCTAssertFalse(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.missing.App",
+                resolvedBundleID: "com.missing.App",
+                resolvedName: nil,
+                hasCachedIcon: false,
+                isProbedMissing: true
+            )
+        )
+
+        // Clearing isProbedMissing (on pause/hide/reopen) re-enables probing.
+        XCTAssertTrue(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.missing.App",
+                resolvedBundleID: "com.missing.App",
+                resolvedName: nil,
+                hasCachedIcon: false,
+                isProbedMissing: false
+            )
+        )
+
+        // Fully resolved valid name + cached icon does not re-probe.
+        XCTAssertFalse(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: " com.apple.Safari ",
+                resolvedBundleID: "com.apple.Safari ",
+                resolvedName: "Safari",
+                hasCachedIcon: true,
+                isProbedMissing: false
+            )
+        )
+
+        // Raw-bundleID placeholder or blank resolvedName triggers re-probe when !isProbedMissing.
+        XCTAssertTrue(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.apple.Safari",
+                resolvedBundleID: "com.apple.Safari",
+                resolvedName: "com.apple.Safari",
+                hasCachedIcon: true,
+                isProbedMissing: false
+            )
+        )
+        XCTAssertTrue(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.apple.Safari",
+                resolvedBundleID: "com.apple.Safari",
+                resolvedName: "  COM.APPLE.SAFARI ",
+                hasCachedIcon: true,
+                isProbedMissing: false
+            )
+        )
+        XCTAssertTrue(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.apple.Safari",
+                resolvedBundleID: "com.apple.Safari",
+                resolvedName: "   ",
+                hasCachedIcon: true,
+                isProbedMissing: false
+            )
+        )
+
+        // Valid name with missing icon triggers re-probe when !isProbedMissing.
+        XCTAssertTrue(
+            SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: "com.apple.Safari",
+                resolvedBundleID: "com.apple.Safari",
+                resolvedName: "Safari",
+                hasCachedIcon: false,
+                isProbedMissing: false
+            )
+        )
+    }
+
+    // MARK: - Diagnostics resolveAppInfoOffMain / displayNameOrFallback regression
+
+    func test_diagnosticsInvalidInfoPlistNameDoesNotClobberUsageRecordFallback() {
+        let bundleID = "com.example.DesignTool"
+        let usageRecordFallback = "Design Studio"
+
+        for badInfoPlistName in ["", "   \n\t ", bundleID, "COM.EXAMPLE.DESIGNTOOL", "  com.Example.designtool  "] {
+            let normalized = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                candidate: badInfoPlistName,
+                forBundleID: bundleID
+            )
+            XCTAssertNil(normalized)
+
+            let cachedNames: [String: String] = normalized.map { [bundleID: $0] } ?? [:]
+            XCTAssertEqual(
+                SettingsAppMetadataPolicy.displayNameOrFallback(
+                    forBundleID: bundleID,
+                    cachedNames: cachedNames,
+                    fallback: usageRecordFallback
+                ),
+                usageRecordFallback
+            )
+
+            // Even if a legacy cache entry still held the bad Info.plist string,
+            // displayNameOrFallback ignores it and preserves the UsageRecord fallback.
+            XCTAssertEqual(
+                SettingsAppMetadataPolicy.displayNameOrFallback(
+                    forBundleID: bundleID,
+                    cachedNames: [bundleID: badInfoPlistName],
+                    fallback: usageRecordFallback
+                ),
+                usageRecordFallback
+            )
+        }
+
+        // If the UsageRecord fallback is also blank or a raw bundle ID, render trimmed bundleID (never blank).
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: "  \(bundleID)  ",
+                cachedNames: [:],
+                fallback: "   "
+            ),
+            bundleID
+        )
+        XCTAssertEqual(
+            SettingsAppMetadataPolicy.displayNameOrFallback(
+                forBundleID: bundleID,
+                cachedNames: [:],
+                fallback: "COM.EXAMPLE.DESIGNTOOL"
+            ),
+            bundleID
+        )
+    }
 }

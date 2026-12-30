@@ -16,13 +16,13 @@ struct WhitelistTab: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    private struct CachedAppInfo: Sendable {
-        let displayName: String
+    private struct CachedAppInfo: Equatable, Sendable {
+        let displayName: String?
         let url: URL?
     }
 
     private enum RevealResolution: Sendable {
-        case live(url: URL, displayName: String, prefetchedIcon: Bool)
+        case live(url: URL, displayName: String?, prefetchedIcon: Bool)
         case cached(url: URL)
         case missing
     }
@@ -31,8 +31,7 @@ struct WhitelistTab: View {
         let isWindowOpen: Bool
         let isWindowMiniaturized: Bool
         let isSystemSuspended: Bool
-        let whitelistedBundleIDs: [String]
-        let recentSuppressedBundleID: String?
+        let bundleIDs: [String]
     }
 
     @State private var selectedBundleID: String?
@@ -48,6 +47,7 @@ struct WhitelistTab: View {
     @State private var isHostInteractive = true
     // Off-main cache for Launch Services app metadata and icon warmup trigger.
     @State private var appInfoCache: [String: CachedAppInfo] = [:]
+    @State private var probedMissingBundleIDs: Set<String> = []
     @State private var iconCacheVersion: UInt64 = 0
 
     private var hasActiveModal: Bool {
@@ -63,12 +63,15 @@ struct WhitelistTab: View {
     }
 
     private var whitelistMetadataKey: MetadataKey {
-        MetadataKey(
+        var rawIDs = prefs.whitelistedBundleIDs
+        if let recentID = suppression.tracker.mostRecent?.bundleID {
+            rawIDs.append(recentID)
+        }
+        return MetadataKey(
             isWindowOpen: isWindowOpen,
             isWindowMiniaturized: isWindowMiniaturized,
             isSystemSuspended: isSystemSuspended,
-            whitelistedBundleIDs: prefs.whitelistedBundleIDs,
-            recentSuppressedBundleID: suppression.tracker.mostRecent?.bundleID
+            bundleIDs: SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(rawIDs)
         )
     }
 
@@ -254,6 +257,7 @@ struct WhitelistTab: View {
         confirmingRecommended = false
         pendingRecommended = nil
         cancelRevealTask()
+        probedMissingBundleIDs = []
     }
 
     private func cancelRevealTask() {
@@ -359,7 +363,7 @@ struct WhitelistTab: View {
                         .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(info.displayName)
+                    Text(displayName(for: id))
                         .font(HaloFont.bodyMedium)
                         .lineLimit(1)
                     Text(id)
@@ -547,7 +551,10 @@ struct WhitelistTab: View {
                 if let liveURL = AppIconResolver.liveApplicationURL(for: id) {
                     guard !Task.isCancelled else { return nil }
                     AppIconResolver.invalidateMissing(for: id)
-                    let name = AppIconResolver.localizedAppName(for: liveURL)
+                    let name = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                        candidate: AppIconResolver.localizedAppName(for: liveURL),
+                        forBundleID: id
+                    )
                     var prefetchedIcon = false
                     if AppIconResolver.cachedIcon(for: id) == nil {
                         AppIconResolver.prefetchIcon(bundleID: id, url: liveURL)
@@ -573,11 +580,18 @@ struct WhitelistTab: View {
                   let outcome
             else { return }
 
+            let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
             switch outcome {
             case .live(let liveURL, let displayName, let prefetchedIcon):
-                let previous = appInfoCache[id]
-                if previous?.url != liveURL || previous?.displayName != displayName {
-                    appInfoCache[id] = CachedAppInfo(displayName: displayName, url: liveURL)
+                let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                    candidate: displayName,
+                    forBundleID: key
+                )
+                probedMissingBundleIDs.remove(key)
+                let previous = appInfoCache[key]
+                let updatedInfo = CachedAppInfo(displayName: validName, url: liveURL)
+                if previous != updatedInfo {
+                    appInfoCache[key] = updatedInfo
                 }
                 if prefetchedIcon || previous?.url != liveURL {
                     iconCacheVersion &+= 1
@@ -586,7 +600,8 @@ struct WhitelistTab: View {
             case .cached(let url):
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             case .missing:
-                appInfoCache[id] = CachedAppInfo(displayName: id, url: nil)
+                appInfoCache[key] = CachedAppInfo(displayName: nil, url: nil)
+                probedMissingBundleIDs.insert(key)
                 SettingsToastCenter.shared.show(
                     NSLocalizedString(
                         "This app is no longer installed on this Mac.",
@@ -610,11 +625,17 @@ struct WhitelistTab: View {
     }
 
     private func displayName(for bundleID: String) -> String {
-        appInfo(for: bundleID).displayName
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let info = appInfo(for: key)
+        return SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: info.displayName,
+            forBundleID: key
+        ) ?? (key.isEmpty ? bundleID : key)
     }
 
     private func appInfo(for bundleID: String) -> CachedAppInfo {
-        appInfoCache[bundleID] ?? CachedAppInfo(displayName: bundleID, url: nil)
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return appInfoCache[key] ?? CachedAppInfo(displayName: nil, url: nil)
     }
 
     private func loadAppMetadata(for key: MetadataKey) async {
@@ -623,55 +644,76 @@ struct WhitelistTab: View {
             isMiniaturized: key.isWindowMiniaturized,
             isSystemSuspended: key.isSystemSuspended
         ) else { return }
-        var seen = Set<String>()
-        var uniqueIDs: [String] = []
-        uniqueIDs.reserveCapacity(key.whitelistedBundleIDs.count + 1)
-        for id in key.whitelistedBundleIDs where seen.insert(id).inserted {
-            uniqueIDs.append(id)
-        }
-        if let recentID = key.recentSuppressedBundleID, seen.insert(recentID).inserted {
-            uniqueIDs.append(recentID)
-        }
 
+        let uniqueIDs = SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(key.bundleIDs)
         let activeSet = Set(uniqueIDs)
         guard !uniqueIDs.isEmpty else {
             if !appInfoCache.isEmpty {
                 appInfoCache = [:]
             }
+            if !probedMissingBundleIDs.isEmpty {
+                probedMissingBundleIDs = []
+            }
             return
         }
 
         let existing = appInfoCache
+        let existingProbedMissing = probedMissingBundleIDs
         let toResolve = uniqueIDs.filter { id in
+            guard !existingProbedMissing.contains(id) else { return false }
             guard let cached = existing[id] else { return true }
-            return cached.url != nil && AppIconResolver.cachedIcon(for: id) == nil
+            let hasValidName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                candidate: cached.displayName,
+                forBundleID: id
+            ) != nil
+            let hasURLAndIcon = cached.url != nil && AppIconResolver.cachedIcon(for: id) != nil
+            return !hasValidName || !hasURLAndIcon
         }
 
         guard !toResolve.isEmpty else {
-            if appInfoCache.keys.contains(where: { !activeSet.contains($0) }) {
-                appInfoCache = appInfoCache.filter { activeSet.contains($0.key) }
+            let prunedCache = appInfoCache.filter { activeSet.contains($0.key) }
+            if prunedCache != appInfoCache {
+                appInfoCache = prunedCache
+            }
+            let prunedProbed = probedMissingBundleIDs.intersection(activeSet)
+            if prunedProbed != probedMissingBundleIDs {
+                probedMissingBundleIDs = prunedProbed
             }
             return
         }
 
-        let worker = Task.detached(priority: .userInitiated) { () -> (info: [String: CachedAppInfo], prefetchedIcon: Bool) in
+        let worker = Task.detached(priority: .userInitiated) { () -> (info: [String: CachedAppInfo], resolvedIDs: Set<String>, unresolvedIDs: Set<String>, prefetchedIcon: Bool) in
             var resolved: [String: CachedAppInfo] = [:]
             resolved.reserveCapacity(toResolve.count)
+            var resolvedIDs: Set<String> = []
+            var unresolvedIDs: Set<String> = []
             var prefetchedIcon = false
             for id in toResolve {
-                if Task.isCancelled { return ([:], false) }
+                if Task.isCancelled { return ([:], [], [], false) }
                 let url = AppIconResolver.applicationURL(for: id)
-                let name: String
+                let validName: String?
                 if let url {
-                    name = AppIconResolver.localizedAppName(for: url)
-                    AppIconResolver.prefetchIcon(bundleID: id, url: url)
-                    prefetchedIcon = true
+                    validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                        candidate: AppIconResolver.localizedAppName(for: url),
+                        forBundleID: id
+                    )
+                    if AppIconResolver.cachedIcon(for: id) == nil {
+                        AppIconResolver.prefetchIcon(bundleID: id, url: url)
+                        prefetchedIcon = true
+                    }
+                    let hasIcon = AppIconResolver.cachedIcon(for: id) != nil
+                    if validName != nil && hasIcon {
+                        resolvedIDs.insert(id)
+                    } else {
+                        unresolvedIDs.insert(id)
+                    }
                 } else {
-                    name = id
+                    validName = nil
+                    unresolvedIDs.insert(id)
                 }
-                resolved[id] = CachedAppInfo(displayName: name, url: url)
+                resolved[id] = CachedAppInfo(displayName: validName, url: url)
             }
-            return (resolved, prefetchedIcon)
+            return (resolved, resolvedIDs, unresolvedIDs, prefetchedIcon)
         }
         let result = await withTaskCancellationHandler {
             await worker.value
@@ -690,7 +732,15 @@ struct WhitelistTab: View {
         for (id, info) in result.info {
             updated[id] = info
         }
-        appInfoCache = updated
+        if updated != appInfoCache {
+            appInfoCache = updated
+        }
+        var updatedProbed = probedMissingBundleIDs.intersection(activeSet)
+        updatedProbed.subtract(result.resolvedIDs)
+        updatedProbed.formUnion(result.unresolvedIDs)
+        if updatedProbed != probedMissingBundleIDs {
+            probedMissingBundleIDs = updatedProbed
+        }
         if result.prefetchedIcon {
             iconCacheVersion &+= 1
         }

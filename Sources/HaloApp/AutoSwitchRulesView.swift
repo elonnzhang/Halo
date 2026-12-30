@@ -314,6 +314,15 @@ private struct TriggerAppChip: View {
     @State private var icon: NSImage?
     @State private var resolvedName: String?
     @State private var resolvedBundleID: String?
+    @State private var probedMissing = false
+
+    private var canRunWarmup: Bool {
+        SettingsWindowVisibilityPolicy.shouldRunWarmup(
+            isWindowOpen: isWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        )
+    }
 
     var body: some View {
         let isDark = colorScheme == .dark
@@ -327,9 +336,13 @@ private struct TriggerAppChip: View {
         let borderColor: Color = (pill.usesOpaqueBase || isIncreasedContrast)
             ? (isDark ? Color.white : Color.black).opacity(pill.borderOpacity)
             : SettingsLayout.groupStroke
-        let isCurrent = resolvedBundleID == bundleID
-        let label = (isCurrent ? resolvedName : nil) ?? bundleID
-        let displayIcon = (isCurrent ? icon : nil) ?? AppIconResolver.cachedIcon(for: bundleID)
+        let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isCurrent = resolvedBundleID == trimmedBundleID
+        let label = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: isCurrent ? resolvedName : nil,
+            forBundleID: trimmedBundleID
+        ) ?? (trimmedBundleID.isEmpty ? bundleID : trimmedBundleID)
+        let displayIcon = (isCurrent ? icon : nil) ?? AppIconResolver.cachedIcon(for: trimmedBundleID)
         let removeLabel = String(
             format: NSLocalizedString(
                 "Remove %@ from auto-switch",
@@ -393,59 +406,73 @@ private struct TriggerAppChip: View {
                 .allowsHitTesting(false)
         )
         .opacity(isDimmed ? 0.55 : 1)
+        .compatOnChange(of: canRunWarmup) { active in
+            if !active {
+                probedMissing = false
+            }
+        }
+        .onDisappear {
+            probedMissing = false
+        }
         .task(id: WarmupKey(
             isWindowOpen: isWindowOpen,
             isWindowMiniaturized: isWindowMiniaturized,
             isSystemSuspended: isSystemSuspended,
-            bundleID: bundleID
+            bundleID: trimmedBundleID
         )) {
-            guard SettingsWindowVisibilityPolicy.shouldRunWarmup(
-                isWindowOpen: isWindowOpen,
-                isMiniaturized: isWindowMiniaturized,
-                isSystemSuspended: isSystemSuspended
-            ) else { return }
-            let target = bundleID
-            let cachedIcon = AppIconResolver.cachedIcon(for: target)
-            if resolvedBundleID == target {
-                if icon == nil, let cachedIcon {
-                    icon = cachedIcon
-                }
+            guard canRunWarmup else {
+                probedMissing = false
                 return
             }
-            icon = cachedIcon
-            resolvedName = nil
-            resolvedBundleID = nil
+            let target = trimmedBundleID
+            let cachedIcon = AppIconResolver.cachedIcon(for: target)
+            if resolvedBundleID == target, icon == nil, let cachedIcon {
+                icon = cachedIcon
+            }
+            let hasCachedIcon = (resolvedBundleID == target ? (icon ?? cachedIcon) : cachedIcon) != nil
+            guard SettingsAppMetadataPolicy.shouldProbeSingleAppChip(
+                targetBundleID: target,
+                resolvedBundleID: resolvedBundleID,
+                resolvedName: resolvedName,
+                hasCachedIcon: hasCachedIcon,
+                isProbedMissing: probedMissing
+            ) else { return }
+
+            if resolvedBundleID != target {
+                icon = cachedIcon
+                resolvedName = nil
+                resolvedBundleID = nil
+                probedMissing = false
+            }
             let needsIconPrefetch = cachedIcon == nil
-            let fetchTask = Task.detached(priority: .userInitiated) { () -> String in
-                guard !Task.isCancelled else { return target }
-                let url = AppIconResolver.applicationURL(for: target)
-                let name: String
-                if let url {
-                    name = AppIconResolver.localizedAppName(for: url)
-                } else {
-                    name = target
+            let fetchTask = Task.detached(priority: .userInitiated) { () -> (name: String?, foundApp: Bool) in
+                guard !Task.isCancelled else { return (nil, false) }
+                guard let url = AppIconResolver.applicationURL(for: target) else {
+                    return (nil, false)
                 }
-                if needsIconPrefetch, let url, !Task.isCancelled {
+                let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                    candidate: AppIconResolver.localizedAppName(for: url),
+                    forBundleID: target
+                )
+                if needsIconPrefetch, !Task.isCancelled {
                     AppIconResolver.prefetchIcon(bundleID: target, url: url)
                 }
-                return name
+                return (validName, true)
             }
-            let name = await withTaskCancellationHandler {
+            let outcome = await withTaskCancellationHandler {
                 await fetchTask.value
             } onCancel: {
                 fetchTask.cancel()
             }
             guard !Task.isCancelled,
-                  SettingsWindowVisibilityPolicy.shouldRunWarmup(
-                      isWindowOpen: isWindowOpen,
-                      isMiniaturized: isWindowMiniaturized,
-                      isSystemSuspended: isSystemSuspended
-                  ),
-                  bundleID == target
+                  canRunWarmup,
+                  bundleID.trimmingCharacters(in: .whitespacesAndNewlines) == target
             else { return }
-            resolvedName = name
-            icon = cachedIcon ?? AppIconResolver.cachedIcon(for: target)
+            let nextIcon = cachedIcon ?? AppIconResolver.cachedIcon(for: target)
+            resolvedName = outcome.name
+            icon = nextIcon
             resolvedBundleID = target
+            probedMissing = !outcome.foundApp || outcome.name == nil || nextIcon == nil
         }
     }
 }

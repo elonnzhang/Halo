@@ -778,6 +778,7 @@ struct AppsTab: View {
         let isWindowOpen: Bool
         let isWindowMiniaturized: Bool
         let isSystemSuspended: Bool
+        let refreshRevision: Int
         let overflowPinnedBundleIDs: [String]
     }
 
@@ -836,7 +837,9 @@ struct AppsTab: View {
     @State private var lastScannedRunningAppsRevision: Int?
     @StateObject private var snapshotCache = SnapshotCache()
     @State private var overflowDisplayNames: [String: String] = [:]
+    @State private var probedMissingOverflowBundleIDs: Set<String> = []
     @State private var missingOverflowIconBundleIDs: Set<String> = []
+    @State private var overflowRefreshRevision = 0
     @State private var overflowIconCacheVersion: UInt64 = 0
     @State private var needsRefreshOnResume = false
     @State private var inFlightWarmupCount = 0
@@ -876,7 +879,10 @@ struct AppsTab: View {
             isWindowOpen: isWindowOpen,
             isWindowMiniaturized: isWindowMiniaturized,
             isSystemSuspended: isSystemSuspended,
-            overflowPinnedBundleIDs: prefs.overflowPinnedBundleIDs
+            refreshRevision: overflowRefreshRevision,
+            overflowPinnedBundleIDs: SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(
+                prefs.overflowPinnedBundleIDs
+            )
         )
     }
 
@@ -1243,7 +1249,10 @@ struct AppsTab: View {
                     .textCase(.uppercase)
                     .foregroundStyle(.secondary)
                 ForEach(prefs.overflowPinnedBundleIDs, id: \.self) { id in
-                    let displayName = overflowDisplayNames[id] ?? id
+                    let displayName = SettingsAppMetadataPolicy.displayNameOrFallback(
+                        forBundleID: id,
+                        cachedNames: overflowDisplayNames
+                    )
                     HStack(spacing: 8) {
                         HStack(spacing: 8) {
                             if let icon = AppIconResolver.cachedIcon(for: id) {
@@ -1411,11 +1420,19 @@ struct AppsTab: View {
         suppressNextKeyRefreshUptime = nil
         snapshotCache.invalidate()
         lastScannedRunningAppsRevision = nil
+        probedMissingOverflowBundleIDs = []
+        missingOverflowIconBundleIDs = []
     }
 
     private func refreshAppsTabCaches() {
         needsRefreshOnResume = false
         runningAppsRevision &+= 1
+        let hadMissingOverflowMetadata = !probedMissingOverflowBundleIDs.isEmpty || !missingOverflowIconBundleIDs.isEmpty
+        probedMissingOverflowBundleIDs = []
+        missingOverflowIconBundleIDs = []
+        if hadMissingOverflowMetadata {
+            overflowRefreshRevision &+= 1
+        }
         snapshotCache.refresh(for: cacheFingerprint) {
             computeWheelSnapshot()
         }
@@ -1588,18 +1605,16 @@ struct AppsTab: View {
         inFlightWarmupCount += 1
         defer { inFlightWarmupCount = max(0, inFlightWarmupCount - 1) }
 
-        let overflowIDs = key.overflowPinnedBundleIDs
-        var seen = Set<String>()
-        var uniqueIDs: [String] = []
-        uniqueIDs.reserveCapacity(overflowIDs.count)
-        for id in overflowIDs where seen.insert(id).inserted {
-            uniqueIDs.append(id)
-        }
-
+        let uniqueIDs = SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(
+            key.overflowPinnedBundleIDs
+        )
         let activeSet = Set(uniqueIDs)
         guard !uniqueIDs.isEmpty else {
             if !overflowDisplayNames.isEmpty {
                 overflowDisplayNames = [:]
+            }
+            if !probedMissingOverflowBundleIDs.isEmpty {
+                probedMissingOverflowBundleIDs = []
             }
             if !missingOverflowIconBundleIDs.isEmpty {
                 missingOverflowIconBundleIDs = []
@@ -1607,18 +1622,36 @@ struct AppsTab: View {
             return
         }
 
-        let existingNames = overflowDisplayNames
-        let existingMissing = missingOverflowIconBundleIDs
+        let pendingNameIDs = Set(
+            SettingsAppMetadataPolicy.pendingNameProbeBundleIDs(
+                activeIDs: uniqueIDs,
+                cachedNames: overflowDisplayNames,
+                probedMissingIDs: probedMissingOverflowBundleIDs
+            )
+        )
+        let existingMissingIcons = missingOverflowIconBundleIDs
         let pending = uniqueIDs.compactMap { id -> (id: String, needsName: Bool, needsIcon: Bool)? in
-            let needsName = existingNames[id] == nil
-            let needsIcon = AppIconResolver.cachedIcon(for: id) == nil && !existingMissing.contains(id)
+            let needsName = pendingNameIDs.contains(id)
+            let needsIcon = AppIconResolver.cachedIcon(for: id) == nil && !existingMissingIcons.contains(id)
             guard needsName || needsIcon else { return nil }
             return (id, needsName, needsIcon)
         }
 
         guard !pending.isEmpty else {
-            if overflowDisplayNames.keys.contains(where: { !activeSet.contains($0) }) {
-                overflowDisplayNames = overflowDisplayNames.filter { activeSet.contains($0.key) }
+            var prunedNames = overflowDisplayNames
+            var prunedProbedMissing = probedMissingOverflowBundleIDs
+            SettingsAppMetadataPolicy.applyResolvedNames(
+                [:],
+                probedIDs: [],
+                activeSet: activeSet,
+                into: &prunedNames,
+                probedMissingIDs: &prunedProbedMissing
+            )
+            if prunedNames != overflowDisplayNames {
+                overflowDisplayNames = prunedNames
+            }
+            if prunedProbedMissing != probedMissingOverflowBundleIDs {
+                probedMissingOverflowBundleIDs = prunedProbedMissing
             }
             let prunedMissing = missingOverflowIconBundleIDs.intersection(activeSet)
             if prunedMissing != missingOverflowIconBundleIDs {
@@ -1627,17 +1660,24 @@ struct AppsTab: View {
             return
         }
 
-        let worker = Task.detached(priority: .userInitiated) { () -> (names: [String: String], missingIDs: Set<String>, foundIDs: Set<String>, prefetchedIcon: Bool) in
+        let worker = Task.detached(priority: .userInitiated) { () -> (names: [String: String], probedNameIDs: Set<String>, missingIDs: Set<String>, foundIDs: Set<String>, prefetchedIcon: Bool) in
             var resolvedNames: [String: String] = [:]
+            var probedNameIDs: Set<String> = []
             var missingIDs: Set<String> = []
             var foundIDs: Set<String> = []
             var prefetchedIcon = false
             for item in pending {
-                if Task.isCancelled { return ([:], [], [], false) }
+                if Task.isCancelled { return ([:], [], [], [], false) }
                 if let url = AppIconResolver.applicationURL(for: item.id) {
                     foundIDs.insert(item.id)
                     if item.needsName {
-                        resolvedNames[item.id] = AppIconResolver.localizedAppName(for: url)
+                        if let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                            candidate: AppIconResolver.localizedAppName(for: url),
+                            forBundleID: item.id
+                        ) {
+                            resolvedNames[item.id] = validName
+                        }
+                        probedNameIDs.insert(item.id)
                     }
                     if item.needsIcon {
                         AppIconResolver.prefetchIcon(bundleID: item.id, url: url)
@@ -1646,11 +1686,11 @@ struct AppsTab: View {
                 } else {
                     missingIDs.insert(item.id)
                     if item.needsName {
-                        resolvedNames[item.id] = item.id
+                        probedNameIDs.insert(item.id)
                     }
                 }
             }
-            return (resolvedNames, missingIDs, foundIDs, prefetchedIcon)
+            return (resolvedNames, probedNameIDs, missingIDs, foundIDs, prefetchedIcon)
         }
         let result = await withTaskCancellationHandler {
             await worker.value
@@ -1665,12 +1705,20 @@ struct AppsTab: View {
             isSystemSuspended: isSystemSuspended
         ) else { return }
 
-        var updated = overflowDisplayNames.filter { activeSet.contains($0.key) }
-        for (id, name) in result.names {
-            updated[id] = name
+        var updatedNames = overflowDisplayNames
+        var updatedProbedMissing = probedMissingOverflowBundleIDs
+        SettingsAppMetadataPolicy.applyResolvedNames(
+            result.names,
+            probedIDs: result.probedNameIDs,
+            activeSet: activeSet,
+            into: &updatedNames,
+            probedMissingIDs: &updatedProbedMissing
+        )
+        if updatedNames != overflowDisplayNames {
+            overflowDisplayNames = updatedNames
         }
-        if updated != overflowDisplayNames {
-            overflowDisplayNames = updated
+        if updatedProbedMissing != probedMissingOverflowBundleIDs {
+            probedMissingOverflowBundleIDs = updatedProbedMissing
         }
         var updatedMissing = missingOverflowIconBundleIDs.intersection(activeSet)
         updatedMissing.subtract(result.foundIDs)

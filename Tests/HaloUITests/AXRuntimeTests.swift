@@ -12,11 +12,35 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertFalse(FullScreenToggler.isFullscreen(forPID: -1))
         XCTAssertFalse(FullScreenToggler.toggle(forPID: 0))
         XCTAssertFalse(FullScreenToggler.toggle(forPID: -1))
+        FullScreenToggler.toggleAsync(forPID: 0)
+        FullScreenToggler.toggleAsync(forPID: -1)
 
         let zeroAsync = await FullScreenToggler.isFullscreenAsync(forPID: 0)
         let negativeAsync = await FullScreenToggler.isFullscreenAsync(forPID: -1)
         XCTAssertFalse(zeroAsync)
         XCTAssertFalse(negativeAsync)
+    }
+
+    func testFullScreenTogglerRejectsSelfPIDAndAllowsExternalPositivePIDs() async {
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+
+        // Pure helper matrix: non-positive and self PIDs rejected; external positive PIDs allowed.
+        XCTAssertFalse(FullScreenToggler.isAllowedTargetPID(0, selfPID: 4242))
+        XCTAssertFalse(FullScreenToggler.isAllowedTargetPID(-1, selfPID: 4242))
+        XCTAssertFalse(FullScreenToggler.isAllowedTargetPID(4242, selfPID: 4242))
+        XCTAssertFalse(FullScreenToggler.isAllowedTargetPID(selfPID))
+        XCTAssertTrue(FullScreenToggler.isAllowedTargetPID(4243, selfPID: 4242))
+        XCTAssertTrue(FullScreenToggler.isAllowedTargetPID(1, selfPID: 0))
+        XCTAssertTrue(FullScreenToggler.isAllowedTargetPID(1, selfPID: -1))
+        XCTAssertFalse(FullScreenToggler.isAllowedTargetPID(0, selfPID: 0))
+        XCTAssertFalse(FullScreenToggler.isAllowedTargetPID(-1, selfPID: -1))
+
+        // Live entry points immediately reject Halo's own PID without touching AX.
+        XCTAssertFalse(FullScreenToggler.isFullscreen(forPID: selfPID))
+        XCTAssertFalse(FullScreenToggler.toggle(forPID: selfPID))
+        let selfAsync = await FullScreenToggler.isFullscreenAsync(forPID: selfPID)
+        XCTAssertFalse(selfAsync)
+        FullScreenToggler.toggleAsync(forPID: selfPID)
     }
 
     // MARK: - FullScreenToggler.resolveTargetWindow
@@ -1974,6 +1998,215 @@ final class AXRuntimeTests: XCTestCase {
         XCTAssertGreaterThan(third, second)
         XCTAssertTrue(NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(third))
         XCTAssertFalse(NSWorkspaceActionRuntime.isCurrentKeystrokeGeneration(second))
+    }
+
+    func testIsAllowedKeystrokeTargetAndExternalFrontmostPIDFirstSelfExclusion() {
+        // PID-first self exclusion even when selfBundleID is nil (e.g. unbundled binary).
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: nil,
+                targetPID: 4242,
+                selfPID: 4242
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: "com.halo.other",
+                targetPID: 4242,
+                selfPID: 4242
+            )
+        )
+
+        // External positive PID with nil or non-matching selfBundleID is allowed.
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: nil,
+                targetPID: 9999,
+                selfPID: 4242
+            )
+        )
+
+        // Non-positive PIDs never trigger false PID equality rejections.
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: nil,
+                targetPID: 0,
+                selfPID: 0
+            )
+        )
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: nil,
+                targetPID: -1,
+                selfPID: -1
+            )
+        )
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: nil,
+                targetPID: 0,
+                selfPID: 4242
+            )
+        )
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isAllowedKeystrokeTarget(
+                bundleID: "com.apple.Safari",
+                selfBundleID: nil,
+                targetPID: 4242,
+                selfPID: 0
+            )
+        )
+
+        // Pure helper: isMatchingExternalFrontmostTarget
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isMatchingExternalFrontmostTarget(
+                frontmostBundleID: "com.example.target",
+                frontmostPID: 4242,
+                targetBundleID: "com.example.target",
+                selfBundleID: nil,
+                selfPID: 4242
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isMatchingExternalFrontmostTarget(
+                frontmostBundleID: "COM.HALO.LAUNCHER",
+                frontmostPID: 9999,
+                targetBundleID: "com.halo.launcher",
+                selfBundleID: "com.halo.launcher",
+                selfPID: 4242
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isMatchingExternalFrontmostTarget(
+                frontmostBundleID: nil,
+                frontmostPID: 9999,
+                targetBundleID: "com.example.target",
+                selfBundleID: nil,
+                selfPID: 4242
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isMatchingExternalFrontmostTarget(
+                frontmostBundleID: "   ",
+                frontmostPID: 9999,
+                targetBundleID: "com.example.target",
+                selfBundleID: nil,
+                selfPID: 4242
+            )
+        )
+        XCTAssertFalse(
+            NSWorkspaceActionRuntime.isMatchingExternalFrontmostTarget(
+                frontmostBundleID: "com.example.other",
+                frontmostPID: 9999,
+                targetBundleID: "com.example.target",
+                selfBundleID: nil,
+                selfPID: 4242
+            )
+        )
+        XCTAssertTrue(
+            NSWorkspaceActionRuntime.isMatchingExternalFrontmostTarget(
+                frontmostBundleID: "  COM.EXAMPLE.TARGET ",
+                frontmostPID: 9999,
+                targetBundleID: "com.example.target",
+                selfBundleID: nil,
+                selfPID: 4242
+            )
+        )
+    }
+
+    func testScheduleKeystrokeIfFrontmostAbortsWhenFrontmostPIDMatchesSelfEvenWithNilSelfBundleID() {
+        let shortcut = KeyboardShortcut(keyCode: 17, modifierMask: 0x100000)
+        let selfPID: pid_t = 4242
+        let externalPID: pid_t = 9999
+
+        // (a) Both initial and retry checks see frontmostPID == selfPID even though
+        //     frontmostBundleID matches targetBundleID and selfBundleID == nil -> abort cleanly.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { "com.example.target" },
+                frontmostPID: { selfPID },
+                selfBundleID: nil,
+                selfPID: selfPID,
+                isLauncherVisible: { false },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(
+                scheduler.delays,
+                [
+                    NSWorkspaceActionRuntime.keystrokeInitialDelay,
+                    NSWorkspaceActionRuntime.keystrokeRetryDelay,
+                ]
+            )
+            XCTAssertTrue(posted.items.isEmpty, "Must never deliver synthetic keystrokes to selfPID")
+            XCTAssertEqual(aborts.value, 1, "Must invoke onAbort once when frontmost remains selfPID")
+        }
+
+        // (b) Initial check sees selfPID, retry sees externalPID -> posts on retry, no abort.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            let pidChecks = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "com.example.target",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { "com.example.target" },
+                frontmostPID: { pidChecks.increment() == 1 ? selfPID : externalPID },
+                selfBundleID: nil,
+                selfPID: selfPID,
+                isLauncherVisible: { false },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertEqual(
+                scheduler.delays,
+                [
+                    NSWorkspaceActionRuntime.keystrokeInitialDelay,
+                    NSWorkspaceActionRuntime.keystrokeRetryDelay,
+                ]
+            )
+            XCTAssertEqual(posted.items, [shortcut])
+            XCTAssertEqual(aborts.value, 0)
+        }
+
+        // (c) Self bundleID target aborts immediately without scheduling timers.
+        do {
+            let scheduler = DeterministicScheduler()
+            let posted = PostedShortcuts()
+            let aborts = LockedCounter()
+            NSWorkspaceActionRuntime.scheduleKeystrokeIfFrontmost(
+                shortcut,
+                targetBundleID: "COM.HALO.LAUNCHER",
+                scheduleAfter: scheduler.schedule,
+                isAXTrusted: { true },
+                frontmostBundleID: { "com.halo.launcher" },
+                frontmostPID: { externalPID },
+                selfBundleID: "com.halo.launcher",
+                selfPID: selfPID,
+                isLauncherVisible: { false },
+                post: { posted.append($0) },
+                onAbort: { _ = aborts.increment() }
+            )
+            XCTAssertTrue(scheduler.delays.isEmpty)
+            XCTAssertTrue(posted.items.isEmpty)
+            XCTAssertEqual(aborts.value, 1)
+        }
     }
 
     // MARK: - Helpers

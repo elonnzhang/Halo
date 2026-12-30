@@ -89,16 +89,52 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
 
     internal static func isAllowedKeystrokeTarget(
         bundleID: String,
-        selfBundleID: String?
+        selfBundleID: String? = Bundle.main.bundleIdentifier,
+        targetPID: pid_t? = nil,
+        selfPID: pid_t? = nil
     ) -> Bool {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        if let targetPID, let selfPID, targetPID > 0, selfPID > 0, targetPID == selfPID {
+            return false
+        }
         if let selfID = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !selfID.isEmpty,
            trimmed.caseInsensitiveCompare(selfID) == .orderedSame {
             return false
         }
         return true
+    }
+
+    internal static func isMatchingExternalFrontmostTarget(
+        frontmostBundleID: String?,
+        frontmostPID: pid_t?,
+        targetBundleID: String,
+        selfBundleID: String? = Bundle.main.bundleIdentifier,
+        selfPID: pid_t? = ProcessInfo.processInfo.processIdentifier
+    ) -> Bool {
+        let normalizedTarget = targetBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isAllowedKeystrokeTarget(
+            bundleID: normalizedTarget,
+            selfBundleID: selfBundleID,
+            targetPID: frontmostPID,
+            selfPID: selfPID
+        ) else {
+            return false
+        }
+        guard let actual = frontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !actual.isEmpty else {
+            return false
+        }
+        guard isAllowedKeystrokeTarget(
+            bundleID: actual,
+            selfBundleID: selfBundleID,
+            targetPID: frontmostPID,
+            selfPID: selfPID
+        ) else {
+            return false
+        }
+        return actual.caseInsensitiveCompare(normalizedTarget) == .orderedSame
     }
 
     internal static func shouldYieldHaloActivationOnKeystrokeAbort(
@@ -151,9 +187,18 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
     /// previously frontmost app.
     public func postKeystroke(_ shortcut: KeyboardShortcut, toBundleID bundleID: String) -> Bool {
         let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let selfBundleID = Bundle.main.bundleIdentifier
+        let selfPID = ProcessInfo.processInfo.processIdentifier
         guard Self.isAllowedKeystrokeTarget(
             bundleID: trimmedBundleID,
-            selfBundleID: Bundle.main.bundleIdentifier
+            selfBundleID: selfBundleID
+        ) else { return false }
+        let liveTargetPID = NSRunningApplication.haloLiveInstance(forBundleID: trimmedBundleID)?.processIdentifier
+        guard Self.isAllowedKeystrokeTarget(
+            bundleID: trimmedBundleID,
+            selfBundleID: selfBundleID,
+            targetPID: liveTargetPID,
+            selfPID: selfPID
         ) else { return false }
         guard AXPermissionGate.isTrusted else {
             HaloLog.switcher.info(
@@ -202,6 +247,21 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                 return
             }
             let expectedBundleID = app.bundleIdentifier ?? trimmedBundleID
+            guard Self.isAllowedKeystrokeTarget(
+                bundleID: expectedBundleID,
+                selfBundleID: selfBundleID,
+                targetPID: app.processIdentifier,
+                selfPID: selfPID
+            ) else {
+                HaloLog.switcher.info(
+                    "action shortcut aborted: target resolved to self bundleID=\(expectedBundleID) pid=\(app.processIdentifier)"
+                )
+                Task { @MainActor in
+                    guard Self.isCurrentKeystrokeGeneration(generation) else { return }
+                    Self.yieldHaloActivationIfWindowless()
+                }
+                return
+            }
             Task { @MainActor in
                 guard Self.isCurrentKeystrokeGeneration(generation) else { return }
                 if Self.hasVisibleLauncherWindow() {
@@ -213,6 +273,8 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                 Self.scheduleKeystrokeIfFrontmost(
                     shortcut,
                     targetBundleID: expectedBundleID,
+                    selfBundleID: selfBundleID,
+                    selfPID: selfPID,
                     isCancelled: { !Self.isCurrentKeystrokeGeneration(generation) },
                     isLauncherVisible: {
                         if Thread.isMainThread {
@@ -238,14 +300,15 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
     ///
     /// - Returns silently without firing or calling `onAbort` if `isCancelled()`
     ///   or `isLauncherVisible()` becomes true before posting.
-    /// - Aborts immediately (calling `onAbort`) if `targetBundleID` is blank or
-    ///   Accessibility is not trusted.
+    /// - Aborts immediately (calling `onAbort`) if `targetBundleID` is blank,
+    ///   matches `selfBundleID`, or Accessibility is not trusted.
     /// - After `initialDelay`, checks cancellation, launcher visibility,
-    ///   `isAXTrusted()`, and case-insensitive frontmost bundle ID match; posts
-    ///   immediately on match.
+    ///   `isAXTrusted()`, and external frontmost match (excluding `selfPID` and
+    ///   `selfBundleID` and requiring case-insensitive `targetBundleID` match);
+    ///   posts immediately on match.
     /// - If not yet frontmost, waits one `retryDelay` for slow Space/activation
     ///   transitions and re-checks all conditions; aborts without posting if
-    ///   still mismatched or untrusted.
+    ///   still mismatched, self-owned, or untrusted.
     /// - Invokes `onAbort` once on every non-cancelled, non-launcher-visible
     ///   abort path and never when `post` runs.
     internal static func scheduleKeystrokeIfFrontmost(
@@ -257,12 +320,10 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         },
         isAXTrusted: @escaping @Sendable () -> Bool = { AXPermissionGate.isTrusted },
-        frontmostBundleID: @escaping @Sendable () -> String? = {
-            guard let front = NSWorkspace.shared.frontmostApplication, !front.isTerminated else {
-                return nil
-            }
-            return front.bundleIdentifier
-        },
+        frontmostBundleID: (@Sendable () -> String?)? = nil,
+        frontmostPID: (@Sendable () -> pid_t?)? = nil,
+        selfBundleID: String? = Bundle.main.bundleIdentifier,
+        selfPID: pid_t? = ProcessInfo.processInfo.processIdentifier,
         isCancelled: @escaping @Sendable () -> Bool = { false },
         isLauncherVisible: @escaping @Sendable () -> Bool = {
             if Thread.isMainThread {
@@ -285,7 +346,10 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
             )
             return
         }
-        guard !normalizedTarget.isEmpty else {
+        guard Self.isAllowedKeystrokeTarget(
+            bundleID: normalizedTarget,
+            selfBundleID: selfBundleID
+        ) else {
             onAbort?()
             return
         }
@@ -296,11 +360,23 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
             onAbort?()
             return
         }
-        let matchesTarget: @Sendable (String?) -> Bool = { actual in
-            guard let actual = actual?.trimmingCharacters(in: .whitespacesAndNewlines), !actual.isEmpty else {
-                return false
+        let resolveFrontmost: @Sendable () -> (bundleID: String?, pid: pid_t?) = {
+            if let frontmostBundleID, let frontmostPID {
+                return (frontmostBundleID(), frontmostPID())
             }
-            return actual.caseInsensitiveCompare(normalizedTarget) == .orderedSame
+            if let frontmostBundleID {
+                return (frontmostBundleID(), nil)
+            }
+            if let frontmostPID {
+                guard let front = NSWorkspace.shared.frontmostApplication, !front.isTerminated else {
+                    return (nil, frontmostPID())
+                }
+                return (front.bundleIdentifier, frontmostPID())
+            }
+            guard let front = NSWorkspace.shared.frontmostApplication, !front.isTerminated else {
+                return (nil, nil)
+            }
+            return (front.bundleIdentifier, front.processIdentifier)
         }
         scheduleAfter(initialDelay) {
             guard !isCancelled() else { return }
@@ -317,7 +393,14 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                 onAbort?()
                 return
             }
-            if matchesTarget(frontmostBundleID()) {
+            let initialFrontmost = resolveFrontmost()
+            if Self.isMatchingExternalFrontmostTarget(
+                frontmostBundleID: initialFrontmost.bundleID,
+                frontmostPID: initialFrontmost.pid,
+                targetBundleID: normalizedTarget,
+                selfBundleID: selfBundleID,
+                selfPID: selfPID
+            ) {
                 post(shortcut)
                 return
             }
@@ -336,10 +419,16 @@ public struct NSWorkspaceActionRuntime: ActionRuntime {
                     onAbort?()
                     return
                 }
-                let actual = frontmostBundleID()
-                guard matchesTarget(actual) else {
+                let retryFrontmost = resolveFrontmost()
+                guard Self.isMatchingExternalFrontmostTarget(
+                    frontmostBundleID: retryFrontmost.bundleID,
+                    frontmostPID: retryFrontmost.pid,
+                    targetBundleID: normalizedTarget,
+                    selfBundleID: selfBundleID,
+                    selfPID: selfPID
+                ) else {
                     HaloLog.switcher.info(
-                        "action shortcut aborted: frontmost app mismatch expected=\(normalizedTarget) actual=\(actual ?? "nil")"
+                        "action shortcut aborted: frontmost app mismatch expected=\(normalizedTarget) actual=\(retryFrontmost.bundleID ?? "nil") pid=\(retryFrontmost.pid.map(String.init) ?? "nil")"
                     )
                     onAbort?()
                     return

@@ -35,14 +35,24 @@ public enum FullScreenToggler {
         label: "com.halo.launcher.ax.fullscreen", qos: .userInitiated, attributes: .concurrent
     )
 
-    /// Best-effort read. Returns false on any failure (invalid PID, AX not
-    /// granted, app has no focused/main window, attribute missing). When the
-    /// focused window does not expose `AXFullScreen` (for example a sheet,
+    /// Returns `true` only for positive external PIDs, rejecting non-positive
+    /// PIDs and Halo's own process identifier so AX fullscreen queries/toggles
+    /// can never target Halo itself.
+    internal static func isAllowedTargetPID(
+        _ pid: pid_t,
+        selfPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> Bool {
+        pid > 0 && !(selfPID > 0 && pid == selfPID)
+    }
+
+    /// Best-effort read. Returns false on any failure (invalid or self PID, AX
+    /// not granted, app has no focused/main window, attribute missing). When
+    /// the focused window does not expose `AXFullScreen` (for example a sheet,
     /// Find bar, Inspector, or Quick Look panel), falls back to the app's
     /// distinct `kAXMainWindowAttribute`. Synchronous AX IPC; call from a
     /// background queue (see `isFullscreenAsync`).
     public static func isFullscreen(forPID pid: pid_t) -> Bool {
-        guard pid > 0, AXPermissionGate.isTrusted else { return false }
+        guard Self.isAllowedTargetPID(pid), AXPermissionGate.isTrusted else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeoutSeconds)
         return resolveWithFallback(
@@ -62,7 +72,7 @@ public enum FullScreenToggler {
     /// background queue (see `toggleAsync`).
     @discardableResult
     public static func toggle(forPID pid: pid_t) -> Bool {
-        guard pid > 0, AXPermissionGate.isTrusted else { return false }
+        guard Self.isAllowedTargetPID(pid), AXPermissionGate.isTrusted else { return false }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeoutSeconds)
         return resolveWithFallback(
@@ -79,7 +89,7 @@ public enum FullScreenToggler {
     /// `kAXMainWindowAttribute` fallback + `AXFullScreen`), or if the enclosing
     /// task is cancelled. A late read is discarded.
     public static func isFullscreenAsync(forPID pid: pid_t) async -> Bool {
-        guard !Task.isCancelled, pid > 0, AXPermissionGate.isTrusted else { return false }
+        guard !Task.isCancelled, Self.isAllowedTargetPID(pid), AXPermissionGate.isTrusted else { return false }
         return await runWithTimeout(timeout: asyncReadTimeoutSeconds) {
             isFullscreen(forPID: pid)
         }
@@ -120,6 +130,7 @@ public enum FullScreenToggler {
     /// Fire-and-forget `toggle(forPID:)` on the AX queue so the caller
     /// (usually `@MainActor`) never blocks on the target app.
     public static func toggleAsync(forPID pid: pid_t) {
+        guard Self.isAllowedTargetPID(pid) else { return }
         queue.async {
             let ok = toggle(forPID: pid)
             if !ok {

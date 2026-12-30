@@ -370,13 +370,16 @@ final class WheelSlotColorWarmupTests: XCTestCase {
         XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("", for: "com.apple.Safari"))
         XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("  \n\t ", for: "com.apple.Safari"))
 
-        // Exact raw bundleID and whitespace-padded variants -> nil
+        // Exact, whitespace-padded, and case-variant raw bundleID placeholders -> nil
         XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("com.apple.Safari", for: "com.apple.Safari"))
         XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("  com.apple.Safari \n", for: "com.apple.Safari"))
         XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("com.apple.Safari", for: " com.apple.Safari\t"))
         XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("\tcom.apple.Safari ", for: " com.apple.Safari\n"))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("com.apple.safari", for: "com.apple.Safari"))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("COM.APPLE.SAFARI", for: "com.apple.Safari"))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("  Com.Apple.SAFARI \n", for: " com.apple.Safari "))
 
-        // Normal localized names (trimmed, CJK, and case-differing strings) -> accepted
+        // Normal localized names (trimmed and CJK) -> accepted
         XCTAssertEqual(
             WheelSlotNameWarmupPolicy.normalizedDisplayName("  Safari  ", for: " com.apple.Safari "),
             "Safari"
@@ -384,10 +387,6 @@ final class WheelSlotColorWarmupTests: XCTestCase {
         XCTAssertEqual(
             WheelSlotNameWarmupPolicy.normalizedDisplayName(" 微信 \n", for: "com.tencent.xinWeChat"),
             "微信"
-        )
-        XCTAssertEqual(
-            WheelSlotNameWarmupPolicy.normalizedDisplayName("com.apple.safari", for: "com.apple.Safari"),
-            "com.apple.safari"
         )
     }
 
@@ -563,5 +562,110 @@ final class WheelSlotColorWarmupTests: XCTestCase {
             into: &cache
         )
         XCTAssertFalse(secondRun)
+    }
+
+    func test_nameWarmupPolicy_caseVariantRawBundleIDPlaceholders_rejectedAndUpgradedAcrossAllHelpers() {
+        let bundleID = "com.example.App"
+
+        // 1. normalizedDisplayName rejects lowercase/uppercase/mixed-case raw bundleIDs.
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("com.example.app", for: bundleID))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("COM.EXAMPLE.APP", for: bundleID))
+        XCTAssertNil(WheelSlotNameWarmupPolicy.normalizedDisplayName("  Com.Example.App \n", for: " \(bundleID) "))
+        XCTAssertEqual(WheelSlotNameWarmupPolicy.normalizedDisplayName("  Example App  ", for: bundleID), "Example App")
+
+        // 2. resolvedCachedName skips case-variant placeholders across layers.
+        XCTAssertEqual(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: bundleID,
+                nameCache: [bundleID: "com.example.app"],
+                runningNames: [bundleID: "COM.EXAMPLE.APP"],
+                usageNames: [bundleID: "  Example App  "]
+            ),
+            "Example App"
+        )
+        XCTAssertNil(
+            WheelSlotNameWarmupPolicy.resolvedCachedName(
+                for: bundleID,
+                nameCache: [bundleID: "com.example.app"],
+                runningNames: [bundleID: "COM.EXAMPLE.APP"],
+                usageNames: [bundleID: " Com.Example.App "]
+            )
+        )
+
+        // 3. resolvedNameUpdates ignores case-variant placeholders and upgrades existing case-variant slots.
+        let currentSlots: [WheelSlotNameWarmupPolicy.SlotNameState] = [
+            .init(slotID: 0, bundleID: bundleID, appName: "Example App"),
+            .init(slotID: 1, bundleID: "com.example.Beta", appName: "com.example.beta"),
+            .init(slotID: 2, bundleID: "com.example.Gamma", appName: "COM.EXAMPLE.GAMMA"),
+            .init(slotID: 3, bundleID: "com.example.Delta", appName: nil),
+        ]
+        let updates = WheelSlotNameWarmupPolicy.resolvedNameUpdates(
+            currentSlots: currentSlots,
+            resolvedNames: [
+                bundleID: "COM.EXAMPLE.APP",
+                "com.example.Beta": "  Beta  ",
+                "com.example.Gamma": "Gamma",
+                "com.example.Delta": "com.example.delta",
+            ]
+        )
+        XCTAssertEqual(updates, [1: "Beta", 2: "Gamma"])
+        XCTAssertNil(updates[0])
+        XCTAssertNil(updates[3])
+
+        // 4. hasNewNormalizedName ignores case-variant placeholders.
+        XCTAssertFalse(
+            WheelSlotNameWarmupPolicy.hasNewNormalizedName(
+                in: [
+                    bundleID: "com.example.app",
+                    "com.example.Beta": "COM.EXAMPLE.BETA",
+                ],
+                hasCachedName: { _ in false }
+            )
+        )
+        XCTAssertTrue(
+            WheelSlotNameWarmupPolicy.hasNewNormalizedName(
+                in: [
+                    bundleID: "com.example.app",
+                    "com.example.Beta": "Beta",
+                ],
+                hasCachedName: { _ in false }
+            )
+        )
+
+        // 5. mergeNormalizedNames rejects incoming case-variant placeholders and upgrades existing ones.
+        var cache: [String: String] = [
+            bundleID: "com.example.app",
+            "com.example.Beta": "COM.EXAMPLE.BETA",
+            "com.example.Valid": "Valid Name",
+        ]
+        let ignoredIncoming = WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+            [
+                bundleID: "COM.EXAMPLE.APP",
+                "com.example.New": "com.example.new",
+                "com.example.Valid": "Should Not Overwrite",
+            ],
+            into: &cache
+        )
+        XCTAssertFalse(ignoredIncoming)
+        XCTAssertEqual(cache, [
+            bundleID: "com.example.app",
+            "com.example.Beta": "COM.EXAMPLE.BETA",
+            "com.example.Valid": "Valid Name",
+        ])
+
+        let upgraded = WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+            [
+                bundleID: "  Example App ",
+                "com.example.Beta": "Beta",
+                "com.example.New": "COM.EXAMPLE.NEW",
+            ],
+            into: &cache
+        )
+        XCTAssertTrue(upgraded)
+        XCTAssertEqual(cache, [
+            bundleID: "Example App",
+            "com.example.Beta": "Beta",
+            "com.example.Valid": "Valid Name",
+        ])
     }
 }

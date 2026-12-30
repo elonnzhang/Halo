@@ -132,11 +132,12 @@ public struct HaloEngine: Sendable {
     /// `Int.max`; `lastUsed` keeps the most recent finite timestamp; the
     /// canonical `AppRef` uses the normalized bundleID and prefers non-empty
     /// trimmed display names — treating raw-bundleID placeholder names
-    /// (`name == id`) as absent so they never overwrite a real display name
-    /// (strictly newer finite `lastUsed` wins, and equal-timestamp or both
-    /// non-finite ties break by lexicographically greater trimmed name,
-    /// falling back to `id` only when no non-placeholder display name
-    /// exists). Returned records are sorted by normalized `bundleID`.
+    /// (matching `id` case-insensitively) as absent so they never overwrite a
+    /// real display name (strictly newer finite `lastUsed` wins, and
+    /// equal-timestamp or both non-finite ties break by lexicographically
+    /// greater trimmed name, falling back to `id` only when no non-placeholder
+    /// display name exists). Returned records are sorted by normalized
+    /// `bundleID`.
     public static func canonicalise(_ records: [UsageRecord]) -> [UsageRecord] {
         struct MergedEntry {
             var name: String?
@@ -149,8 +150,7 @@ public struct HaloEngine: Sendable {
         for record in records {
             guard let id = normalizedBundleID(record.app.bundleID) else { continue }
             let activations = max(0, record.activations)
-            let incomingName = normalizedDisplayName(record.app.name)
-                .flatMap { $0 != id ? $0 : nil }
+            let incomingName = WheelSlotNameWarmupPolicy.normalizedDisplayName(record.app.name, for: id)
             if let existing = byID[id] {
                 let (sum, overflow) = existing.activations.addingReportingOverflow(activations)
                 let mergedActivations = overflow ? Int.max : sum
