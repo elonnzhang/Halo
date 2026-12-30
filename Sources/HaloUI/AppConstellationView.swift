@@ -80,6 +80,11 @@ public struct AppConstellationView: View {
         let legendRingWidth: CGFloat
         let sourceBadgeBorderOpacity: Double
         let sourceBadgeBorderWidth: CGFloat
+        let starDiscFillOpacity: Double
+        let nebulaOpacityMultiplier: Double
+        let sourceBadgeUsesOpaqueBase: Bool
+        let sourceBadgeOpaqueBaseWhite: Double
+        let sourceBadgeTintOverlayOpacity: Double
     }
 
     internal struct PrefetchTaskKey: Equatable {
@@ -94,10 +99,12 @@ public struct AppConstellationView: View {
     public var onSelectionChange: ((String?) -> Void)? = nil
     public var clearSelectionToken: UInt64 = 0
     public var highContrastOverride: Bool? = nil
+    public var reduceTransparencyOverride: Bool? = nil
     public var isPrefetchEnabled: Bool = true
     public var isInteractive: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.colorScheme) private var hostColorScheme
     @State private var hoveredID: String?
@@ -110,13 +117,53 @@ public struct AppConstellationView: View {
         highContrastOverride ?? (colorSchemeContrast == .increased)
     }
 
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
+    }
+
     private var currentChromeStyle: ChromeStyle {
-        Self.chromeStyle(highContrast: isHighContrast, isDark: hostColorScheme == .dark)
+        Self.chromeStyle(
+            highContrast: isHighContrast,
+            reduceTransparency: effectiveReduceTransparency,
+            isDark: hostColorScheme == .dark
+        )
     }
 
     private static let cornerRadius: CGFloat = 12
 
-    internal static func chromeStyle(highContrast: Bool, isDark: Bool) -> ChromeStyle {
+    internal static func chromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false,
+        isDark: Bool = true
+    ) -> ChromeStyle {
+        if reduceTransparency {
+            return ChromeStyle(
+                innerOrbitOpacity: highContrast ? 0.40 : 0.24,
+                outerOrbitOpacity: highContrast ? 0.36 : 0.20,
+                orbitLineWidth: highContrast ? 1.25 : 1.0,
+                stageBorderTopOpacity: highContrast ? 0.66 : 0.36,
+                stageBorderMidOpacity: highContrast ? (isDark ? 0.48 : 0.42) : 0.22,
+                stageBorderBottomOpacity: highContrast ? (isDark ? 0.44 : 0.52) : 0.32,
+                stageBorderBottomUsesLightInk: highContrast ? isDark : false,
+                stageBorderWidth: highContrast ? 1.5 : 1.0,
+                footerBackgroundOpacity: highContrast ? 0.98 : 0.96,
+                footerDividerOpacity: highContrast ? 0.44 : 0.26,
+                footerDividerHeight: 1.0,
+                selectionHaloOpacity: highContrast ? 1.0 : 0.92,
+                selectionHaloWidth: highContrast ? 2.25 : 1.75,
+                secondaryTextOpacity: highContrast ? 0.92 : 0.82,
+                legendInnerRingOpacity: highContrast ? 0.88 : 0.68,
+                legendOuterRingOpacity: highContrast ? 0.84 : 0.62,
+                legendRingWidth: highContrast ? 1.25 : 1.0,
+                sourceBadgeBorderOpacity: highContrast ? 0.82 : 0.58,
+                sourceBadgeBorderWidth: highContrast ? 1.25 : 1.0,
+                starDiscFillOpacity: highContrast ? 0.98 : 0.94,
+                nebulaOpacityMultiplier: 0.0,
+                sourceBadgeUsesOpaqueBase: true,
+                sourceBadgeOpaqueBaseWhite: highContrast ? 0.08 : 0.12,
+                sourceBadgeTintOverlayOpacity: highContrast ? 0.28 : 0.24
+            )
+        }
         guard highContrast else {
             return ChromeStyle(
                 innerOrbitOpacity: 0.10,
@@ -137,7 +184,12 @@ public struct AppConstellationView: View {
                 legendOuterRingOpacity: 0.40,
                 legendRingWidth: 1.0,
                 sourceBadgeBorderOpacity: 0.0,
-                sourceBadgeBorderWidth: 0.0
+                sourceBadgeBorderWidth: 0.0,
+                starDiscFillOpacity: 0.38,
+                nebulaOpacityMultiplier: 1.0,
+                sourceBadgeUsesOpaqueBase: false,
+                sourceBadgeOpaqueBaseWhite: 0.12,
+                sourceBadgeTintOverlayOpacity: 0.16
             )
         }
         return ChromeStyle(
@@ -159,7 +211,12 @@ public struct AppConstellationView: View {
             legendOuterRingOpacity: 0.80,
             legendRingWidth: 1.25,
             sourceBadgeBorderOpacity: 0.72,
-            sourceBadgeBorderWidth: 1.0
+            sourceBadgeBorderWidth: 1.0,
+            starDiscFillOpacity: 0.38,
+            nebulaOpacityMultiplier: 1.0,
+            sourceBadgeUsesOpaqueBase: false,
+            sourceBadgeOpaqueBaseWhite: 0.08,
+            sourceBadgeTintOverlayOpacity: 0.16
         )
     }
 
@@ -171,6 +228,7 @@ public struct AppConstellationView: View {
         onSelectionChange: ((String?) -> Void)? = nil,
         clearSelectionToken: UInt64 = 0,
         highContrastOverride: Bool? = nil,
+        reduceTransparencyOverride: Bool? = nil,
         isPrefetchEnabled: Bool = true,
         isInteractive: Bool = true
     ) {
@@ -181,6 +239,7 @@ public struct AppConstellationView: View {
         self.onSelectionChange = onSelectionChange
         self.clearSelectionToken = clearSelectionToken
         self.highContrastOverride = highContrastOverride
+        self.reduceTransparencyOverride = reduceTransparencyOverride
         self.isPrefetchEnabled = isPrefetchEnabled
         self.isInteractive = isInteractive
     }
@@ -193,6 +252,7 @@ public struct AppConstellationView: View {
         onSelectionChange: ((String?) -> Void)? = nil,
         clearSelectionToken: UInt64 = 0,
         highContrastOverride: Bool? = nil,
+        reduceTransparencyOverride: Bool? = nil,
         isPrefetchEnabled: Bool = true,
         isInteractive: Bool = true,
         initialSelectedID: String?
@@ -204,6 +264,7 @@ public struct AppConstellationView: View {
         self.onSelectionChange = onSelectionChange
         self.clearSelectionToken = clearSelectionToken
         self.highContrastOverride = highContrastOverride
+        self.reduceTransparencyOverride = reduceTransparencyOverride
         self.isPrefetchEnabled = isPrefetchEnabled
         self.isInteractive = isInteractive
         self._selectedID = State(initialValue: initialSelectedID)
@@ -225,6 +286,7 @@ public struct AppConstellationView: View {
                 canTogglePin: canTogglePin,
                 isInteractive: isInteractive,
                 highContrastOverride: highContrastOverride,
+                reduceTransparencyOverride: effectiveReduceTransparency,
                 hostIsDarkOverride: hostColorScheme == .dark,
                 onTogglePin: onTogglePin
             )
@@ -305,13 +367,20 @@ public struct AppConstellationView: View {
         let style = currentChromeStyle
 
         return ZStack(alignment: .topLeading) {
-            nebula(axes: axes.outer, plotted: plotted)
+            if style.nebulaOpacityMultiplier > 0 {
+                nebula(
+                    axes: axes.outer,
+                    plotted: plotted,
+                    opacityMultiplier: style.nebulaOpacityMultiplier
+                )
                 .position(center)
+            }
 
             Ellipse()
                 .strokeBorder(Color.white.opacity(style.innerOrbitOpacity), lineWidth: style.orbitLineWidth)
                 .frame(width: axes.inner.width * 2, height: axes.inner.height * 2)
                 .position(center)
+                .allowsHitTesting(false)
 
             Ellipse()
                 .strokeBorder(
@@ -320,6 +389,7 @@ public struct AppConstellationView: View {
                 )
                 .frame(width: axes.outer.width * 2, height: axes.outer.height * 2)
                 .position(center)
+                .allowsHitTesting(false)
 
             ForEach(layout) { node in
                 let isHovered = node.id == hoveredID
@@ -361,14 +431,22 @@ public struct AppConstellationView: View {
         )
     }
 
-    private func nebula(axes: CGSize, plotted: [ConstellationNodeInput]) -> some View {
+    private func nebula(
+        axes: CGSize,
+        plotted: [ConstellationNodeInput],
+        opacityMultiplier: Double
+    ) -> some View {
         let tint = plotted.first(where: \.isSlotted)?.color.swiftUIColor ?? Color.white
         // Elliptical gradient fades to clear inside its own frame, so the
         // glow has no hard edge on a wide, flat stage.
         return Rectangle()
             .fill(
                 EllipticalGradient(
-                    colors: [tint.opacity(0.16), Color.white.opacity(0.04), Color.clear],
+                    colors: [
+                        tint.opacity(0.16 * opacityMultiplier),
+                        Color.white.opacity(0.04 * opacityMultiplier),
+                        Color.clear,
+                    ],
                     center: .center,
                     startRadiusFraction: 0,
                     endRadiusFraction: 0.5
@@ -429,16 +507,18 @@ public struct AppConstellationView: View {
         let color = node.input.color.swiftUIColor
         let lifted = isHovered && !reduceMotion
         let base = ZStack {
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [color.opacity(isHovered ? 0.55 : 0.34), color.opacity(0)],
-                        center: .center,
-                        startRadius: r * 0.6,
-                        endRadius: r * 1.7
+            if style.nebulaOpacityMultiplier > 0 {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [color.opacity(isHovered ? 0.55 : 0.34), color.opacity(0)],
+                            center: .center,
+                            startRadius: r * 0.6,
+                            endRadius: r * 1.7
+                        )
                     )
-                )
-                .frame(width: r * 3.4, height: r * 3.4)
+                    .frame(width: r * 3.4, height: r * 3.4)
+            }
 
             if isSelected {
                 Circle()
@@ -451,13 +531,20 @@ public struct AppConstellationView: View {
             }
 
             Circle()
-                .fill(Color.black.opacity(0.38))
+                .fill(
+                    effectiveReduceTransparency
+                        ? Color(.sRGB, white: isHighContrast ? 0.06 : 0.09, opacity: style.starDiscFillOpacity)
+                        : Color.black.opacity(style.starDiscFillOpacity)
+                )
                 .frame(width: r * 2, height: r * 2)
 
             starCore(node)
 
             Circle()
-                .strokeBorder(color.opacity(isHovered ? 0.95 : 0.62), lineWidth: isHovered ? 1.6 : 1)
+                .strokeBorder(
+                    color.opacity(isHovered ? 0.95 : (effectiveReduceTransparency ? 0.85 : 0.62)),
+                    lineWidth: isHovered ? 1.6 : (effectiveReduceTransparency ? 1.2 : 1)
+                )
                 .frame(width: r * 2, height: r * 2)
 
             Circle()
@@ -522,26 +609,35 @@ public struct AppConstellationView: View {
 
     /// Dark smoked stage matching Settings' wheel preview surface so the
     /// identity-colour stars keep contrast in Light and Dark appearance.
+    @ViewBuilder
     private func stageBackground(_ shape: RoundedRectangle) -> some View {
-        ZStack {
+        if effectiveReduceTransparency {
             shape.fill(
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.20, green: 0.22, blue: 0.26),
-                        Color(red: 0.13, green: 0.145, blue: 0.175),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                isHighContrast
+                    ? Color(.sRGB, red: 0.11, green: 0.12, blue: 0.15, opacity: 1.0)
+                    : Color(.sRGB, red: 0.14, green: 0.155, blue: 0.19, opacity: 1.0)
             )
-            shape.fill(
-                RadialGradient(
-                    colors: [Color.white.opacity(0.07), Color.clear],
-                    center: UnitPoint(x: 0.5, y: 0.1),
-                    startRadius: 10,
-                    endRadius: 260
+        } else {
+            ZStack {
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.20, green: 0.22, blue: 0.26),
+                            Color(red: 0.13, green: 0.145, blue: 0.175),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
-            )
+                shape.fill(
+                    RadialGradient(
+                        colors: [Color.white.opacity(0.07), Color.clear],
+                        center: UnitPoint(x: 0.5, y: 0.1),
+                        startRadius: 10,
+                        endRadius: 260
+                    )
+                )
+            }
         }
     }
 
@@ -664,9 +760,11 @@ internal struct ConstellationFooterBar: View {
     let canTogglePin: Bool
     let isInteractive: Bool
     let highContrastOverride: Bool?
+    let reduceTransparencyOverride: Bool?
     let hostIsDarkOverride: Bool?
     let onTogglePin: ((String) -> Void)?
 
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.colorScheme) private var colorScheme
 
@@ -678,6 +776,7 @@ internal struct ConstellationFooterBar: View {
         canTogglePin: Bool = false,
         isInteractive: Bool = true,
         highContrastOverride: Bool? = nil,
+        reduceTransparencyOverride: Bool? = nil,
         hostIsDarkOverride: Bool? = nil,
         onTogglePin: ((String) -> Void)? = nil
     ) {
@@ -688,6 +787,7 @@ internal struct ConstellationFooterBar: View {
         self.canTogglePin = canTogglePin
         self.isInteractive = isInteractive
         self.highContrastOverride = highContrastOverride
+        self.reduceTransparencyOverride = reduceTransparencyOverride
         self.hostIsDarkOverride = hostIsDarkOverride
         self.onTogglePin = onTogglePin
     }
@@ -696,12 +796,20 @@ internal struct ConstellationFooterBar: View {
         highContrastOverride ?? (colorSchemeContrast == .increased)
     }
 
+    private var effectiveReduceTransparency: Bool {
+        reduceTransparencyOverride ?? systemReduceTransparency
+    }
+
     private var isHostDark: Bool {
         hostIsDarkOverride ?? (colorScheme == .dark)
     }
 
     private var style: AppConstellationView.ChromeStyle {
-        AppConstellationView.chromeStyle(highContrast: isHighContrast, isDark: isHostDark)
+        AppConstellationView.chromeStyle(
+            highContrast: isHighContrast,
+            reduceTransparency: effectiveReduceTransparency,
+            isDark: isHostDark
+        )
     }
 
     var body: some View {
@@ -717,11 +825,16 @@ internal struct ConstellationFooterBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, AppConstellationView.FooterLayoutPolicy.verticalPadding)
         .frame(maxWidth: .infinity, minHeight: AppConstellationView.FooterLayoutPolicy.singleRowMinHeight)
-        .background(Color.black.opacity(style.footerBackgroundOpacity))
+        .background(
+            effectiveReduceTransparency
+                ? Color(.sRGB, white: isHighContrast ? 0.05 : 0.08, opacity: style.footerBackgroundOpacity)
+                : Color.black.opacity(style.footerBackgroundOpacity)
+        )
         .overlay(alignment: .top) {
             Rectangle()
                 .fill(Color.white.opacity(style.footerDividerOpacity))
                 .frame(height: style.footerDividerHeight)
+                .allowsHitTesting(false)
         }
     }
 
@@ -769,7 +882,7 @@ internal struct ConstellationFooterBar: View {
         Text(verbatim: AppConstellationView.activationsText(node))
             .font(.system(size: 11).monospacedDigit())
             .foregroundStyle(
-                isHighContrast
+                (isHighContrast || effectiveReduceTransparency)
                     ? AnyShapeStyle(Color.white.opacity(style.secondaryTextOpacity))
                     : AnyShapeStyle(.secondary)
             )
@@ -787,7 +900,21 @@ internal struct ConstellationFooterBar: View {
             .foregroundStyle(badgeColor)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(Capsule().fill(badgeColor.opacity(0.16)))
+            .background {
+                if style.sourceBadgeUsesOpaqueBase {
+                    ZStack {
+                        Capsule()
+                            .fill(Color(.sRGB, white: style.sourceBadgeOpaqueBaseWhite, opacity: 1.0))
+                        Capsule()
+                            .fill(badgeColor.opacity(style.sourceBadgeTintOverlayOpacity))
+                    }
+                    .allowsHitTesting(false)
+                } else {
+                    Capsule()
+                        .fill(badgeColor.opacity(style.sourceBadgeTintOverlayOpacity))
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay {
                 if style.sourceBadgeBorderWidth > 0 {
                     Capsule()
@@ -795,6 +922,7 @@ internal struct ConstellationFooterBar: View {
                             badgeColor.opacity(style.sourceBadgeBorderOpacity),
                             lineWidth: style.sourceBadgeBorderWidth
                         )
+                        .allowsHitTesting(false)
                 }
             }
             .lineLimit(1)
@@ -849,7 +977,7 @@ internal struct ConstellationFooterBar: View {
         }
         .font(.system(size: 10.5))
         .foregroundStyle(
-            isHighContrast
+            (isHighContrast || effectiveReduceTransparency)
                 ? AnyShapeStyle(Color.white.opacity(style.secondaryTextOpacity))
                 : AnyShapeStyle(.secondary)
         )

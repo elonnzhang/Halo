@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainMenuCoordinator: HaloMainMenuCoordinator?
     private var hotkey: HaloHotkey!
     private var onboarding = OnboardingOverlay()
+    private var lastOnboardingAnchorSnapshot: OnboardingAnchorSnapshot?
     private var welcome = WelcomeWindowController()
     private var settingsWindowController: SettingsWindowController?
     private let studioStorage = StudioStorage()
@@ -293,7 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.doubleTapMonitor?.resetState()
             self.sessionSummonModifiers = []
             self.residualHeldSummonModifiers = []
-            self.onboarding.dismiss()
+            self.dismissOnboardingOverlay()
             self.input.resetScrollAccumulator()
             self.state.scrollAnchor = nil
             self.refreshSlots()
@@ -326,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.doubleTapMonitor?.resetState()
                 self?.sessionSummonModifiers = []
                 self?.residualHeldSummonModifiers = []
-                self?.onboarding.dismiss()
+                self?.dismissOnboardingOverlay()
                 self?.input.resetScrollAccumulator()
                 self?.state.scrollAnchor = nil
             }
@@ -675,6 +676,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if state.profilePills != pills {
             state.profilePills = pills
+            refitOnboardingAnchorIfNeeded()
         }
         // While grid mode is on, leave `state.activeProfileID` pinned
         // to `GridProfile.id` so the pill highlight follows. Otherwise
@@ -974,7 +976,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.resetState()
         sessionSummonModifiers = []
         residualHeldSummonModifiers = []
-        onboarding.dismiss()
+        dismissOnboardingOverlay()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
         hideActiveArc(for: .profileMenuAction)
@@ -1486,7 +1488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         if state.phase != .hidden || state.isGridMode {
             HaloLog.summon.debug("dismiss launcher on system suspend/lock")
-            onboarding.dismiss()
+            dismissOnboardingOverlay()
             input?.resetScrollAccumulator()
             state.scrollAnchor = nil
             arc?.hideArc()
@@ -1981,6 +1983,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.slotCount = displayN
         }
         refreshLayoutEnvelope(activeDisplayCount: displayN, runningDockBundleIDs: runningDockBundleIDs)
+        refitOnboardingAnchorIfNeeded()
 
         let showsPinState = prefs.activeProfile.slotSource == .usageAndPins
         // Reuse the running-app snapshot only when `.runningDockApps` already
@@ -2405,7 +2408,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             }
         )
+        lastOnboardingAnchorSnapshot = currentOnboardingAnchorSnapshot()
         SoundEffectPlayer.shared.play(.summon)
+    }
+
+    private func currentOnboardingAnchorSnapshot() -> OnboardingAnchorSnapshot {
+        OnboardingAnchorSnapshot(
+            slotCount: state.slotCount,
+            effectiveEnvelopeSlotCount: state.effectiveEnvelopeSlotCount,
+            hasProfileStrip: state.profilePills.count > 1,
+            edgeAnchor: state.edgeAnchor
+        )
+    }
+
+    private func dismissOnboardingOverlay() {
+        lastOnboardingAnchorSnapshot = nil
+        onboarding.dismiss()
+    }
+
+    private func refitOnboardingAnchorIfNeeded() {
+        let next = currentOnboardingAnchorSnapshot()
+        if OnboardingAnchorSyncPolicy.shouldRefit(
+            previous: lastOnboardingAnchorSnapshot,
+            next: next,
+            isWheelVisible: state.phase != .hidden,
+            isGridMode: state.isGridMode
+        ) {
+            onboarding.refitToAnchor()
+        }
+        if lastOnboardingAnchorSnapshot != nil {
+            lastOnboardingAnchorSnapshot = next
+        }
     }
 
     /// When Settings → Navigation → Highlight frontmost on summon is on,
@@ -2528,7 +2561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.resetState()
         sessionSummonModifiers = []
         residualHeldSummonModifiers = []
-        onboarding.dismiss()
+        dismissOnboardingOverlay()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
         hideActiveArc(for: .localWindowDismiss)
@@ -2556,7 +2589,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         doubleTapMonitor?.resetState()
         sessionSummonModifiers = []
         residualHeldSummonModifiers = []
-        onboarding.dismiss()
+        dismissOnboardingOverlay()
         input?.resetScrollAccumulator()
         state.scrollAnchor = nil
         hideActiveArc(for: .externalClickDismiss)
@@ -2706,7 +2739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         residualHeldSummonModifiers = []
         // Tear down the first-summon onboarding chip as soon as the user
         // commits — the lesson is over, no need to keep the hint floating.
-        onboarding.dismiss()
+        dismissOnboardingOverlay()
         input.resetScrollAccumulator()
         state.scrollAnchor = nil
     }
@@ -2889,7 +2922,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         grid?.cancelPendingCommit()
         arc?.cancelPendingWindowRaise()
         NSWorkspaceActionRuntime.cancelPendingKeystrokes()
-        onboarding.dismiss()
+        dismissOnboardingOverlay()
         input.resetScrollAccumulator()
         hotkey?.resetHoldState()
         doubleTapMonitor?.resetState()
@@ -3211,7 +3244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cancelActiveProfileContextMenu()
         cancelPendingLaunchCommit()
         if LauncherOnboardingTransitionPolicy.shouldDismissOverlay(enteringGridMode: true) {
-            onboarding.dismiss()
+            dismissOnboardingOverlay()
         }
         // Trigger an app scan on first entry. Subsequent entries reuse
         // the cached list so cycle Tab → ALL → Tab → ALL doesn't churn

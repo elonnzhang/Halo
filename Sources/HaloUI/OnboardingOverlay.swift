@@ -2,6 +2,42 @@ import AppKit
 import SwiftUI
 import HaloCore
 
+/// Snapshot of live wheel geometry inputs that influence `OnboardingOverlay`'s
+/// anchor rectangle even when the host `HaloWindow` panel frame stays fixed
+/// (e.g. cross-ring `slotCount` switches within the same session envelope, or
+/// profile strip visibility / edge anchor changes).
+public struct OnboardingAnchorSnapshot: Equatable, Sendable {
+    public let slotCount: Int
+    public let effectiveEnvelopeSlotCount: Int
+    public let hasProfileStrip: Bool
+    public let edgeAnchor: SummonEdgeAnchor
+
+    public init(
+        slotCount: Int,
+        effectiveEnvelopeSlotCount: Int,
+        hasProfileStrip: Bool,
+        edgeAnchor: SummonEdgeAnchor
+    ) {
+        self.slotCount = slotCount
+        self.effectiveEnvelopeSlotCount = effectiveEnvelopeSlotCount
+        self.hasProfileStrip = hasProfileStrip
+        self.edgeAnchor = edgeAnchor
+    }
+}
+
+/// Pure policy deciding whether `OnboardingOverlay` needs an explicit
+/// `refitToAnchor()` call after a live wheel state change.
+public enum OnboardingAnchorSyncPolicy {
+    public static func shouldRefit(
+        previous: OnboardingAnchorSnapshot?,
+        next: OnboardingAnchorSnapshot,
+        isWheelVisible: Bool,
+        isGridMode: Bool
+    ) -> Bool {
+        isWheelVisible && !isGridMode && previous != nil && previous != next
+    }
+}
+
 /// One-shot tip shown the first time the user summons Halo. Renders as
 /// a **small floating chip positioned next to Halo**, not as a
 /// full-screen overlay — Halo is already at the cursor, so the tip
@@ -367,7 +403,7 @@ public final class OnboardingOverlay {
         )
     }
 
-    internal func refitToAnchor() {
+    public func refitToAnchor() {
         guard let panel = window,
               panel.isVisible,
               !isDismissing,
@@ -529,6 +565,16 @@ struct OnboardingChip: View {
         let borderUsesPrimaryInk: Bool
     }
 
+    internal struct KeycapBadgeStyle: Equatable, Sendable {
+        let usesOpaqueBase: Bool
+        let fillWhite: Double
+        let fillOpacity: Double
+        let borderOpacity: Double
+        let borderWidth: CGFloat
+        let borderUsesLightInk: Bool
+        let borderUsesPrimaryInk: Bool
+    }
+
     let gestureFlow: String
     private let isHighContrastOverride: Bool?
     private let isReduceTransparencyOverride: Bool?
@@ -607,6 +653,36 @@ struct OnboardingChip: View {
             borderOpacity: highContrast ? (isDark ? 0.60 : 0.48) : 0.10,
             borderWidth: highContrast ? 1.25 : 0.6,
             borderUsesPrimaryInk: !highContrast
+        )
+    }
+
+    internal static func keycapBadgeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool,
+        isDark: Bool
+    ) -> KeycapBadgeStyle {
+        if reduceTransparency {
+            let fillWhite: Double = isDark
+                ? (highContrast ? 0.14 : 0.20)
+                : (highContrast ? 0.96 : 0.90)
+            return KeycapBadgeStyle(
+                usesOpaqueBase: true,
+                fillWhite: fillWhite,
+                fillOpacity: 1.0,
+                borderOpacity: highContrast ? (isDark ? 0.62 : 0.52) : (isDark ? 0.30 : 0.24),
+                borderWidth: highContrast ? 1.0 : 0.75,
+                borderUsesLightInk: isDark,
+                borderUsesPrimaryInk: false
+            )
+        }
+        return KeycapBadgeStyle(
+            usesOpaqueBase: false,
+            fillWhite: 0.0,
+            fillOpacity: highContrast ? 0.16 : 0.10,
+            borderOpacity: highContrast ? 0.35 : 0.0,
+            borderWidth: highContrast ? 0.7 : 0.0,
+            borderUsesLightInk: isDark,
+            borderUsesPrimaryInk: true
         )
     }
 
@@ -727,6 +803,20 @@ struct OnboardingChip: View {
     }
 
     private var chipContent: some View {
+        let isDark = colorScheme == .dark
+        let badgeStyle = Self.keycapBadgeStyle(
+            highContrast: effectiveHighContrast,
+            reduceTransparency: effectiveReduceTransparency,
+            isDark: isDark
+        )
+        let badgeFill: Color = badgeStyle.usesOpaqueBase
+            ? Color(.sRGB, white: badgeStyle.fillWhite, opacity: badgeStyle.fillOpacity)
+            : Color.primary.opacity(badgeStyle.fillOpacity)
+        let badgeBorderColor: Color = badgeStyle.borderUsesPrimaryInk
+            ? Color.primary.opacity(badgeStyle.borderOpacity)
+            : (badgeStyle.borderUsesLightInk
+                ? Color.white.opacity(badgeStyle.borderOpacity)
+                : Color.black.opacity(badgeStyle.borderOpacity))
         let secondaryStyle: Color = effectiveHighContrast
             ? Color.primary.opacity(0.85)
             : Color.secondary
@@ -749,12 +839,14 @@ struct OnboardingChip: View {
                     .padding(.vertical, 2)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(effectiveHighContrast ? 0.16 : 0.10))
+                            .fill(badgeFill)
+                            .allowsHitTesting(false)
                     )
                     .overlay {
-                        if effectiveHighContrast {
+                        if badgeStyle.borderWidth > 0 {
                             Capsule(style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.35), lineWidth: 0.7)
+                                .strokeBorder(badgeBorderColor, lineWidth: badgeStyle.borderWidth)
+                                .allowsHitTesting(false)
                         }
                     }
                     .foregroundStyle(secondaryStyle)

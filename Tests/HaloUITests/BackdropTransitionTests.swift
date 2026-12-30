@@ -417,13 +417,14 @@ final class BackdropTransitionTests: XCTestCase {
 
         let grownFrame = window.panel.frame
         XCTAssertGreaterThan(grownFrame.width, initialFrame.width + 1, "envelope growth should resize the wheel panel")
-        let grownLayout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
         let expectedReservedFrame = StudioBackdropGeometry.visibleReservedFrame(
             forPanelFrame: grownFrame,
-            discDiameter: grownLayout.discDiameter,
+            slotCount: state.slotCount,
+            envelopeSlotCount: state.effectiveEnvelopeSlotCount,
             wheelScale: state.wheelScale,
             hasProfileStrip: state.profilePills.count > 1,
-            edgeAnchor: state.edgeAnchor
+            edgeAnchor: state.edgeAnchor,
+            visibleBounds: state.visibleCanvasBounds
         )
         let expected = StudioBackdropGeometry(
             wheelFrame: grownFrame,

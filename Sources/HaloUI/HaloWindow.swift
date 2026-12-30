@@ -17,6 +17,7 @@ import HaloCore
 public final class HaloWindow {
     public let panel: NSPanel
     private let state: HaloState
+    private let prefs: AppPreferences
     nonisolated(unsafe) private var cursorTimer: Timer?
     /// Bumped whenever a summon ends or the grid takes the cursor, so a tick
     /// from an older session can never perform a hover transition after the
@@ -69,6 +70,12 @@ public final class HaloWindow {
     internal var summonAnchor: CGPoint?
     internal var summonEdgeAnchor: SummonEdgeAnchor?
     private var slotCountObserver: AnyCancellable?
+    private var prefsLayoutObserver: AnyCancellable?
+    nonisolated(unsafe) private var prefsLayoutRefitTask: Task<Void, Never>?
+    nonisolated(unsafe) private var slotCountSyncTask: Task<Void, Never>?
+    private var lastAppliedLayoutKey: WheelPanelLayoutKey?
+    private var lastObservedSlotCount: Int
+    private var lastObservedEnvelope: Int
     private var hapticPhaseObserver: AnyCancellable?
     private var hapticArcObserver: AnyCancellable?
     private var hapticArcChipObserver: AnyCancellable?
@@ -215,8 +222,100 @@ public final class HaloWindow {
         syncVisiblePresentation(on: screen)
     }
 
-    public init(state: HaloState) {
+    internal struct WheelPanelLayoutKey: Equatable, Sendable {
+        static let defaultPanelScale: CGFloat = 1.0
+        static let defaultHaloDiameter: CGFloat = 380
+        static let defaultIconSize: CGFloat = 48
+        static let defaultDeadzoneDiameter: CGFloat = 112
+        static let defaultVisibleOuterFactor: CGFloat = 0.84
+
+        let envelopeSlotCount: Int
+        let panelScale: CGFloat
+        let haloDiameter: CGFloat
+        let iconSize: CGFloat
+        let iconRadius: CGFloat
+
+        init(
+            envelopeSlotCount: Int,
+            panelScale: CGFloat,
+            haloDiameter: CGFloat,
+            iconSize: CGFloat,
+            iconRadius: CGFloat
+        ) {
+            let safeEnvelope = max(1, min(WheelSlotResolver.maxDynamicSlotCount, envelopeSlotCount))
+            let safeScale: CGFloat = (panelScale.isFinite && panelScale > 0) ? panelScale : Self.defaultPanelScale
+            let safeDiameter: CGFloat = (haloDiameter.isFinite && haloDiameter > 0)
+                ? haloDiameter
+                : Self.defaultHaloDiameter
+            let safeIconSize: CGFloat = (iconSize.isFinite && iconSize > 0)
+                ? iconSize
+                : Self.defaultIconSize
+            let defaultRadius = (safeDiameter / 2 * Self.defaultVisibleOuterFactor + Self.defaultDeadzoneDiameter / 2) / 2
+            let safeIconRadius: CGFloat = (iconRadius.isFinite && iconRadius > 0)
+                ? iconRadius
+                : defaultRadius
+
+            self.envelopeSlotCount = safeEnvelope
+            self.panelScale = safeScale
+            self.haloDiameter = safeDiameter
+            self.iconSize = safeIconSize
+            self.iconRadius = safeIconRadius
+        }
+
+        @MainActor
+        static func capture(envelopeSlotCount: Int, prefs: AppPreferences) -> WheelPanelLayoutKey {
+            WheelPanelLayoutKey(
+                envelopeSlotCount: envelopeSlotCount,
+                panelScale: prefs.panelScale,
+                haloDiameter: prefs.haloDiameter,
+                iconSize: prefs.iconSize,
+                iconRadius: prefs.iconRadius
+            )
+        }
+    }
+
+    nonisolated internal static func shouldRefitPanelForLayoutChange(
+        previous: WheelPanelLayoutKey?,
+        next: WheelPanelLayoutKey,
+        isWheelActivelyPresented: Bool,
+        isDismissing: Bool
+    ) -> Bool {
+        isWheelActivelyPresented && !isDismissing && previous != next
+    }
+
+    internal enum SlotEnvelopeSyncAction: Equatable, Sendable {
+        case none
+        case syncBackdropOnly
+        case refitPanelAndBackdrop
+    }
+
+    nonisolated internal static func slotEnvelopeSyncAction(
+        previousSlotCount: Int,
+        previousEnvelope: Int,
+        nextSlotCount: Int,
+        nextEnvelope: Int,
+        isBackdropPresented: Bool
+    ) -> SlotEnvelopeSyncAction {
+        let prevEffective = max(previousSlotCount, previousEnvelope)
+        let nextEffective = max(nextSlotCount, nextEnvelope)
+        if prevEffective != nextEffective {
+            return .refitPanelAndBackdrop
+        }
+        if previousSlotCount != nextSlotCount && isBackdropPresented {
+            return .syncBackdropOnly
+        }
+        return .none
+    }
+
+    public init(state: HaloState, prefs: AppPreferences = .shared) {
         self.state = state
+        self.prefs = prefs
+        self.lastObservedSlotCount = state.slotCount
+        self.lastObservedEnvelope = state.layoutEnvelopeSlotCount
+        self.lastAppliedLayoutKey = WheelPanelLayoutKey.capture(
+            envelopeSlotCount: state.effectiveEnvelopeSlotCount,
+            prefs: prefs
+        )
         let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
         let size = layout.totalDiameter * state.wheelScale
         let rect = NSRect(x: 0, y: 0, width: size, height: size)
@@ -256,23 +355,32 @@ public final class HaloWindow {
 
         self.panel = panel
 
-        // Keep panel bounds in lockstep when the session envelope crosses ring
-        // boundaries (e.g. a Dock app opening/quitting while the wheel is up).
+        // Keep panel bounds and Studio backdrop reserved geometry in lockstep
+        // when the session envelope grows/shrinks or the active profile crosses
+        // ring boundaries inside a fixed envelope.
         self.slotCountObserver = Publishers.CombineLatest(
             state.$slotCount,
             state.$layoutEnvelopeSlotCount
         )
-            .map { max($0, $1) }
-            .removeDuplicates()
+            .removeDuplicates(by: ==)
             .dropFirst()
             .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, self.isWheelActivelyPresented else { return }
-                    if let screen = self.activeScreen(for: self.currentAnchorPoint()) {
-                        self.applyPanelPlacement(forAnchor: self.currentAnchorPoint(), on: screen, forceFrameUpdate: false)
-                        if self.isBackdropPresented {
-                            self.backdrop.syncGeometry(behind: self.panel, on: screen)
-                        }
+                MainActor.assumeIsolated {
+                    self?.scheduleSlotEnvelopeSync()
+                }
+            }
+
+        // Refit panel bounds, visibleCanvasBounds, and Studio backdrop live
+        // when Wheel layout preferences mutate while the Wheel is visible.
+        self.prefsLayoutObserver = prefs.objectWillChange
+            .sink { [weak self] _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.schedulePrefsLayoutRefit()
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.schedulePrefsLayoutRefit()
                     }
                 }
             }
@@ -339,6 +447,8 @@ public final class HaloWindow {
     deinit {
         dismissDeadlineTask?.cancel()
         rippleDismissTask?.cancel()
+        prefsLayoutRefitTask?.cancel()
+        slotCountSyncTask?.cancel()
         let handles = TeardownHandles(
             timer: cursorTimer,
             screenObserver: screenObserver,
@@ -417,6 +527,10 @@ public final class HaloWindow {
 
     public func summon(at origin: CGPoint? = nil, preservingFrontAppContext: Bool = false) {
         cursorGeneration &+= 1
+        prefsLayoutRefitTask?.cancel()
+        prefsLayoutRefitTask = nil
+        slotCountSyncTask?.cancel()
+        slotCountSyncTask = nil
         let wasLauncherActive = preservingFrontAppContext || state.phase != .hidden || state.isGridMode
         // Recompute scaled size each summon — `panelScale` and theme scale can
         // change at runtime without an app restart.
@@ -607,6 +721,10 @@ public final class HaloWindow {
     @discardableResult
     public func dismiss(animated: Bool = true, restorePreviousFront: Bool = false) -> NSRunningApplication? {
         let wasHidden = state.phase == .hidden
+        prefsLayoutRefitTask?.cancel()
+        prefsLayoutRefitTask = nil
+        slotCountSyncTask?.cancel()
+        slotCountSyncTask = nil
         hideBackdrop(animated: animated)
         summonAnchor = nil
         summonEdgeAnchor = nil
@@ -1111,6 +1229,66 @@ public final class HaloWindow {
             && abs(lhs.size.height - rhs.size.height) <= tolerance
     }
 
+    private func scheduleSlotEnvelopeSync() {
+        slotCountSyncTask?.cancel()
+        slotCountSyncTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            self.slotCountSyncTask = nil
+            let slotCount = self.state.slotCount
+            let envelope = self.state.layoutEnvelopeSlotCount
+            let action = Self.slotEnvelopeSyncAction(
+                previousSlotCount: self.lastObservedSlotCount,
+                previousEnvelope: self.lastObservedEnvelope,
+                nextSlotCount: slotCount,
+                nextEnvelope: envelope,
+                isBackdropPresented: self.isBackdropPresented
+            )
+            self.lastObservedSlotCount = slotCount
+            self.lastObservedEnvelope = envelope
+            guard self.isWheelActivelyPresented, !self.isDismissing else { return }
+            let anchor = self.currentAnchorPoint()
+            switch action {
+            case .refitPanelAndBackdrop:
+                if let screen = self.activeScreen(for: anchor) {
+                    self.applyPanelPlacement(forAnchor: anchor, on: screen, forceFrameUpdate: false)
+                    if self.isBackdropPresented {
+                        self.backdrop.syncGeometry(behind: self.panel, on: screen)
+                    }
+                }
+            case .syncBackdropOnly:
+                if self.isBackdropPresented, let screen = self.activeScreen(for: anchor) {
+                    self.backdrop.syncGeometry(behind: self.panel, on: screen)
+                }
+            case .none:
+                break
+            }
+        }
+    }
+
+    private func schedulePrefsLayoutRefit() {
+        prefsLayoutRefitTask?.cancel()
+        prefsLayoutRefitTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            self.prefsLayoutRefitTask = nil
+            let nextKey = WheelPanelLayoutKey.capture(
+                envelopeSlotCount: self.state.effectiveEnvelopeSlotCount,
+                prefs: self.prefs
+            )
+            guard Self.shouldRefitPanelForLayoutChange(
+                previous: self.lastAppliedLayoutKey,
+                next: nextKey,
+                isWheelActivelyPresented: self.isWheelActivelyPresented,
+                isDismissing: self.isDismissing
+            ) else { return }
+            let anchor = self.currentAnchorPoint()
+            guard let screen = self.activeScreen(for: anchor) else { return }
+            self.applyPanelPlacement(forAnchor: anchor, on: screen, forceFrameUpdate: false)
+            if self.isBackdropPresented {
+                self.backdrop.syncGeometry(behind: self.panel, on: screen)
+            }
+        }
+    }
+
     @discardableResult
     private func applyPanelPlacement(
         forAnchor anchor: CGPoint,
@@ -1167,6 +1345,12 @@ public final class HaloWindow {
         if state.visibleCanvasBounds != visibleBounds {
             state.visibleCanvasBounds = visibleBounds
         }
+        lastAppliedLayoutKey = WheelPanelLayoutKey.capture(
+            envelopeSlotCount: state.effectiveEnvelopeSlotCount,
+            prefs: prefs
+        )
+        lastObservedSlotCount = state.slotCount
+        lastObservedEnvelope = state.layoutEnvelopeSlotCount
         return RadialPanelPlacement(frame: frame, edgeAnchor: resolvedEdgeAnchor)
     }
 

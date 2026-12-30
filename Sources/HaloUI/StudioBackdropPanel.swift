@@ -129,6 +129,36 @@ internal struct StudioBackdropGeometry: Equatable {
         return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
     }
 
+    /// Resolves the visible reserved frame from the active profile's `slotCount`
+    /// (for the visible disc diameter) and the session's `envelopeSlotCount`
+    /// (for the outer canvas hosting `ProfileTabBar`), avoiding over-reserving
+    /// an oversized multi-ring envelope disc when a smaller single-ring profile
+    /// is currently active.
+    @MainActor
+    internal static func visibleReservedFrame(
+        forPanelFrame panelFrame: CGRect,
+        slotCount: Int,
+        envelopeSlotCount: Int,
+        wheelScale: CGFloat,
+        hasProfileStrip: Bool,
+        edgeAnchor: SummonEdgeAnchor,
+        visibleBounds: CGRect? = nil
+    ) -> CGRect {
+        let safeSlot = max(1, min(WheelSlotResolver.maxDynamicSlotCount, slotCount))
+        let safeEnvelope = max(safeSlot, min(WheelSlotResolver.maxDynamicSlotCount, envelopeSlotCount))
+        let discLayout = RadialGeometry.liveRingLayout(slotCount: safeSlot)
+        let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: safeEnvelope)
+        return visibleReservedFrame(
+            forPanelFrame: panelFrame,
+            discDiameter: discLayout.discDiameter,
+            wheelScale: wheelScale,
+            hasProfileStrip: hasProfileStrip,
+            edgeAnchor: edgeAnchor,
+            canvasDiameter: envelopeLayout.totalDiameter,
+            visibleBounds: visibleBounds
+        )
+    }
+
     init(
         wheelFrame: CGRect,
         reservedFrame: CGRect? = nil,
@@ -382,14 +412,13 @@ final class StudioBackdropPanel {
     private func applyGeometry(wheelFrame: CGRect, screen: NSScreen, to window: NSPanel) {
         let reservedFrame: CGRect
         if let state = model.state {
-            let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
             reservedFrame = StudioBackdropGeometry.visibleReservedFrame(
                 forPanelFrame: wheelFrame,
-                discDiameter: layout.discDiameter,
+                slotCount: state.slotCount,
+                envelopeSlotCount: state.effectiveEnvelopeSlotCount,
                 wheelScale: state.wheelScale,
                 hasProfileStrip: state.profilePills.count > 1,
                 edgeAnchor: state.edgeAnchor,
-                canvasDiameter: layout.totalDiameter,
                 visibleBounds: state.visibleCanvasBounds
             )
         } else {
