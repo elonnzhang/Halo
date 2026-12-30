@@ -3310,7 +3310,7 @@ final class LauncherInputRoutingTests: XCTestCase {
             )
         )
 
-        // Rejects Halo itself (including surrounding whitespace) and empty/whitespace bundle IDs.
+        // Rejects Halo itself (including case-variants and surrounding whitespace) and empty/whitespace bundle IDs.
         XCTAssertNil(
             LauncherAutoSwitchDeferralPolicy.deferredBundleID(
                 for: selfID,
@@ -3322,6 +3322,27 @@ final class LauncherInputRoutingTests: XCTestCase {
             LauncherAutoSwitchDeferralPolicy.deferredBundleID(
                 for: "  \(selfID)  ",
                 selfBundleID: " \(selfID)\n",
+                canAutoSwitch: false
+            )
+        )
+        XCTAssertNil(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "COM.HALO.LAUNCHER",
+                selfBundleID: selfID,
+                canAutoSwitch: false
+            )
+        )
+        XCTAssertNil(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: "  Com.Halo.Launcher \n",
+                selfBundleID: selfID,
+                canAutoSwitch: false
+            )
+        )
+        XCTAssertNil(
+            LauncherAutoSwitchDeferralPolicy.deferredBundleID(
+                for: selfID,
+                selfBundleID: "  COM.HALO.LAUNCHER\t",
                 canAutoSwitch: false
             )
         )

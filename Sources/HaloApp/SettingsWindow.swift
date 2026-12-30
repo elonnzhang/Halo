@@ -1471,7 +1471,10 @@ struct AppsTab: View {
                     if !delegate.hasCachedName(for: bundleID) {
                         missingNameIDs.append(bundleID)
                     }
-                } else if fallbackResolvedNames[bundleID] == nil {
+                } else if WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                    fallbackResolvedNames[bundleID],
+                    for: bundleID
+                ) == nil {
                     missingNameIDs.append(bundleID)
                 }
             }
@@ -1502,9 +1505,11 @@ struct AppsTab: View {
                         if Task.isCancelled { return (colors, names) }
                         guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
                         let localizedName = AppIconResolver.localizedAppName(for: url)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !localizedName.isEmpty {
-                            names[bundleID] = localizedName
+                        if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            localizedName,
+                            for: bundleID
+                        ) {
+                            names[bundleID] = validName
                         }
                     }
                 }
@@ -1548,23 +1553,26 @@ struct AppsTab: View {
         }
         if !resolvedNames.isEmpty {
             if let delegate = NSApp.delegate as? AppDelegate {
-                let hasNewName = resolvedNames.contains { bundleID, name in
-                    !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        && !delegate.hasCachedName(for: bundleID)
-                }
+                let hasNewName = WheelSlotNameWarmupPolicy.hasNewNormalizedName(
+                    in: resolvedNames,
+                    hasCachedName: { delegate.hasCachedName(for: $0) }
+                )
                 delegate.seedNameCache(resolvedNames)
                 if hasNewName {
                     shouldBumpCacheRevision = true
                 }
-            } else {
-                for (rawBundleID, rawName) in resolvedNames {
-                    let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !bundleID.isEmpty, !name.isEmpty, fallbackResolvedNames[bundleID] == nil else { continue }
-                    fallbackResolvedNames[bundleID] = name
-                    shouldBumpCacheRevision = true
-                }
+            } else if WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+                resolvedNames,
+                into: &fallbackResolvedNames
+            ) {
+                shouldBumpCacheRevision = true
             }
+        }
+        if !shouldBumpCacheRevision,
+           !missingNameIDs.isEmpty,
+           let delegate = NSApp.delegate as? AppDelegate,
+           missingNameIDs.contains(where: { delegate.hasCachedName(for: $0) }) {
+            shouldBumpCacheRevision = true
         }
         if shouldBumpCacheRevision {
             colorCacheRevision &+= 1
@@ -1695,7 +1703,10 @@ struct AppsTab: View {
             usageRecords: records,
             identityOverride: { prefs.identityOverride(for: $0) },
             appRef: { bundleID in
-                let name = cachedNames[bundleID] ?? bundleID
+                let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                    cachedNames[bundleID],
+                    for: bundleID
+                ) ?? bundleID
                 return AppRef(bundleID: bundleID, name: name)
             },
             extractColor: { bundleID in

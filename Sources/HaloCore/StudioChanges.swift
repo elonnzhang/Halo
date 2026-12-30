@@ -36,7 +36,7 @@ public struct StudioRequest: Sendable {
         let description = Self.replacingAppNames(entries, in: text)
         slots = targets
         var anonymous = theme
-        anonymous.petals = targets.compactMapValues { theme.petals[$0] }
+        anonymous.petals = targets.compactMapValues { theme.petal(for: $0) }
         anonymous.texture = nil
         anonymous.picture = nil
         let encoder = JSONEncoder()
@@ -138,7 +138,7 @@ public struct StudioRequest: Sendable {
             case "slot":
                 scope = .wheel
                 guard let alias = patch.target, let id = slots[alias] else { throw StudioError.unknownSlot }
-                var petal = candidate.petals[id] ?? .init()
+                var petal = candidate.petal(for: id) ?? .init()
                 petal.color = patch.color ?? petal.color
                 petal.length = patch.length ?? petal.length
                 petal.iconScale = patch.iconScale ?? petal.iconScale

@@ -28,7 +28,7 @@ extension RadialView {
         hideIdentity: Bool
     ) -> StudioTheme.Petal? {
         guard !hideIdentity else { return nil }
-        return slot.app.flatMap { theme.petals[$0.bundleID] }
+        return slot.app.flatMap { theme.petal(for: $0.bundleID) }
     }
 
     /// Whether `sectorView` should paint `StudioSectorFill` underneath the
@@ -76,14 +76,14 @@ extension RadialView {
     /// Construct the exact `StudioSector` silhouette used by `sectorView` for a
     /// Practice Arena Guided-mode pulse overlay, matching single-ring vs
     /// multi-ring radial fractions, Studio shape contour (`curve`/`shoulder`),
-    /// and per-app `petals[bundleID]?.length`.
+    /// and per-app `petal(for: bundleID)?.length`.
     internal static func practicePulseSector(
         for slotIndex: Int,
         layout: RadialRingLayout,
         theme: StudioTheme,
         slots: [HaloSlot]
     ) -> StudioSector {
-        let style = slots.first(where: { $0.id == slotIndex })?.app.flatMap { theme.petals[$0.bundleID] }
+        let style = slots.first(where: { $0.id == slotIndex })?.app.flatMap { theme.petal(for: $0.bundleID) }
         let length = style?.length ?? 1
         if let ring = layout.ring(forSlot: slotIndex) {
             return StudioSector(

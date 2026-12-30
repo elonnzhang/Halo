@@ -757,7 +757,7 @@ public enum LauncherAutoSwitchDeferralPolicy {
         guard !trimmed.isEmpty else { return nil }
         if let selfID = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !selfID.isEmpty,
-           trimmed == selfID {
+           trimmed.caseInsensitiveCompare(selfID) == .orderedSame {
             return nil
         }
         return trimmed

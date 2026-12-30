@@ -469,4 +469,99 @@ final class WheelSlotColorWarmupTests: XCTestCase {
         XCTAssertNil(updates[1])
         XCTAssertNil(updates[2])
     }
+
+    func test_nameWarmupPolicy_hasNewNormalizedName_rejectsPlaceholdersBlanksAndCachedKeys() {
+        let cached: Set<String> = ["com.apple.Safari", "com.apple.Notes"]
+
+        // Raw bundleID placeholders, padded placeholders, blank keys, blank values, and already-cached keys -> false.
+        XCTAssertFalse(
+            WheelSlotNameWarmupPolicy.hasNewNormalizedName(
+                in: [
+                    "com.apple.Mail": "com.apple.Mail",
+                    " com.apple.Calendar ": "  com.apple.Calendar\n",
+                    "com.apple.Terminal": "   \t\n ",
+                    "   ": "Finder",
+                    "com.apple.Safari": "Safari",
+                    " com.apple.Notes\n": "  Notes  ",
+                ],
+                hasCachedName: { cached.contains($0) }
+            )
+        )
+
+        // Empty dictionary -> false.
+        XCTAssertFalse(
+            WheelSlotNameWarmupPolicy.hasNewNormalizedName(
+                in: [:],
+                hasCachedName: { cached.contains($0) }
+            )
+        )
+
+        // At least one uncached key with a valid trimmed localized name -> true.
+        XCTAssertTrue(
+            WheelSlotNameWarmupPolicy.hasNewNormalizedName(
+                in: [
+                    "com.apple.Safari": "Safari",
+                    "com.apple.Mail": "com.apple.Mail",
+                    " com.apple.Music \n": "  Music  ",
+                ],
+                hasCachedName: { cached.contains($0) }
+            )
+        )
+    }
+
+    func test_nameWarmupPolicy_mergeNormalizedNames_upgradesPlaceholdersPreservesValidAndReportsChanges() {
+        var cache: [String: String] = [
+            "com.apple.Safari": "Safari",
+            "com.apple.Mail": "com.apple.Mail",
+            "com.apple.Notes": "  \t ",
+        ]
+
+        // Incoming containing only placeholders, blanks, or keys that already have valid names -> false, cache unchanged.
+        let noChange = WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+            [
+                "com.apple.Safari": "Safari Technology Preview",
+                "com.apple.Calendar": "com.apple.Calendar",
+                " com.apple.Music ": "  com.apple.Music\n",
+                "com.apple.Terminal": "   ",
+                "  ": "Ghost",
+            ],
+            into: &cache
+        )
+        XCTAssertFalse(noChange)
+        XCTAssertEqual(cache, [
+            "com.apple.Safari": "Safari",
+            "com.apple.Mail": "com.apple.Mail",
+            "com.apple.Notes": "  \t ",
+        ])
+
+        // Incoming upgrades existing placeholder & blank entries, inserts new trimmed keys, and still preserves valid cached names.
+        let didChange = WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+            [
+                "com.apple.Safari": "Should Not Overwrite",
+                " com.apple.Mail\n": "  Mail  ",
+                "com.apple.Notes": " Notes ",
+                " com.apple.Finder ": " Finder \n",
+                "com.apple.Calendar": "com.apple.Calendar",
+            ],
+            into: &cache
+        )
+        XCTAssertTrue(didChange)
+        XCTAssertEqual(cache, [
+            "com.apple.Safari": "Safari",
+            "com.apple.Mail": "Mail",
+            "com.apple.Notes": "Notes",
+            "com.apple.Finder": "Finder",
+        ])
+
+        // Re-running with the same incoming payload reports false (idempotent).
+        let secondRun = WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+            [
+                "com.apple.Mail": "Mail",
+                "com.apple.Notes": "Notes",
+                "com.apple.Finder": "Finder",
+            ],
+            into: &cache
+        )
+        XCTAssertFalse(secondRun)
+    }
 }

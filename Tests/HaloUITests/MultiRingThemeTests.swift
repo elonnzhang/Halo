@@ -1186,4 +1186,224 @@ final class MultiRingThemeTests: XCTestCase {
         let mean = sum / count
         return sqrt(max(0, sumSq / count - mean * mean))
     }
+
+    // MARK: - 9. Normalized petal lookup across RadialView helpers and StudioBotanicalWheel
+
+    @MainActor
+    func testEffectivePetalStyleAndPracticePulseSectorNormalizePaddedBundleIDs() {
+        let canonicalID = "com.halo.petal.sample"
+        let paddedID = "  com.halo.petal.sample\n\t"
+        let blankID = "   \n"
+        let oversizedID = String(repeating: "a", count: 256)
+
+        var customPetal = StudioTheme.Petal()
+        customPetal.color = "#F6B45B"
+        customPetal.length = 0.86
+        customPetal.iconScale = 0.90
+        customPetal.mount = .tile
+
+        var theme = StudioTheme()
+        theme.shape = .petal
+        theme.color = "#50964D"
+        theme.setPetal(customPetal, for: canonicalID)
+
+        let accent = IdentityColor.fromSRGB(r: 0.4, g: 0.7, b: 0.9)
+        let canonicalSlot = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: canonicalID, name: "Sample"),
+            identityColor: accent,
+            runState: .running
+        )
+        let paddedSlot = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: paddedID, name: "Sample"),
+            identityColor: accent,
+            runState: .running
+        )
+        let blankSlot = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: blankID, name: "Blank"),
+            identityColor: accent,
+            runState: .running
+        )
+        let oversizedSlot = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: oversizedID, name: "Oversized"),
+            identityColor: accent,
+            runState: .running
+        )
+
+        // effectivePetalStyle resolves identically for canonical and whitespace-padded bundleIDs.
+        let canonicalStyle = RadialView.effectivePetalStyle(for: canonicalSlot, in: theme, hideIdentity: false)
+        let paddedStyle = RadialView.effectivePetalStyle(for: paddedSlot, in: theme, hideIdentity: false)
+        XCTAssertEqual(canonicalStyle, customPetal)
+        XCTAssertEqual(paddedStyle, canonicalStyle)
+
+        // hideIdentity: true still redacts both canonical and padded bundleIDs to nil.
+        XCTAssertNil(RadialView.effectivePetalStyle(for: canonicalSlot, in: theme, hideIdentity: true))
+        XCTAssertNil(RadialView.effectivePetalStyle(for: paddedSlot, in: theme, hideIdentity: true))
+
+        // Invalid bundleIDs resolve to nil.
+        XCTAssertNil(RadialView.effectivePetalStyle(for: blankSlot, in: theme, hideIdentity: false))
+        XCTAssertNil(RadialView.effectivePetalStyle(for: oversizedSlot, in: theme, hideIdentity: false))
+
+        // practicePulseSector matches length and geometry across single-ring and multi-ring layouts.
+        for slotCount in [8, 18] {
+            let layout = Self.makeLayout(slotCount: slotCount)
+            let rect = CGRect(x: 0, y: 0, width: layout.discDiameter, height: layout.discDiameter)
+
+            var canonicalSlots = makeMockSlots(count: slotCount)
+            canonicalSlots[0] = canonicalSlot
+            var paddedSlots = makeMockSlots(count: slotCount)
+            paddedSlots[0] = paddedSlot
+            var blankSlots = makeMockSlots(count: slotCount)
+            blankSlots[0] = blankSlot
+            var oversizedSlots = makeMockSlots(count: slotCount)
+            oversizedSlots[0] = oversizedSlot
+
+            let canonicalSector = RadialView.practicePulseSector(
+                for: 0,
+                layout: layout,
+                theme: theme,
+                slots: canonicalSlots
+            )
+            let paddedSector = RadialView.practicePulseSector(
+                for: 0,
+                layout: layout,
+                theme: theme,
+                slots: paddedSlots
+            )
+            let blankSector = RadialView.practicePulseSector(
+                for: 0,
+                layout: layout,
+                theme: theme,
+                slots: blankSlots
+            )
+            let oversizedSector = RadialView.practicePulseSector(
+                for: 0,
+                layout: layout,
+                theme: theme,
+                slots: oversizedSlots
+            )
+
+            XCTAssertEqual(canonicalSector.length, 0.86, accuracy: 1e-9)
+            XCTAssertEqual(paddedSector.length, canonicalSector.length, accuracy: 1e-9)
+            XCTAssertEqual(
+                paddedSector.path(in: rect).boundingRect,
+                canonicalSector.path(in: rect).boundingRect
+            )
+            XCTAssertEqual(blankSector.length, 1.0, accuracy: 1e-9)
+            XCTAssertEqual(oversizedSector.length, 1.0, accuracy: 1e-9)
+        }
+    }
+
+    @MainActor
+    func testStudioBotanicalWheelImageRendererMatchesCanonicalAndPaddedBundleIDs() throws {
+        let canonicalID = "com.halo.wheel.sample"
+        let paddedID = "  com.halo.wheel.sample\n\t"
+        let unmatchedID = "com.halo.wheel.other"
+
+        let layout = Self.makeLayout(slotCount: 8)
+        let accent = IdentityColor.fromSRGB(r: 0.4, g: 0.7, b: 0.9)
+
+        var canonicalSlots = makeMockSlots(count: 8)
+        canonicalSlots[0] = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: canonicalID, name: "Sample"),
+            identityColor: accent,
+            runState: .running
+        )
+        var paddedSlots = canonicalSlots
+        paddedSlots[0] = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: paddedID, name: "Sample"),
+            identityColor: accent,
+            runState: .running
+        )
+        var unmatchedSlots = canonicalSlots
+        unmatchedSlots[0] = HaloSlot(
+            id: 0,
+            app: AppRef(bundleID: unmatchedID, name: "Other"),
+            identityColor: accent,
+            runState: .running
+        )
+
+        var customPetal = StudioTheme.Petal()
+        customPetal.color = "#EFC154"
+        customPetal.length = 0.86
+        customPetal.iconScale = 0.80
+
+        for shape in [StudioTheme.Shape.petal, .leaf] {
+            var theme = StudioTheme()
+            theme.shape = shape
+            theme.color = "#50964D"
+            theme.setPetal(customPetal, for: canonicalID)
+            let artwork = StudioArtwork(theme: theme)
+
+            let canonicalImage = try XCTUnwrap(
+                renderBotanicalWheelImage(artwork: artwork, layout: layout, slots: canonicalSlots),
+                "Canonical StudioBotanicalWheel render returned nil for \(shape)"
+            )
+            let paddedImage = try XCTUnwrap(
+                renderBotanicalWheelImage(artwork: artwork, layout: layout, slots: paddedSlots),
+                "Padded StudioBotanicalWheel render returned nil for \(shape)"
+            )
+            let unmatchedImage = try XCTUnwrap(
+                renderBotanicalWheelImage(artwork: artwork, layout: layout, slots: unmatchedSlots),
+                "Unmatched StudioBotanicalWheel render returned nil for \(shape)"
+            )
+
+            XCTAssertEqual(canonicalImage.width, paddedImage.width)
+            XCTAssertEqual(canonicalImage.height, paddedImage.height)
+            XCTAssertGreaterThan(canonicalImage.width, 0)
+            XCTAssertGreaterThan(canonicalImage.height, 0)
+
+            let canonicalBytes = try XCTUnwrap(rgbaBytes(of: canonicalImage))
+            let paddedBytes = try XCTUnwrap(rgbaBytes(of: paddedImage))
+            let unmatchedBytes = try XCTUnwrap(rgbaBytes(of: unmatchedImage))
+
+            XCTAssertEqual(
+                paddedBytes,
+                canonicalBytes,
+                "StudioBotanicalWheel pixel output differed for padded vs canonical bundleID (\(shape))"
+            )
+            XCTAssertNotEqual(
+                canonicalBytes,
+                unmatchedBytes,
+                "Expected custom petal to produce visibly distinct pixels for \(shape)"
+            )
+        }
+    }
+
+    @MainActor
+    private func renderBotanicalWheelImage(
+        artwork: StudioArtwork,
+        layout: RadialRingLayout,
+        slots: [HaloSlot]
+    ) -> CGImage? {
+        let view = StudioBotanicalWheel(artwork: artwork, layout: layout, slots: slots)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 1.0
+        return renderer.cgImage
+    }
+
+    private func rgbaBytes(of image: CGImage) -> [UInt8]? {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: width * height * 4)
+        guard let ctx = CGContext(
+            data: &buffer,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return buffer
+    }
 }

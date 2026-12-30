@@ -101,10 +101,16 @@ public struct StudioTheme: Codable, Equatable, Sendable {
         }
     }
 
+    /// Returns the stored per-app petal customization for `bundleID` using
+    /// normalized key lookup, or `nil` when `bundleID` is invalid or uncustomized.
+    public func petal(for bundleID: String) -> Petal? {
+        guard let key = Self.normalizedPetalKey(bundleID) else { return nil }
+        return petals[key]
+    }
+
     /// True when `bundleID` has a non-default per-app petal customization.
     public func hasCustomPetal(for bundleID: String) -> Bool {
-        guard let key = Self.normalizedPetalKey(bundleID),
-              let petal = petals[key] else {
+        guard let petal = petal(for: bundleID) else {
             return false
         }
         return !petal.isDefault

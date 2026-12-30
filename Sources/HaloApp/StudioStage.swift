@@ -139,7 +139,7 @@ struct StudioStage: View {
             ForEach(model.wheel.slots.filter { $0.app?.bundleID == id }) { slot in
                 if let ring = layout.ring(forSlot: slot.id) {
                     let center = layout.iconCenter(forSlot: slot.id)
-                    let size = ring.iconSize * scale * (model.theme.petals[id]?.iconScale ?? 1)
+                    let size = ring.iconSize * scale * (model.theme.petal(for: id)?.iconScale ?? 1)
                     let outline = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                     outline.stroke(.black.opacity(0.55), lineWidth: 3)
                         .overlay(outline.stroke(.white, lineWidth: 1.75))

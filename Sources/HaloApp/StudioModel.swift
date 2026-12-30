@@ -1049,9 +1049,11 @@ final class StudioModel: ObservableObject {
                         if Task.isCancelled { return (extracted, resolvedNames) }
                         guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
                         let localizedName = AppIconResolver.localizedAppName(for: url)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !localizedName.isEmpty {
-                            resolvedNames[bundleID] = localizedName
+                        if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                            localizedName,
+                            for: bundleID
+                        ) {
+                            resolvedNames[bundleID] = validName
                         }
                     }
                 }

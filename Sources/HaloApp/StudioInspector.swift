@@ -569,11 +569,11 @@ struct StudioInspector: View {
             petalAppSelector
             if let id = model.selectedID {
                 let hex = Binding<String>(
-                    get: { model.theme.petals[id]?.color ?? model.theme.color },
+                    get: { model.theme.petal(for: id)?.color ?? model.theme.color },
                     set: { selected in
-                        let current = model.theme.petals[id]?.color ?? model.theme.color
+                        let current = model.theme.petal(for: id)?.color ?? model.theme.color
                         guard selected.caseInsensitiveCompare(current) != .orderedSame else { return }
-                        model.edit(gesture: "color-petal-\(id)") { $0.petals[id, default: .init()].color = selected }
+                        model.edit(gesture: "color-petal-\(id)") { $0[petal: id].color = selected }
                     }
                 )
                 colorPicker("Petal color", hex: hex)
@@ -783,7 +783,7 @@ struct StudioPetalDoneButton: View {
 
 private extension StudioTheme {
     subscript(petal id: String) -> Petal {
-        get { petals[id] ?? Petal() }
+        get { petal(for: id) ?? Petal() }
         set { setPetal(newValue, for: id) }
     }
 }

@@ -89,7 +89,7 @@ struct StudioBotanicalWheel: View, Equatable {
                 let theme = artwork.theme
                 for slot in slotKeys.reversed() {
                     guard let ring = layout.ring(forSlot: slot.id) else { continue }
-                    let style = slot.bundleID.flatMap { theme.petals[$0] }
+                    let style = slot.bundleID.flatMap { theme.petal(for: $0) }
                     let rawLength = style?.length ?? 1
                     let safeLength = (rawLength.isFinite && rawLength > 0) ? rawLength : 1
                     let rawIconScale = style?.iconScale ?? 1

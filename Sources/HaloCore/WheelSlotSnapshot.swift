@@ -533,4 +533,41 @@ public enum WheelSlotNameWarmupPolicy {
         }
         return updates
     }
+
+    /// Returns `true` when `resolvedNames` contains at least one non-empty,
+    /// non-placeholder display name whose trimmed bundle ID is not yet cached
+    /// (`hasCachedName`).
+    public static func hasNewNormalizedName(
+        in resolvedNames: [String: String],
+        hasCachedName: (String) -> Bool
+    ) -> Bool {
+        for (rawBundleID, rawName) in resolvedNames {
+            let key = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard normalizedDisplayName(rawName, for: key) != nil else { continue }
+            if !hasCachedName(key) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Merges valid, non-placeholder display names from `incoming` into `cache`,
+    /// populating missing keys and upgrading any existing blank or raw-bundleID
+    /// placeholder entries while preserving existing valid cached names.
+    /// Returns `true` if `cache` was modified.
+    @discardableResult
+    public static func mergeNormalizedNames(
+        _ incoming: [String: String],
+        into cache: inout [String: String]
+    ) -> Bool {
+        var changed = false
+        for (rawBundleID, rawName) in incoming.sorted(by: { $0.key < $1.key }) {
+            let key = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let validName = normalizedDisplayName(rawName, for: key) else { continue }
+            guard normalizedDisplayName(cache[key], for: key) == nil else { continue }
+            cache[key] = validName
+            changed = true
+        }
+        return changed
+    }
 }

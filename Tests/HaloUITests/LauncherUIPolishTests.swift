@@ -2449,4 +2449,100 @@ final class LauncherUIPolishTests: XCTestCase {
             "Long toast inside a 700pt container must clamp cleanly within 440pt (got \(long.under700Proposal))"
         )
     }
+
+    // MARK: - Batch 366: HaloWindow.isSelfApplication PID-first & case-insensitive matching
+
+    func test_haloWindow_isSelfApplication_matchesPIDFirstThenCaseInsensitiveBundleID() {
+        // Matching positive PID returns true even when selfBundleID is nil (e.g. unbundled binary).
+        XCTAssertTrue(
+            HaloWindow.isSelfApplication(
+                frontmostPID: 4242,
+                frontmostBundleID: nil,
+                selfPID: 4242,
+                selfBundleID: nil
+            )
+        )
+
+        // Matching positive PID returns true even if bundle IDs differ.
+        XCTAssertTrue(
+            HaloWindow.isSelfApplication(
+                frontmostPID: 4242,
+                frontmostBundleID: "com.other.app",
+                selfPID: 4242,
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+
+        // Different PID falls back to case-insensitive, whitespace-trimmed bundle ID match.
+        XCTAssertTrue(
+            HaloWindow.isSelfApplication(
+                frontmostPID: 9999,
+                frontmostBundleID: "  Com.Halo.Launcher \n",
+                selfPID: 4242,
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertTrue(
+            HaloWindow.isSelfApplication(
+                frontmostPID: nil,
+                frontmostBundleID: "COM.HALO.LAUNCHER",
+                selfPID: 4242,
+                selfBundleID: "  com.halo.launcher\t"
+            )
+        )
+
+        // Non-positive PIDs (0, -1) never count as a PID match.
+        XCTAssertFalse(
+            HaloWindow.isSelfApplication(
+                frontmostPID: 0,
+                frontmostBundleID: "com.apple.Safari",
+                selfPID: 0,
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertFalse(
+            HaloWindow.isSelfApplication(
+                frontmostPID: -1,
+                frontmostBundleID: nil,
+                selfPID: -1,
+                selfBundleID: nil
+            )
+        )
+
+        // Blank or nil bundle IDs with non-matching PIDs return false.
+        XCTAssertFalse(
+            HaloWindow.isSelfApplication(
+                frontmostPID: 9999,
+                frontmostBundleID: "   \n\t ",
+                selfPID: 4242,
+                selfBundleID: "   "
+            )
+        )
+        XCTAssertFalse(
+            HaloWindow.isSelfApplication(
+                frontmostPID: 9999,
+                frontmostBundleID: nil,
+                selfPID: 4242,
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+        XCTAssertFalse(
+            HaloWindow.isSelfApplication(
+                frontmostPID: 9999,
+                frontmostBundleID: "com.halo.launcher",
+                selfPID: 4242,
+                selfBundleID: nil
+            )
+        )
+
+        // Distinct external application returns false.
+        XCTAssertFalse(
+            HaloWindow.isSelfApplication(
+                frontmostPID: 9999,
+                frontmostBundleID: "com.apple.Safari",
+                selfPID: 4242,
+                selfBundleID: "com.halo.launcher"
+            )
+        )
+    }
 }

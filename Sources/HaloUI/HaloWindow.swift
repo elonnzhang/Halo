@@ -199,6 +199,24 @@ public final class HaloWindow {
         reduceMotion ? 0.05 : 0.18
     }
 
+    internal static func isSelfApplication(
+        frontmostPID: pid_t?,
+        frontmostBundleID: String?,
+        selfPID: pid_t,
+        selfBundleID: String?
+    ) -> Bool {
+        if let frontmostPID, frontmostPID > 0, selfPID > 0, frontmostPID == selfPID {
+            return true
+        }
+        guard let front = frontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !front.isEmpty,
+              let own = selfBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !own.isEmpty else {
+            return false
+        }
+        return front.caseInsensitiveCompare(own) == .orderedSame
+    }
+
     /// Determines whether an existing `previousFrontApp` should be preserved
     /// when `summon(at:)` fires while Halo itself is already frontmost (for
     /// example, re-summoning the Wheel while the Wheel or ALL grid is open).
@@ -565,7 +583,12 @@ public final class HaloWindow {
         warpCursorToPanelCentre(frame: placement.frame)
 
         let liveFront = NSWorkspace.shared.frontmostApplication
-        let liveFrontIsSelf = Bundle.main.bundleIdentifier.map { liveFront?.bundleIdentifier == $0 } ?? false
+        let liveFrontIsSelf = Self.isSelfApplication(
+            frontmostPID: liveFront?.processIdentifier,
+            frontmostBundleID: liveFront?.bundleIdentifier,
+            selfPID: ProcessInfo.processInfo.processIdentifier,
+            selfBundleID: Bundle.main.bundleIdentifier
+        )
         if liveFrontIsSelf {
             let existingIsTerminated = previousFrontApp?.isTerminated ?? true
             if !Self.shouldPreservePreviousFrontApp(

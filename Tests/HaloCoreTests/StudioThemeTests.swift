@@ -1120,4 +1120,121 @@ final class StudioThemeTests: XCTestCase {
             XCTAssertEqual(error as? StudioError, .invalidTheme)
         }
     }
+
+    func testPetalLookupSymmetryWithSetPetalAndHasCustomPetal() throws {
+        let canonical = "com.apple.Safari"
+        let paddedVariants = [" com.apple.Safari", "com.apple.Safari ", "\t com.apple.Safari\n"]
+        let exact255 = String(repeating: "x", count: 255)
+        let exact255Padded = "  \(exact255)\n"
+        let invalidKeys = [
+            "",
+            " ",
+            "   \n\t ",
+            String(repeating: "a", count: 256),
+            String(repeating: "花", count: 86),  // 86 chars, 258 UTF-8 bytes
+            String(repeating: "🌸", count: 64),  // 64 chars, 256 UTF-8 bytes
+        ]
+
+        var theme = StudioTheme()
+        XCTAssertNil(theme.petal(for: canonical))
+        XCTAssertFalse(theme.hasCustomPetal(for: canonical))
+        for padded in paddedVariants {
+            XCTAssertNil(theme.petal(for: padded))
+            XCTAssertFalse(theme.hasCustomPetal(for: padded))
+        }
+        for invalid in invalidKeys {
+            XCTAssertNil(theme.petal(for: invalid))
+            XCTAssertFalse(theme.hasCustomPetal(for: invalid))
+        }
+
+        // Setting petal color via padded key normalizes storage, passes validated(), and is symmetric.
+        var colored = StudioTheme.Petal()
+        colored.color = "#EFC154"
+        theme.setPetal(colored, for: paddedVariants[2])
+        XCTAssertEqual(theme.petals.keys.sorted(), [canonical])
+        XCTAssertEqual(theme.petal(for: canonical), colored)
+        XCTAssertTrue(theme.hasCustomPetal(for: canonical))
+        for padded in paddedVariants {
+            XCTAssertEqual(theme.petal(for: padded), colored)
+            XCTAssertTrue(theme.hasCustomPetal(for: padded))
+        }
+        XCTAssertNoThrow(try theme.validated())
+
+        // Exact 255-byte key is stored and read symmetrically across canonical and padded forms.
+        var edgePetal = StudioTheme.Petal()
+        edgePetal.color = "#4A90E2"
+        theme.setPetal(edgePetal, for: exact255Padded)
+        XCTAssertEqual(theme.petal(for: exact255), edgePetal)
+        XCTAssertEqual(theme.petal(for: exact255Padded), edgePetal)
+        XCTAssertTrue(theme.hasCustomPetal(for: exact255))
+        XCTAssertTrue(theme.hasCustomPetal(for: exact255Padded))
+        XCTAssertNoThrow(try theme.validated())
+
+        // Invalid (blank / > 255-UTF8-byte) keys never pollute petals and always read back nil.
+        for invalid in invalidKeys {
+            theme.setPetal(colored, for: invalid)
+            XCTAssertNil(theme.petal(for: invalid))
+            XCTAssertFalse(theme.hasCustomPetal(for: invalid))
+            XCTAssertNil(theme.petals[invalid])
+        }
+        XCTAssertEqual(theme.petals.keys.sorted(), [canonical, exact255].sorted())
+        XCTAssertNoThrow(try theme.validated())
+
+        // Resetting via nil and default Petal() clears petal(for:) and hasCustomPetal(for:) symmetrically.
+        theme.setPetal(nil, for: paddedVariants[0])
+        XCTAssertNil(theme.petal(for: canonical))
+        XCTAssertNil(theme.petal(for: paddedVariants[2]))
+        XCTAssertFalse(theme.hasCustomPetal(for: canonical))
+
+        theme.setPetal(.init(), for: exact255)
+        XCTAssertNil(theme.petal(for: exact255))
+        XCTAssertNil(theme.petal(for: exact255Padded))
+        XCTAssertFalse(theme.hasCustomPetal(for: exact255))
+        XCTAssertTrue(theme.petals.isEmpty)
+        XCTAssertNoThrow(try theme.validated())
+    }
+
+    func testStudioRequestWithPaddedBundleIDInheritsAndMergesCanonicalPetal() throws {
+        let canonical = "com.apple.Safari"
+        let padded = "  com.apple.Safari\n"
+
+        var base = StudioTheme()
+        var existing = StudioTheme.Petal()
+        existing.color = "#123456"
+        existing.length = 0.88
+        existing.iconScale = 0.92
+        existing.mount = .tile
+        base.setPetal(existing, for: canonical)
+
+        let paddedApp = AppRef(bundleID: padded, name: "Safari")
+        let request = try StudioRequest(
+            text: "Make Safari gold",
+            theme: base,
+            locked: [],
+            apps: [paddedApp]
+        )
+
+        // Anonymized layout embedded in the prompt inherits the existing canonical petal.
+        let layoutLine = try XCTUnwrap(
+            request.prompt.split(separator: "\n").first { $0.hasPrefix("Current layout: ") }
+        )
+        let layoutJSON = String(layoutLine.dropFirst("Current layout: ".count))
+        let anonymous = try JSONDecoder().decode(StudioTheme.self, from: Data(layoutJSON.utf8))
+        XCTAssertEqual(anonymous.petals, ["slot-0": existing])
+
+        // Applying a partial patch merges into the existing petal without losing other fields.
+        let patch = Data(
+            ##"{"version":1,"changes":[{"layer":"slot","target":"slot-0","color":"#EFC154"}]}"##.utf8
+        )
+        let result = try request.applying(patch)
+        XCTAssertEqual(result.changed, [.wheel])
+        XCTAssertEqual(result.theme.petals.keys.sorted(), [canonical])
+
+        var expected = existing
+        expected.color = "#EFC154"
+        XCTAssertEqual(result.theme.petal(for: canonical), expected)
+        XCTAssertEqual(result.theme.petal(for: padded), expected)
+        XCTAssertNil(result.theme.petals[padded])
+        XCTAssertNoThrow(try result.theme.validated())
+    }
 }

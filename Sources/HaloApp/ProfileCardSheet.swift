@@ -169,7 +169,10 @@ private final class ProfileCardExportCoordinator: ObservableObject {
         let built = ProfileCardModel.build(
             profile: source,
             displayNameForBundleID: { bundleID in
-                fallbackResolvedNames[bundleID] ?? bundleID
+                WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                    fallbackResolvedNames[bundleID],
+                    for: bundleID
+                ) ?? bundleID
             },
             extractedColorForBundleID: { bundleID in
                 fallbackExtractedColors[bundleID] ?? nil
@@ -212,7 +215,10 @@ private final class ProfileCardExportCoordinator: ObservableObject {
             if let delegate {
                 guard !delegate.hasCachedName(for: bundleID) else { continue }
             } else {
-                guard fallbackResolvedNames[bundleID] == nil else { continue }
+                guard WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                    fallbackResolvedNames[bundleID],
+                    for: bundleID
+                ) == nil else { continue }
             }
             guard seen.insert(bundleID).inserted else { continue }
             missing.append(bundleID)
@@ -274,9 +280,11 @@ private final class ProfileCardExportCoordinator: ObservableObject {
                     if Task.isCancelled { return (extracted, resolvedNames) }
                     guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
                     let localizedName = AppIconResolver.localizedAppName(for: url)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !localizedName.isEmpty {
-                        resolvedNames[bundleID] = localizedName
+                    if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                        localizedName,
+                        for: bundleID
+                    ) {
+                        resolvedNames[bundleID] = validName
                     }
                 }
             }
@@ -756,6 +764,7 @@ private final class ProfileCardExportCoordinator: ObservableObject {
         )
         let newlyExtracted: [String: IdentityColor?]
         let newlyResolvedNames: [String: String]
+        var hadNewResolvedNames = false
         if !coldIcons.isEmpty || !missingColors.isEmpty || !missingNames.isEmpty {
             let warmed = await Self.warmupIconsColorsAndNamesOffMain(
                 coldIconBundleIDs: coldIcons,
@@ -775,14 +784,16 @@ private final class ProfileCardExportCoordinator: ObservableObject {
             }
             if !newlyResolvedNames.isEmpty {
                 if let delegate = NSApp.delegate as? AppDelegate {
+                    hadNewResolvedNames = WheelSlotNameWarmupPolicy.hasNewNormalizedName(
+                        in: newlyResolvedNames,
+                        hasCachedName: { delegate.hasCachedName(for: $0) }
+                    )
                     delegate.seedNameCache(newlyResolvedNames)
                 } else {
-                    for (rawBundleID, rawName) in newlyResolvedNames {
-                        let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !bundleID.isEmpty, !name.isEmpty, localResolvedNames[bundleID] == nil else { continue }
-                        localResolvedNames[bundleID] = name
-                    }
+                    hadNewResolvedNames = WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+                        newlyResolvedNames,
+                        into: &localResolvedNames
+                    )
                 }
             }
         } else {
@@ -805,7 +816,7 @@ private final class ProfileCardExportCoordinator: ObservableObject {
         let namesWarmedConcurrently = workingSnapshot.hadMissingNames
             && remainingMissingNames.count < workingSnapshot.capturedMissingNameCount
         if !newlyExtracted.isEmpty
-            || !newlyResolvedNames.isEmpty
+            || hadNewResolvedNames
             || colorsWarmedConcurrently
             || namesWarmedConcurrently {
             let rebuilt = Self.buildCardData(
@@ -1313,17 +1324,21 @@ struct ProfileCardSheet: View {
         }
     }
 
-    private func applyResolvedNames(_ newlyResolved: [String: String]) {
-        guard !newlyResolved.isEmpty else { return }
+    @discardableResult
+    private func applyResolvedNames(_ newlyResolved: [String: String]) -> Bool {
+        guard !newlyResolved.isEmpty else { return false }
         if let delegate = NSApp.delegate as? AppDelegate {
+            let hasNewName = WheelSlotNameWarmupPolicy.hasNewNormalizedName(
+                in: newlyResolved,
+                hasCachedName: { delegate.hasCachedName(for: $0) }
+            )
             delegate.seedNameCache(newlyResolved)
+            return hasNewName
         } else {
-            for (rawBundleID, rawName) in newlyResolved {
-                let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !bundleID.isEmpty, !name.isEmpty, fallbackResolvedNames[bundleID] == nil else { continue }
-                fallbackResolvedNames[bundleID] = name
-            }
+            return WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+                newlyResolved,
+                into: &fallbackResolvedNames
+            )
         }
     }
 
@@ -1335,12 +1350,10 @@ struct ProfileCardSheet: View {
             }
         }
         if !update.newlyResolvedNames.isEmpty {
-            for (rawBundleID, rawName) in update.newlyResolvedNames {
-                let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !bundleID.isEmpty, !name.isEmpty, fallbackResolvedNames[bundleID] == nil else { continue }
-                fallbackResolvedNames[bundleID] = name
-            }
+            WheelSlotNameWarmupPolicy.mergeNormalizedNames(
+                update.newlyResolvedNames,
+                into: &fallbackResolvedNames
+            )
         }
         if let scanned = update.scannedRunningDockIDs,
            currentProfile.id == update.profile.id,
@@ -1417,10 +1430,14 @@ struct ProfileCardSheet: View {
         if !warmed.colors.isEmpty {
             applyExtractedColors(warmed.colors)
         }
-        if !warmed.names.isEmpty {
-            applyResolvedNames(warmed.names)
-        }
-        if !warmed.colors.isEmpty || !warmed.names.isEmpty {
+        let didApplyNewNames = applyResolvedNames(warmed.names)
+        let remainingMissingNames = ProfileCardExportCoordinator.missingNameBundleIDs(
+            for: slotBundleIDs,
+            fallbackResolvedNames: fallbackResolvedNames
+        )
+        let namesWarmedConcurrently = !missingNames.isEmpty
+            && remainingMissingNames.count < missingNames.count
+        if !warmed.colors.isEmpty || didApplyNewNames || namesWarmedConcurrently {
             rebuildCardSnapshot()
         }
     }
