@@ -484,6 +484,159 @@ public enum OnboardingGeometry {
         )
     }
 
+    /// Chrome policy for Welcome Guide emblems and step progress dots
+    /// (`IconConstellation`, `PermissionStep`, `FinishStep`, and `StepDots`).
+    /// Preserves translucent glows, shadows, and dot opacities in standard mode
+    /// while switching blurred halos and shadows to opaque adaptive plates and
+    /// crisp `.strokeBorder` rings under Reduce Transparency and Increase
+    /// Contrast.
+    public struct OnboardingEmblemChromeStyle: Equatable, Sendable {
+        public let allowsGlowBlur: Bool
+        public let usesOpaqueBadgePlate: Bool
+        public let badgePlateWhite: Double
+        public let badgePlateOpacity: Double
+        public let badgeTintOverlayOpacity: Double
+        public let badgeBorderWidth: CGFloat
+        public let badgeBorderOpacity: Double
+        public let guideRingOpacity: Double
+        public let guideRingWidth: CGFloat
+        public let symbolShadowOpacity: Double
+        public let symbolShadowRadius: CGFloat
+        public let stepDotCompletedOpacity: Double
+        public let stepDotPendingOpacity: Double
+        public let stepDotActiveShadowRadius: CGFloat
+        public let stepDotBorderWidth: CGFloat
+        public let stepDotBorderOpacity: Double
+
+        public init(
+            allowsGlowBlur: Bool,
+            usesOpaqueBadgePlate: Bool,
+            badgePlateWhite: Double,
+            badgePlateOpacity: Double,
+            badgeTintOverlayOpacity: Double,
+            badgeBorderWidth: CGFloat,
+            badgeBorderOpacity: Double,
+            guideRingOpacity: Double,
+            guideRingWidth: CGFloat,
+            symbolShadowOpacity: Double,
+            symbolShadowRadius: CGFloat,
+            stepDotCompletedOpacity: Double,
+            stepDotPendingOpacity: Double,
+            stepDotActiveShadowRadius: CGFloat,
+            stepDotBorderWidth: CGFloat,
+            stepDotBorderOpacity: Double
+        ) {
+            self.allowsGlowBlur = allowsGlowBlur
+            self.usesOpaqueBadgePlate = usesOpaqueBadgePlate
+            self.badgePlateWhite = badgePlateWhite
+            self.badgePlateOpacity = badgePlateOpacity
+            self.badgeTintOverlayOpacity = badgeTintOverlayOpacity
+            self.badgeBorderWidth = badgeBorderWidth
+            self.badgeBorderOpacity = badgeBorderOpacity
+            self.guideRingOpacity = guideRingOpacity
+            self.guideRingWidth = guideRingWidth
+            self.symbolShadowOpacity = symbolShadowOpacity
+            self.symbolShadowRadius = symbolShadowRadius
+            self.stepDotCompletedOpacity = stepDotCompletedOpacity
+            self.stepDotPendingOpacity = stepDotPendingOpacity
+            self.stepDotActiveShadowRadius = stepDotActiveShadowRadius
+            self.stepDotBorderWidth = stepDotBorderWidth
+            self.stepDotBorderOpacity = stepDotBorderOpacity
+        }
+    }
+
+    public static func onboardingEmblemChromeStyle(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> OnboardingEmblemChromeStyle {
+        let badgePlateWhite: Double = isDark
+            ? (highContrast ? 0.12 : 0.18)
+            : (highContrast ? 1.0 : 0.96)
+
+        switch (highContrast, reduceTransparency) {
+        case (false, false):
+            return OnboardingEmblemChromeStyle(
+                allowsGlowBlur: true,
+                usesOpaqueBadgePlate: false,
+                badgePlateWhite: badgePlateWhite,
+                badgePlateOpacity: 0.0,
+                badgeTintOverlayOpacity: 0.0,
+                badgeBorderWidth: 0.0,
+                badgeBorderOpacity: 0.0,
+                guideRingOpacity: 0.10,
+                guideRingWidth: 0.8,
+                symbolShadowOpacity: 0.9,
+                symbolShadowRadius: 14.0,
+                stepDotCompletedOpacity: 0.35,
+                stepDotPendingOpacity: 0.14,
+                stepDotActiveShadowRadius: 4.0,
+                stepDotBorderWidth: 0.0,
+                stepDotBorderOpacity: 0.0
+            )
+
+        case (false, true):
+            return OnboardingEmblemChromeStyle(
+                allowsGlowBlur: false,
+                usesOpaqueBadgePlate: true,
+                badgePlateWhite: badgePlateWhite,
+                badgePlateOpacity: isDark ? 0.96 : 0.98,
+                badgeTintOverlayOpacity: isDark ? 0.20 : 0.14,
+                badgeBorderWidth: 1.0,
+                badgeBorderOpacity: 0.45,
+                guideRingOpacity: 0.24,
+                guideRingWidth: 1.0,
+                symbolShadowOpacity: 0.0,
+                symbolShadowRadius: 0.0,
+                stepDotCompletedOpacity: 0.58,
+                stepDotPendingOpacity: 0.38,
+                stepDotActiveShadowRadius: 0.0,
+                stepDotBorderWidth: 0.75,
+                stepDotBorderOpacity: 0.34
+            )
+
+        case (true, false):
+            return OnboardingEmblemChromeStyle(
+                allowsGlowBlur: true,
+                usesOpaqueBadgePlate: false,
+                badgePlateWhite: badgePlateWhite,
+                badgePlateOpacity: 0.0,
+                badgeTintOverlayOpacity: 0.0,
+                badgeBorderWidth: 1.25,
+                badgeBorderOpacity: 0.65,
+                guideRingOpacity: 0.36,
+                guideRingWidth: 1.25,
+                symbolShadowOpacity: 0.9,
+                symbolShadowRadius: 14.0,
+                stepDotCompletedOpacity: 0.62,
+                stepDotPendingOpacity: 0.42,
+                stepDotActiveShadowRadius: 4.0,
+                stepDotBorderWidth: 0.75,
+                stepDotBorderOpacity: 0.50
+            )
+
+        case (true, true):
+            return OnboardingEmblemChromeStyle(
+                allowsGlowBlur: false,
+                usesOpaqueBadgePlate: true,
+                badgePlateWhite: badgePlateWhite,
+                badgePlateOpacity: 1.0,
+                badgeTintOverlayOpacity: isDark ? 0.26 : 0.18,
+                badgeBorderWidth: 1.5,
+                badgeBorderOpacity: 0.85,
+                guideRingOpacity: 0.52,
+                guideRingWidth: 1.5,
+                symbolShadowOpacity: 0.0,
+                symbolShadowRadius: 0.0,
+                stepDotCompletedOpacity: 0.78,
+                stepDotPendingOpacity: 0.58,
+                stepDotActiveShadowRadius: 0.0,
+                stepDotBorderWidth: 1.0,
+                stepDotBorderOpacity: 0.72
+            )
+        }
+    }
+
     private static func axialToOffset(q: Int, r: Int, spacing: CGFloat) -> CGPoint {
         let x = Double(spacing) * (Double(q) + Double(r) / 2)
         let y = Double(spacing) * (3.0.squareRoot() / 2) * Double(r)

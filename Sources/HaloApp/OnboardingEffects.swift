@@ -119,6 +119,9 @@ struct IconConstellation: View {
     let diameter: CGFloat
     let reduceMotion: Bool
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var assembled = false
     @State private var ringDrawn = false
 
@@ -129,16 +132,44 @@ struct IconConstellation: View {
         let shown = Array(icons.prefix(8))
         let ring = OnboardingGeometry.ringOffsets(count: max(shown.count, 1), radius: radius)
         let scatter = OnboardingGeometry.scatterOffsets(count: max(shown.count, 1), radius: radius)
+        let accent = colors.first ?? .accentColor
+        let style = OnboardingGeometry.onboardingEmblemChromeStyle(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
         ZStack {
-            // Soft core glow.
-            Circle()
-                .fill(RadialGradient(
-                    colors: [(colors.first ?? .accentColor).opacity(0.55), .clear],
-                    center: .center, startRadius: 0, endRadius: diameter * 0.42
-                ))
-                .frame(width: diameter, height: diameter)
-                .blur(radius: 18)
+            if style.allowsGlowBlur {
+                // Soft core glow.
+                Circle()
+                    .fill(RadialGradient(
+                        colors: [accent.opacity(0.55), .clear],
+                        center: .center, startRadius: 0, endRadius: diameter * 0.42
+                    ))
+                    .frame(width: diameter, height: diameter)
+                    .blur(radius: 18)
+                    .opacity(ringDrawn ? 1 : 0.3)
+                    .allowsHitTesting(false)
+                if style.badgeBorderWidth > 0 {
+                    Circle()
+                        .strokeBorder(accent.opacity(style.badgeBorderOpacity), lineWidth: style.badgeBorderWidth)
+                        .frame(width: diameter * 0.44, height: diameter * 0.44)
+                        .opacity(ringDrawn ? 1 : 0)
+                        .allowsHitTesting(false)
+                }
+            } else {
+                ZStack {
+                    Circle()
+                        .fill(Color(.sRGB, white: style.badgePlateWhite, opacity: style.badgePlateOpacity))
+                    Circle()
+                        .fill(accent.opacity(style.badgeTintOverlayOpacity))
+                    Circle()
+                        .strokeBorder(accent.opacity(style.badgeBorderOpacity), lineWidth: style.badgeBorderWidth)
+                }
+                .frame(width: diameter * 0.44, height: diameter * 0.44)
                 .opacity(ringDrawn ? 1 : 0.3)
+                .allowsHitTesting(false)
+            }
 
             // Glass ring that traces itself once the icons land.
             Circle()
@@ -149,12 +180,17 @@ struct IconConstellation: View {
                 )
                 .rotationEffect(.degrees(-90))
                 .frame(width: radius * 2, height: radius * 2)
-                .shadow(color: (colors.first ?? .accentColor).opacity(0.8), radius: 8)
+                .shadow(
+                    color: style.allowsGlowBlur ? accent.opacity(0.8) : .clear,
+                    radius: style.allowsGlowBlur ? 8 : 0
+                )
+                .allowsHitTesting(false)
 
             Circle()
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
+                .strokeBorder(Color.primary.opacity(style.guideRingOpacity), lineWidth: style.guideRingWidth)
                 .frame(width: radius * 2 + iconSize * 1.25, height: radius * 2 + iconSize * 1.25)
                 .opacity(ringDrawn ? 1 : 0)
+                .allowsHitTesting(false)
 
             // Halo mark at the centre.
             Image(systemName: "circle.dashed.inset.filled")
@@ -162,17 +198,21 @@ struct IconConstellation: View {
                 .foregroundStyle(
                     LinearGradient(colors: [Color.primary, Color.primary.opacity(0.7)], startPoint: .top, endPoint: .bottom)
                 )
-                .shadow(color: (colors.first ?? .accentColor).opacity(0.9), radius: 14)
+                .shadow(
+                    color: style.symbolShadowRadius > 0 ? accent.opacity(style.symbolShadowOpacity) : .clear,
+                    radius: style.symbolShadowRadius
+                )
                 .scaleEffect(ringDrawn || reduceMotion ? 1 : 0.6)
                 .opacity(ringDrawn ? 1 : 0)
 
             if shown.isEmpty {
                 placeholderDots(ring: OnboardingGeometry.ringOffsets(count: 8, radius: radius),
-                                scatter: OnboardingGeometry.scatterOffsets(count: 8, radius: radius))
+                                scatter: OnboardingGeometry.scatterOffsets(count: 8, radius: radius),
+                                style: style)
             } else {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
                     let inPlace = assembled || reduceMotion
-                    iconTile(item)
+                    iconTile(item, style: style)
                         .offset(x: inPlace ? ring[index].x : scatter[index].x,
                                 y: inPlace ? ring[index].y : scatter[index].y)
                         .scaleEffect(inPlace ? 1 : 0.35)
@@ -197,12 +237,18 @@ struct IconConstellation: View {
         return base + [base[0]]
     }
 
-    private func iconTile(_ item: OnboardingModel.IconItem) -> some View {
+    private func iconTile(
+        _ item: OnboardingModel.IconItem,
+        style: OnboardingGeometry.OnboardingEmblemChromeStyle
+    ) -> some View {
         ZStack {
-            Circle()
-                .fill(item.color.swiftUIColor(opacity: 0.35))
-                .frame(width: iconSize * 1.05, height: iconSize * 1.05)
-                .blur(radius: 10)
+            if style.allowsGlowBlur {
+                Circle()
+                    .fill(item.color.swiftUIColor(opacity: 0.35))
+                    .frame(width: iconSize * 1.05, height: iconSize * 1.05)
+                    .blur(radius: 10)
+                    .allowsHitTesting(false)
+            }
             if let icon = item.icon {
                 Image(nsImage: icon)
                     .resizable()
@@ -212,16 +258,29 @@ struct IconConstellation: View {
                 Circle().fill(item.color.swiftUIColor).frame(width: iconSize * 0.6, height: iconSize * 0.6)
             }
         }
-        .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
+        .shadow(
+            color: style.allowsGlowBlur ? .black.opacity(0.35) : .clear,
+            radius: style.allowsGlowBlur ? 6 : 0,
+            y: style.allowsGlowBlur ? 3 : 0
+        )
     }
 
-    private func placeholderDots(ring: [CGPoint], scatter: [CGPoint]) -> some View {
+    private func placeholderDots(
+        ring: [CGPoint],
+        scatter: [CGPoint],
+        style: OnboardingGeometry.OnboardingEmblemChromeStyle
+    ) -> some View {
         let inPlace = assembled || reduceMotion
         return ForEach(0..<ring.count, id: \.self) { i in
             Circle()
                 .fill(colors.isEmpty ? Color.accentColor : colors[i % colors.count])
                 .frame(width: iconSize * 0.45, height: iconSize * 0.45)
-                .shadow(color: (colors.isEmpty ? Color.accentColor : colors[i % colors.count]).opacity(0.8), radius: 8)
+                .shadow(
+                    color: style.allowsGlowBlur
+                        ? (colors.isEmpty ? Color.accentColor : colors[i % colors.count]).opacity(0.8)
+                        : .clear,
+                    radius: style.allowsGlowBlur ? 8 : 0
+                )
                 .offset(x: inPlace ? ring[i].x : scatter[i].x, y: inPlace ? ring[i].y : scatter[i].y)
                 .opacity(assembled ? 1 : 0)
                 .animation(OnboardingMotion.assemble(index: i, reduceMotion: reduceMotion), value: assembled)

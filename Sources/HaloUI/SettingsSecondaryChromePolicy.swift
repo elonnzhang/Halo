@@ -154,6 +154,23 @@ public struct SettingsSecondaryChromePolicy: Equatable, Sendable {
         }
     }
 
+    /// Ordered steps for resetting the summon hotkey to `⌘⌥Space`.
+    /// When a capture session is active, writing the default hotkey before
+    /// cancelling capture avoids redundantly re-registering the old (possibly
+    /// conflicting) hotkey while resuming triggers.
+    public enum HotkeyResetStep: Equatable, Sendable {
+        case writeDefaultHotkey
+        case cancelCaptureAndResumeTriggers
+        case retryRegistrationIfFailed
+    }
+
+    public static func hotkeyResetSteps(isCapturing: Bool) -> [HotkeyResetStep] {
+        if isCapturing {
+            return [.writeDefaultHotkey, .cancelCaptureAndResumeTriggers, .retryRegistrationIfFailed]
+        }
+        return [.writeDefaultHotkey, .retryRegistrationIfFailed]
+    }
+
     public let appTile: AppTileChrome
     public let compactPill: CompactPillChrome
     public let doctorBanner: DoctorBannerChrome

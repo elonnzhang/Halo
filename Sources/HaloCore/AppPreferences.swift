@@ -139,6 +139,36 @@ public final class AppPreferences: ObservableObject {
         case number(UInt64)
     }
 
+    internal struct ExternalScalarSnapshot: Equatable {
+        var summonPosition: SummonPosition
+        var summonHotkeyKeyCode: UInt32
+        var summonHotkeyModifiers: HotkeyModifiers
+        var cmdHoldDuration: TimeInterval
+        var cmdDoubleTapGap: TimeInterval
+        var autostart: Bool
+        var appLanguageOverride: String?
+        var doubleTapTrigger: DoubleTapTrigger
+        var scrollToSwitch: Bool
+        var numberKeyCommit: Bool
+        var highlightFrontmostOnSummon: Bool
+        var soundEffectsEnabled: Bool
+        var hapticFeedbackEnabled: Bool
+        var directionalBeamEnabled: Bool
+        var alwaysShowSlotLabels: Bool
+        var largeSlotNumbers: Bool
+        var highContrastWheel: Bool
+        var presenterModeEnabled: Bool
+        var showAllProfile: Bool
+        var appearanceMode: AppearanceMode
+        var autoSwitchProfileEnabled: Bool
+        var backdropOpacity: Double
+        var lensTilt: CGFloat
+        var lensEllipseAuto: Bool
+        var lensEllipseRatio: CGFloat
+        var lensRimFade: CGFloat
+        var onboardingShown: Bool
+    }
+
     // MARK: - Multi-profile backing storage
 
     internal var _profiles: [BindingProfile] = []
@@ -160,10 +190,11 @@ public final class AppPreferences: ObservableObject {
     internal var _iconSizeCache: CGFloat?
     internal var _iconRadiusRawCache: CGFloat?
     internal var _panelScaleCache: CGFloat?
-    internal var _haloDiameterSnapshot: LayoutRawValueSnapshot?
-    internal var _iconSizeSnapshot: LayoutRawValueSnapshot?
-    internal var _iconRadiusSnapshot: LayoutRawValueSnapshot?
-    internal var _panelScaleSnapshot: LayoutRawValueSnapshot?
+    internal var _haloDiameterSnapshot: LayoutRawValueSnapshot = .absent
+    internal var _iconSizeSnapshot: LayoutRawValueSnapshot = .absent
+    internal var _iconRadiusSnapshot: LayoutRawValueSnapshot = .absent
+    internal var _panelScaleSnapshot: LayoutRawValueSnapshot = .absent
+    internal var _externalScalarSnapshot: ExternalScalarSnapshot?
     internal var _internalWriteDepth = 0
     nonisolated(unsafe) private var _defaultsObserver: NSObjectProtocol?
 
@@ -175,6 +206,8 @@ public final class AppPreferences: ObservableObject {
         }
         migrateFrequencyIntoProfilesIfNeeded()
         migrateDockDefaultPresetIfNeeded()
+        refreshLayoutSnapshots()
+        _externalScalarSnapshot = captureExternalScalarSnapshot()
         _defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: defaults,
@@ -200,7 +233,12 @@ public final class AppPreferences: ObservableObject {
 
     internal func withInternalDefaultsWrite(_ body: () -> Void) {
         _internalWriteDepth += 1
-        defer { _internalWriteDepth -= 1 }
+        defer {
+            _internalWriteDepth -= 1
+            if _internalWriteDepth == 0 {
+                _externalScalarSnapshot = captureExternalScalarSnapshot()
+            }
+        }
         body()
     }
 
@@ -209,10 +247,46 @@ public final class AppPreferences: ObservableObject {
         _iconSizeCache = nil
         _iconRadiusRawCache = nil
         _panelScaleCache = nil
-        _haloDiameterSnapshot = nil
-        _iconSizeSnapshot = nil
-        _iconRadiusSnapshot = nil
-        _panelScaleSnapshot = nil
+    }
+
+    internal func refreshLayoutSnapshots() {
+        _haloDiameterSnapshot = readLayoutRaw(forKey: Keys.haloDiameter).snapshot
+        _iconSizeSnapshot = readLayoutRaw(forKey: Keys.iconSize).snapshot
+        _iconRadiusSnapshot = readLayoutRaw(forKey: Keys.iconRadius).snapshot
+        _panelScaleSnapshot = readLayoutRaw(forKey: Keys.panelScale).snapshot
+    }
+
+    internal func captureExternalScalarSnapshot() -> ExternalScalarSnapshot {
+        let hotkey = summonHotkey
+        return ExternalScalarSnapshot(
+            summonPosition: summonPosition,
+            summonHotkeyKeyCode: hotkey.keyCode,
+            summonHotkeyModifiers: hotkey.modifiers,
+            cmdHoldDuration: cmdHoldDuration,
+            cmdDoubleTapGap: cmdDoubleTapGap,
+            autostart: autostart,
+            appLanguageOverride: appLanguageOverride,
+            doubleTapTrigger: doubleTapTrigger,
+            scrollToSwitch: scrollToSwitch,
+            numberKeyCommit: numberKeyCommit,
+            highlightFrontmostOnSummon: highlightFrontmostOnSummon,
+            soundEffectsEnabled: soundEffectsEnabled,
+            hapticFeedbackEnabled: hapticFeedbackEnabled,
+            directionalBeamEnabled: directionalBeamEnabled,
+            alwaysShowSlotLabels: alwaysShowSlotLabels,
+            largeSlotNumbers: largeSlotNumbers,
+            highContrastWheel: highContrastWheel,
+            presenterModeEnabled: presenterModeEnabled,
+            showAllProfile: showAllProfile,
+            appearanceMode: appearanceMode,
+            autoSwitchProfileEnabled: autoSwitchProfileEnabled,
+            backdropOpacity: backdropOpacity,
+            lensTilt: lensTilt,
+            lensEllipseAuto: lensEllipseAuto,
+            lensEllipseRatio: lensEllipseRatio,
+            lensRimFade: lensRimFade,
+            onboardingShown: defaults.bool(forKey: Keys.onboardingShown)
+        )
     }
 
     private func invalidateCachesIfExternal() {
@@ -220,28 +294,28 @@ public final class AppPreferences: ObservableObject {
 
         var didInvalidate = false
 
-        if _haloDiameterCache != nil,
-           readLayoutRaw(forKey: Keys.haloDiameter).snapshot != _haloDiameterSnapshot {
+        let nextHaloDiameter = readLayoutRaw(forKey: Keys.haloDiameter).snapshot
+        if nextHaloDiameter != _haloDiameterSnapshot {
             _haloDiameterCache = nil
-            _haloDiameterSnapshot = nil
+            _haloDiameterSnapshot = nextHaloDiameter
             didInvalidate = true
         }
-        if _iconSizeCache != nil,
-           readLayoutRaw(forKey: Keys.iconSize).snapshot != _iconSizeSnapshot {
+        let nextIconSize = readLayoutRaw(forKey: Keys.iconSize).snapshot
+        if nextIconSize != _iconSizeSnapshot {
             _iconSizeCache = nil
-            _iconSizeSnapshot = nil
+            _iconSizeSnapshot = nextIconSize
             didInvalidate = true
         }
-        if _iconRadiusRawCache != nil,
-           readLayoutRaw(forKey: Keys.iconRadius).snapshot != _iconRadiusSnapshot {
+        let nextIconRadius = readLayoutRaw(forKey: Keys.iconRadius).snapshot
+        if nextIconRadius != _iconRadiusSnapshot {
             _iconRadiusRawCache = nil
-            _iconRadiusSnapshot = nil
+            _iconRadiusSnapshot = nextIconRadius
             didInvalidate = true
         }
-        if _panelScaleCache != nil,
-           readLayoutRaw(forKey: Keys.panelScale).snapshot != _panelScaleSnapshot {
+        let nextPanelScale = readLayoutRaw(forKey: Keys.panelScale).snapshot
+        if nextPanelScale != _panelScaleSnapshot {
             _panelScaleCache = nil
-            _panelScaleSnapshot = nil
+            _panelScaleSnapshot = nextPanelScale
             didInvalidate = true
         }
 
@@ -263,6 +337,12 @@ public final class AppPreferences: ObservableObject {
            currentProfilesDefaultsSnapshot() != _profilesDefaultsSnapshot {
             _profilesLoaded = false
             _profilesDefaultsSnapshot = nil
+            didInvalidate = true
+        }
+
+        let nextScalars = captureExternalScalarSnapshot()
+        if nextScalars != _externalScalarSnapshot {
+            _externalScalarSnapshot = nextScalars
             didInvalidate = true
         }
 

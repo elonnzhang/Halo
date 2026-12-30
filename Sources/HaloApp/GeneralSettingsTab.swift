@@ -25,7 +25,9 @@ struct ControlsSettings: View {
     var isSystemSuspended: Bool = false
     @ObservedObject private var hotkeyStatus = HotkeyRegistrationStatus.shared
     @Environment(\.controlActiveState) private var controlState
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var capturing = false
 
     private var canStartCapture: Bool {
@@ -199,9 +201,16 @@ struct ControlsSettings: View {
                 }
                 .compatGlassEffectContainer(spacing: 10)
                 Button("Reset") {
-                    cancelCapture()
-                    prefs.setSummonHotkey(keyCode: 49, modifiers: [.command, .option])
-                    (NSApp.delegate as? AppDelegate)?.retryHotkeyRegistrationIfFailed()
+                    for step in SettingsSecondaryChromePolicy.hotkeyResetSteps(isCapturing: capturing) {
+                        switch step {
+                        case .writeDefaultHotkey:
+                            prefs.setSummonHotkey(keyCode: 49, modifiers: [.command, .option])
+                        case .cancelCaptureAndResumeTriggers:
+                            cancelCapture()
+                        case .retryRegistrationIfFailed:
+                            (NSApp.delegate as? AppDelegate)?.retryHotkeyRegistrationIfFailed()
+                        }
+                    }
                 }
                 .buttonStyle(.borderless)
                 .help("Reset to ⌘⌥Space")
@@ -224,6 +233,12 @@ struct ControlsSettings: View {
 
     private var hotkeyRegistrationFailedBanner: some View {
         let isIncreasedContrast = colorSchemeContrast == .increased
+        let banner = SettingsSecondaryChromePolicy.resolve(
+            isDark: colorScheme == .dark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        ).doctorBanner
+        let bannerShape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
         return HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
@@ -237,16 +252,33 @@ struct ControlsSettings: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                .fill(SettingsLayout.warningInk.opacity(isIncreasedContrast ? 0.16 : 0.10))
-        )
+        .background {
+            if banner.usesOpaqueBase {
+                ZStack {
+                    bannerShape
+                        .fill(Color(.sRGB, white: banner.opaqueBaseWhite, opacity: 1.0))
+                        .allowsHitTesting(false)
+                    bannerShape
+                        .fill(SettingsLayout.warningInk.opacity(banner.tintFillOpacity))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                bannerShape
+                    .fill(SettingsLayout.warningInk.opacity(banner.tintFillOpacity))
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+            bannerShape
                 .strokeBorder(
-                    SettingsLayout.warningInk.opacity(isIncreasedContrast ? 0.62 : 0.28),
-                    lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                    SettingsLayout.warningInk.opacity(
+                        banner.usesOpaqueBase || isIncreasedContrast
+                            ? banner.warningBorderOpacity
+                            : 0.28
+                    ),
+                    lineWidth: banner.borderWidth
                 )
+                .allowsHitTesting(false)
         )
         .accessibilityElement(children: .combine)
     }

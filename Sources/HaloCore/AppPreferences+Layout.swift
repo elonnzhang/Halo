@@ -176,6 +176,7 @@ extension AppPreferences {
             defaults.removeObject(forKey: Keys.panelScale)
         }
         invalidateLayoutCaches()
+        refreshLayoutSnapshots()
         HaloLog.settings.info("Reset wheel layout to defaults")
     }
 

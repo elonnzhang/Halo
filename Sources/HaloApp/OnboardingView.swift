@@ -283,22 +283,43 @@ private struct StepDots: View {
     let index: Int
     let tint: Color
     let reduceMotion: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let isDark = colorScheme == .dark
         let isIncreasedContrast = colorSchemeContrast == .increased
+        let style = OnboardingGeometry.onboardingEmblemChromeStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        let dotBorderColor = (isDark ? Color.white : Color.black)
+            .opacity(style.stepDotBorderOpacity)
         HStack(spacing: 6) {
             ForEach(0..<count, id: \.self) { i in
+                let isActive = i == index
                 Capsule(style: .circular)
-                    .fill(i == index
+                    .fill(isActive
                           ? tint
                           : Color.primary.opacity(
                               i < index
-                                  ? (isIncreasedContrast ? 0.62 : 0.35)
-                                  : (isIncreasedContrast ? 0.42 : 0.14)
+                                  ? style.stepDotCompletedOpacity
+                                  : style.stepDotPendingOpacity
                           ))
-                    .frame(width: i == index ? 22 : 6, height: 6)
-                    .shadow(color: i == index ? tint.opacity(0.7) : .clear, radius: 4)
+                    .overlay {
+                        if style.stepDotBorderWidth > 0 {
+                            Capsule(style: .circular)
+                                .strokeBorder(dotBorderColor, lineWidth: style.stepDotBorderWidth)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(width: isActive ? 22 : 6, height: 6)
+                    .shadow(
+                        color: (isActive && style.stepDotActiveShadowRadius > 0) ? tint.opacity(0.7) : .clear,
+                        radius: isActive ? style.stepDotActiveShadowRadius : 0
+                    )
             }
         }
         .animation(reduceMotion ? .easeOut(duration: 0.05) : .spring(response: 0.35, dampingFraction: 0.8), value: index)
@@ -1547,10 +1568,19 @@ private struct TourStep: View {
 
 private struct PermissionStep: View {
     @ObservedObject var model: OnboardingModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let granted = model.accessibilityGranted
+        let accent = granted ? SettingsLayout.successInk : model.paletteColors[0]
+        let style = OnboardingGeometry.onboardingEmblemChromeStyle(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
         VStack(spacing: 22) {
             StepHeader(
                 eyebrow: "Step 5 · Optional",
@@ -1560,14 +1590,37 @@ private struct PermissionStep: View {
             .padding(.top, 22)
 
             ZStack {
-                Circle()
-                    .fill((granted ? SettingsLayout.successInk : model.paletteColors[0]).opacity(0.22))
-                    .frame(width: 150, height: 150)
-                    .blur(radius: 24)
+                if style.allowsGlowBlur {
+                    Circle()
+                        .fill(accent.opacity(0.22))
+                        .frame(width: 150, height: 150)
+                        .blur(radius: 24)
+                        .allowsHitTesting(false)
+                    if style.badgeBorderWidth > 0 {
+                        Circle()
+                            .strokeBorder(accent.opacity(style.badgeBorderOpacity), lineWidth: style.badgeBorderWidth)
+                            .frame(width: 132, height: 132)
+                            .allowsHitTesting(false)
+                    }
+                } else {
+                    ZStack {
+                        Circle()
+                            .fill(Color(.sRGB, white: style.badgePlateWhite, opacity: style.badgePlateOpacity))
+                        Circle()
+                            .fill(accent.opacity(style.badgeTintOverlayOpacity))
+                        Circle()
+                            .strokeBorder(accent.opacity(style.badgeBorderOpacity), lineWidth: style.badgeBorderWidth)
+                    }
+                    .frame(width: 132, height: 132)
+                    .allowsHitTesting(false)
+                }
                 Image(systemName: granted ? "checkmark.shield.fill" : "hand.raised.fill")
                     .font(.system(size: 64, weight: .medium))
-                    .foregroundStyle(granted ? SettingsLayout.successInk : model.paletteColors[0])
-                    .shadow(color: (granted ? SettingsLayout.successInk : model.paletteColors[0]).opacity(0.6), radius: 12)
+                    .foregroundStyle(accent)
+                    .shadow(
+                        color: style.symbolShadowRadius > 0 ? accent.opacity(0.6) : .clear,
+                        radius: style.symbolShadowRadius > 0 ? 12 : 0
+                    )
                     .contentTransition(.opacity)
             }
             .frame(height: 170)
@@ -1618,6 +1671,9 @@ private struct PermissionStep: View {
 private struct FinishStep: View {
     @ObservedObject var model: OnboardingModel
     @ObservedObject private var prefs: AppPreferences
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
 
@@ -1627,18 +1683,47 @@ private struct FinishStep: View {
     }
 
     var body: some View {
+        let accent = model.paletteColors[0]
+        let style = OnboardingGeometry.onboardingEmblemChromeStyle(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
         VStack(spacing: 22) {
             ZStack {
                 ParticleBurst(colors: model.paletteColors, radius: 190, reduceMotion: reduceMotion)
                     .id(model.burst?.id ?? 0)
-                Circle()
-                    .fill(RadialGradient(colors: [model.paletteColors[0].opacity(0.6), .clear], center: .center, startRadius: 0, endRadius: 80))
-                    .frame(width: 160, height: 160)
-                    .blur(radius: 10)
+                if style.allowsGlowBlur {
+                    Circle()
+                        .fill(RadialGradient(colors: [accent.opacity(0.6), .clear], center: .center, startRadius: 0, endRadius: 80))
+                        .frame(width: 160, height: 160)
+                        .blur(radius: 10)
+                        .allowsHitTesting(false)
+                    if style.badgeBorderWidth > 0 {
+                        Circle()
+                            .strokeBorder(accent.opacity(style.badgeBorderOpacity), lineWidth: style.badgeBorderWidth)
+                            .frame(width: 140, height: 140)
+                            .allowsHitTesting(false)
+                    }
+                } else {
+                    ZStack {
+                        Circle()
+                            .fill(Color(.sRGB, white: style.badgePlateWhite, opacity: style.badgePlateOpacity))
+                        Circle()
+                            .fill(accent.opacity(style.badgeTintOverlayOpacity))
+                        Circle()
+                            .strokeBorder(accent.opacity(style.badgeBorderOpacity), lineWidth: style.badgeBorderWidth)
+                    }
+                    .frame(width: 140, height: 140)
+                    .allowsHitTesting(false)
+                }
                 Image(systemName: "circle.dashed.inset.filled")
                     .font(.system(size: 72, weight: .light))
                     .foregroundStyle(Color.primary)
-                    .shadow(color: model.paletteColors[0].opacity(0.9), radius: 16)
+                    .shadow(
+                        color: style.symbolShadowRadius > 0 ? accent.opacity(0.9) : .clear,
+                        radius: style.symbolShadowRadius > 0 ? 16 : 0
+                    )
                     .scaleEffect(shown || reduceMotion ? 1 : 0.5)
                     .rotationEffect(.degrees(shown || reduceMotion ? 0 : -90))
             }

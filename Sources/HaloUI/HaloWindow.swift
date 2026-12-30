@@ -76,6 +76,7 @@ public final class HaloWindow {
     private var lastAppliedLayoutKey: WheelPanelLayoutKey?
     private var lastObservedSlotCount: Int
     private var lastObservedEnvelope: Int
+    private var lastObservedHasProfileStrip: Bool
     private var hapticPhaseObserver: AnyCancellable?
     private var hapticArcObserver: AnyCancellable?
     private var hapticArcChipObserver: AnyCancellable?
@@ -292,8 +293,10 @@ public final class HaloWindow {
     nonisolated internal static func slotEnvelopeSyncAction(
         previousSlotCount: Int,
         previousEnvelope: Int,
+        previousHasProfileStrip: Bool = false,
         nextSlotCount: Int,
         nextEnvelope: Int,
+        nextHasProfileStrip: Bool = false,
         isBackdropPresented: Bool
     ) -> SlotEnvelopeSyncAction {
         let prevEffective = max(previousSlotCount, previousEnvelope)
@@ -301,7 +304,8 @@ public final class HaloWindow {
         if prevEffective != nextEffective {
             return .refitPanelAndBackdrop
         }
-        if previousSlotCount != nextSlotCount && isBackdropPresented {
+        if (previousSlotCount != nextSlotCount || previousHasProfileStrip != nextHasProfileStrip)
+            && isBackdropPresented {
             return .syncBackdropOnly
         }
         return .none
@@ -312,6 +316,7 @@ public final class HaloWindow {
         self.prefs = prefs
         self.lastObservedSlotCount = state.slotCount
         self.lastObservedEnvelope = state.layoutEnvelopeSlotCount
+        self.lastObservedHasProfileStrip = state.profilePills.count > 1
         self.lastAppliedLayoutKey = WheelPanelLayoutKey.capture(
             envelopeSlotCount: state.effectiveEnvelopeSlotCount,
             prefs: prefs
@@ -356,11 +361,13 @@ public final class HaloWindow {
         self.panel = panel
 
         // Keep panel bounds and Studio backdrop reserved geometry in lockstep
-        // when the session envelope grows/shrinks or the active profile crosses
-        // ring boundaries inside a fixed envelope.
-        self.slotCountObserver = Publishers.CombineLatest(
+        // when the session envelope grows/shrinks, the active profile crosses
+        // ring boundaries inside a fixed envelope, or the profile strip appears
+        // or disappears while visible.
+        self.slotCountObserver = Publishers.CombineLatest3(
             state.$slotCount,
-            state.$layoutEnvelopeSlotCount
+            state.$layoutEnvelopeSlotCount,
+            state.$profilePills.map { $0.count > 1 }
         )
             .removeDuplicates(by: ==)
             .dropFirst()
@@ -1236,15 +1243,19 @@ public final class HaloWindow {
             self.slotCountSyncTask = nil
             let slotCount = self.state.slotCount
             let envelope = self.state.layoutEnvelopeSlotCount
+            let hasProfileStrip = self.state.profilePills.count > 1
             let action = Self.slotEnvelopeSyncAction(
                 previousSlotCount: self.lastObservedSlotCount,
                 previousEnvelope: self.lastObservedEnvelope,
+                previousHasProfileStrip: self.lastObservedHasProfileStrip,
                 nextSlotCount: slotCount,
                 nextEnvelope: envelope,
+                nextHasProfileStrip: hasProfileStrip,
                 isBackdropPresented: self.isBackdropPresented
             )
             self.lastObservedSlotCount = slotCount
             self.lastObservedEnvelope = envelope
+            self.lastObservedHasProfileStrip = hasProfileStrip
             guard self.isWheelActivelyPresented, !self.isDismissing else { return }
             let anchor = self.currentAnchorPoint()
             switch action {
@@ -1325,10 +1336,10 @@ public final class HaloWindow {
             resolvedEdgeAnchor = placement.edgeAnchor
         }
 
-        if forceFrameUpdate || !Self.framesMatch(panel.frame, frame) {
-            panel.setFrame(frame, display: true)
-            panelFrameUpdateCount &+= 1
-        }
+        // Publish placement geometry BEFORE `panel.setFrame(_:display:)` so
+        // synchronous first-frame draws and `NSWindow.didMoveNotification` /
+        // `NSWindow.didResizeNotification` observers read the target placement
+        // rather than stale geometry from a previous summon or refit.
         if state.edgeAnchor != resolvedEdgeAnchor {
             state.edgeAnchor = resolvedEdgeAnchor
         }
@@ -1351,6 +1362,12 @@ public final class HaloWindow {
         )
         lastObservedSlotCount = state.slotCount
         lastObservedEnvelope = state.layoutEnvelopeSlotCount
+        lastObservedHasProfileStrip = state.profilePills.count > 1
+
+        if forceFrameUpdate || !Self.framesMatch(panel.frame, frame) {
+            panel.setFrame(frame, display: true)
+            panelFrameUpdateCount &+= 1
+        }
         return RadialPanelPlacement(frame: frame, edgeAnchor: resolvedEdgeAnchor)
     }
 
