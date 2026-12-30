@@ -82,6 +82,16 @@ public struct StudioTheme: Codable, Equatable, Sendable {
         return trimmed
     }
 
+    private func resolvedPetalKey(for normalizedKey: String) -> String? {
+        if petals[normalizedKey] != nil {
+            return normalizedKey
+        }
+        return ProfileTransfer.canonicalFirstKeys(in: petals).first {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(normalizedKey) == .orderedSame
+        }
+    }
+
     /// Writes a non-default petal customization for `bundleID`, or removes the
     /// key when `petal` is `nil` or equals the all-default `Petal()`.
     /// Normalizes `bundleID` via `normalizedPetalKey(_:)` and ignores invalid
@@ -91,21 +101,46 @@ public struct StudioTheme: Codable, Equatable, Sendable {
             petals.removeValue(forKey: bundleID)
             return
         }
-        if key != bundleID {
-            petals.removeValue(forKey: bundleID)
+        var matchingKeys = petals.keys.filter {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .caseInsensitiveCompare(key) == .orderedSame
+        }
+        if key != bundleID, petals[bundleID] != nil, !matchingKeys.contains(bundleID) {
+            matchingKeys.append(bundleID)
         }
         if let petal, !petal.isDefault {
-            petals[key] = petal
+            let targetKey: String
+            if petals[key] != nil {
+                targetKey = key
+            } else if let existingCanonical = matchingKeys
+                .filter({ Self.normalizedPetalKey($0) == $0 })
+                .sorted()
+                .first
+            {
+                targetKey = existingCanonical
+            } else {
+                targetKey = key
+            }
+            for existingKey in matchingKeys where existingKey != targetKey {
+                petals.removeValue(forKey: existingKey)
+            }
+            petals[targetKey] = petal
         } else {
-            petals.removeValue(forKey: key)
+            for existingKey in matchingKeys {
+                petals.removeValue(forKey: existingKey)
+            }
         }
     }
 
     /// Returns the stored per-app petal customization for `bundleID` using
-    /// normalized key lookup, or `nil` when `bundleID` is invalid or uncustomized.
+    /// normalized key lookup (exact match first, then deterministic
+    /// case-insensitive fallback), or `nil` when `bundleID` is invalid or
+    /// uncustomized.
     public func petal(for bundleID: String) -> Petal? {
-        guard let key = Self.normalizedPetalKey(bundleID) else { return nil }
-        return petals[key]
+        guard let key = Self.normalizedPetalKey(bundleID),
+              let resolved = resolvedPetalKey(for: key)
+        else { return nil }
+        return petals[resolved]
     }
 
     /// True when `bundleID` has a non-default per-app petal customization.

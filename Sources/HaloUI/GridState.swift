@@ -210,6 +210,11 @@ public final class GridState: ObservableObject {
     /// Test seam allowing unit tests to inject a deterministic async identity
     /// color extractor instead of touching `AppIconResolver` / `DominantColorExtractor`.
     internal var identityColorExtractorOverride: (@Sendable (String) async -> (color: IdentityColor?, iconDecoded: Bool))?
+    /// Test seam allowing unit tests to supply active-profile identity color
+    /// overrides without mutating `AppPreferences.shared`.
+    internal var identityOverridesProvider: () -> [String: IdentityColor] = {
+        AppPreferences.shared.activeProfile.identityOverrides
+    }
     internal var cachedIdentityColorCount: Int { identityColorCache.count }
     internal var inFlightIdentityColorCount: Int { identityColorInFlight.count }
     internal var activeIdentityColorTaskCount: Int { identityColorTasks.count }
@@ -249,13 +254,24 @@ public final class GridState: ObservableObject {
         pointerSelectionSuppressed || isContextMenuOpen || lens.isMoving
     }
 
+    /// Resolves an explicit identity color override for `bundleID`, checking
+    /// exact trimmed key first and falling back deterministically to a
+    /// case-insensitive trimmed match (via `ProfileTransfer.canonicalFirstKeys`).
+    /// Returns `nil` for blank `bundleID`.
+    nonisolated public static func resolvedIdentityOverride(
+        for bundleID: String,
+        in overrides: [String: IdentityColor]
+    ) -> IdentityColor? {
+        ProfileCardModel.resolvedIdentityOverride(for: bundleID, in: overrides)
+    }
+
     /// Non-blocking identity color lookup for rendering hot paths.
     /// Returns user override or cached value immediately. On a cache miss it
     /// never decodes on the main actor: icon decode (when the BGRA bitmap is
     /// not cached yet) and color extraction run in a detached utility task,
     /// which bumps `identityColorRevision` once ready.
     public func identityColor(for bundleID: String) -> IdentityColor? {
-        if let override = AppPreferences.shared.activeProfile.identityOverrides[bundleID] {
+        if let override = Self.resolvedIdentityOverride(for: bundleID, in: identityOverridesProvider()) {
             return override
         }
         if let cached = identityColorCache[bundleID] {

@@ -40,10 +40,10 @@ public final class UsageStore: @unchecked Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Normalize a `names` dictionary to trimmed non-empty bundleID keys and
-    /// trimmed non-empty display names (omitting raw bundleID placeholders
-    /// matching `key` case-insensitively), giving canonical (`rawKey == trimmed`)
-    /// keys precedence over whitespace-padded duplicates.
+    /// Normalize a `names` dictionary to lowercased trimmed non-empty bundleID
+    /// keys and trimmed non-empty display names (omitting raw bundleID
+    /// placeholders matching `key` case-insensitively), giving canonical
+    /// (`rawKey == trimmed`) keys precedence over whitespace-padded duplicates.
     private static func normalizedNames(_ names: [String: String]) -> [String: String] {
         var result: [String: String] = [:]
         var hasCanonicalKey: Set<String> = []
@@ -51,25 +51,30 @@ public final class UsageStore: @unchecked Sendable {
             guard let key = normalizedBundleID(rawKey),
                   let value = WheelSlotNameWarmupPolicy.normalizedDisplayName(names[rawKey], for: key)
             else { continue }
+            let bidKey = key.lowercased()
             if rawKey == key {
-                result[key] = value
-                hasCanonicalKey.insert(key)
-            } else if !hasCanonicalKey.contains(key), result[key] == nil {
-                result[key] = value
+                if !hasCanonicalKey.contains(bidKey) {
+                    result[bidKey] = value
+                    hasCanonicalKey.insert(bidKey)
+                }
+            } else if !hasCanonicalKey.contains(bidKey), result[bidKey] == nil {
+                result[bidKey] = value
             }
         }
         return result
     }
 
     private static func bestTimestampDisplayName(
-        for bundleID: String,
+        for bundleIDKey: String,
         in timestamps: [AppRef: [Date]]
     ) -> String? {
+        let targetKey = bundleIDKey.lowercased()
         var bestName: String?
         var bestDate: Date?
         for (app, stamps) in timestamps {
-            guard normalizedBundleID(app.bundleID) == bundleID,
-                  let candidateName = WheelSlotNameWarmupPolicy.normalizedDisplayName(app.name, for: bundleID)
+            guard let normalizedID = normalizedBundleID(app.bundleID),
+                  normalizedID.lowercased() == targetKey,
+                  let candidateName = WheelSlotNameWarmupPolicy.normalizedDisplayName(app.name, for: normalizedID)
             else { continue }
             let candidateDate = stamps.filter(isFiniteDate).max()
             if let currentName = bestName {
@@ -119,18 +124,40 @@ public final class UsageStore: @unchecked Sendable {
         let safeNow = isFiniteDate(now) ? now : Date()
         let canonicalNames = normalizedNames(names)
 
-        // Merge by normalized bundleID so an app that was renamed or had
-        // padded IDs over the 7-day window still produces a single
-        // consolidated UsageRecord with its latest non-empty display name,
-        // summed count, and newest timestamp.
-        var merged: [String: (name: String?, nameLastUsed: Date?, activations: Int, lastUsed: Date)] = [:]
+        // Merge by lowercased normalized bundleID so an app that was renamed,
+        // had padded IDs, or changed bundleID casing over the 7-day window
+        // still produces a single consolidated UsageRecord with its canonical
+        // bundleID (newest finite timestamp wins; equal ties break via `<`),
+        // latest non-empty display name, summed count, and newest timestamp.
+        struct MergedEntry {
+            var bundleID: String
+            var name: String?
+            var nameLastUsed: Date?
+            var activations: Int
+            var lastUsed: Date
+        }
+
+        var merged: [String: MergedEntry] = [:]
         for (app, stamps) in timestamps {
             guard let bundleID = normalizedBundleID(app.bundleID) else { continue }
             let recent = filterRecentFinite(stamps, now: safeNow)
-            guard !recent.isEmpty else { continue }
-            let latest = recent.max() ?? safeNow
+            guard let latest = recent.max() else { continue }
+            let bidKey = bundleID.lowercased()
             let incomingName = WheelSlotNameWarmupPolicy.normalizedDisplayName(app.name, for: bundleID)
-            if let existing = merged[bundleID] {
+            if let existing = merged[bidKey] {
+                let resolvedBundleID: String
+                let resolvedLastUsed: Date
+                if latest > existing.lastUsed {
+                    resolvedBundleID = bundleID
+                    resolvedLastUsed = latest
+                } else if latest < existing.lastUsed {
+                    resolvedBundleID = existing.bundleID
+                    resolvedLastUsed = existing.lastUsed
+                } else {
+                    resolvedBundleID = min(bundleID, existing.bundleID)
+                    resolvedLastUsed = existing.lastUsed
+                }
+
                 var resolvedName = existing.name
                 var resolvedNameLastUsed = existing.nameLastUsed
                 if let incomingName {
@@ -146,14 +173,16 @@ public final class UsageStore: @unchecked Sendable {
                         resolvedNameLastUsed = latest
                     }
                 }
-                merged[bundleID] = (
+                merged[bidKey] = MergedEntry(
+                    bundleID: resolvedBundleID,
                     name: resolvedName,
                     nameLastUsed: resolvedNameLastUsed,
                     activations: saturatingAdd(existing.activations, recent.count),
-                    lastUsed: max(existing.lastUsed, latest)
+                    lastUsed: resolvedLastUsed
                 )
             } else {
-                merged[bundleID] = (
+                merged[bidKey] = MergedEntry(
+                    bundleID: bundleID,
                     name: incomingName,
                     nameLastUsed: incomingName != nil ? latest : nil,
                     activations: recent.count,
@@ -162,15 +191,21 @@ public final class UsageStore: @unchecked Sendable {
             }
         }
 
-        return merged.keys.sorted().compactMap { bundleID in
-            guard let entry = merged[bundleID] else { return nil }
-            let resolvedName = canonicalNames[bundleID] ?? entry.name ?? bundleID
-            return UsageRecord(
-                app: AppRef(bundleID: bundleID, name: resolvedName),
-                activations: entry.activations,
-                lastUsed: entry.lastUsed
-            )
-        }
+        return merged.values
+            .sorted { $0.bundleID < $1.bundleID }
+            .map { entry in
+                let bidKey = entry.bundleID.lowercased()
+                let canonicalName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                    names[entry.bundleID],
+                    for: entry.bundleID
+                ) ?? canonicalNames[bidKey]
+                let resolvedName = canonicalName ?? entry.name ?? entry.bundleID
+                return UsageRecord(
+                    app: AppRef(bundleID: entry.bundleID, name: resolvedName),
+                    activations: entry.activations,
+                    lastUsed: entry.lastUsed
+                )
+            }
     }
 
     private func currentDate() -> Date {
@@ -180,13 +215,18 @@ public final class UsageStore: @unchecked Sendable {
 
     public func recordActivation(of app: AppRef) {
         guard let bid = Self.normalizedBundleID(app.bundleID) else { return }
+        let bidKey = bid.lowercased()
         queue.sync {
             var blob = loadBlob()
             let now = currentDate()
             let incomingName = WheelSlotNameWarmupPolicy.normalizedDisplayName(app.name, for: bid)
-            let priorName = Self.normalizedNames(blob.names)[bid]
-                ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
+            let priorName = WheelSlotNameWarmupPolicy.normalizedDisplayName(blob.names[bid], for: bid)
+                ?? Self.normalizedNames(blob.names)[bidKey]
+                ?? Self.bestTimestampDisplayName(for: bidKey, in: blob.timestamps)
             if let incomingName {
+                for staleKey in blob.names.keys where Self.normalizedBundleID(staleKey)?.lowercased() == bidKey {
+                    blob.names.removeValue(forKey: staleKey)
+                }
                 blob.names[bid] = incomingName
             }
             // Prune stale timestamps before appending. Without this the
@@ -194,20 +234,56 @@ public final class UsageStore: @unchecked Sendable {
             // time but never wrote the filtered view back, so the on-disk
             // representation kept every activation forever.
             blob = pruned(blob, now: now)
-            let existingName = Self.normalizedNames(blob.names)[bid]
-                ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
-            let resolvedName = incomingName ?? existingName ?? priorName ?? bid
-            let canonicalApp = AppRef(bundleID: bid, name: resolvedName)
-            var stamps = blob.timestamps[canonicalApp] ?? []
-            stamps.append(now)
-            if stamps.count > 1, stamps[stamps.count - 2] > now {
-                stamps.sort()
+            let existingName = WheelSlotNameWarmupPolicy.normalizedDisplayName(blob.names[bid], for: bid)
+                ?? Self.normalizedNames(blob.names)[bidKey]
+                ?? Self.bestTimestampDisplayName(for: bidKey, in: blob.timestamps)
+
+            var existingStamps: [Date] = []
+            var existingBundleID: String?
+            var existingLatest: Date?
+            for (existingApp, stamps) in blob.timestamps where Self.normalizedBundleID(existingApp.bundleID)?.lowercased() == bidKey {
+                existingStamps.append(contentsOf: stamps)
+                if let candidateLatest = stamps.filter(Self.isFiniteDate).max(),
+                   let candidateBID = Self.normalizedBundleID(existingApp.bundleID) {
+                    if let currentLatest = existingLatest, let currentBID = existingBundleID {
+                        if candidateLatest > currentLatest || (candidateLatest == currentLatest && candidateBID < currentBID) {
+                            existingLatest = candidateLatest
+                            existingBundleID = candidateBID
+                        }
+                    } else {
+                        existingLatest = candidateLatest
+                        existingBundleID = candidateBID
+                    }
+                }
+                blob.timestamps.removeValue(forKey: existingApp)
             }
-            blob.timestamps[canonicalApp] = stamps
-            if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(resolvedName, for: bid) {
-                blob.names[bid] = validName
+
+            let winningBID: String
+            if let existingLatest, let existingBundleID {
+                if now > existingLatest {
+                    winningBID = bid
+                } else if now < existingLatest {
+                    winningBID = existingBundleID
+                } else {
+                    winningBID = min(bid, existingBundleID)
+                }
             } else {
-                blob.names.removeValue(forKey: bid)
+                winningBID = bid
+            }
+
+            let resolvedName = incomingName ?? existingName ?? priorName ?? winningBID
+            let canonicalApp = AppRef(bundleID: winningBID, name: resolvedName)
+            existingStamps.append(now)
+            if existingStamps.count > 1, existingStamps[existingStamps.count - 2] > now {
+                existingStamps.sort()
+            }
+            blob.timestamps[canonicalApp] = existingStamps
+
+            for staleKey in blob.names.keys where Self.normalizedBundleID(staleKey)?.lowercased() == bidKey {
+                blob.names.removeValue(forKey: staleKey)
+            }
+            if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(resolvedName, for: winningBID) {
+                blob.names[winningBID] = validName
             }
             saveBlob(blob)
         }
@@ -238,44 +314,74 @@ public final class UsageStore: @unchecked Sendable {
         let canonicalNames = Self.normalizedNames(blob.names)
 
         // Filter timestamps strictly within the retention window first so
-        // expired or far-future entries never influence display-name fallback.
-        var recentEntries: [(bundleID: String, app: AppRef, stamps: [Date])] = []
+        // expired or far-future entries never influence display-name fallback
+        // or canonical bundleID casing.
+        var recentEntries: [(key: String, bundleID: String, app: AppRef, stamps: [Date], latest: Date)] = []
         var recentTimestamps: [AppRef: [Date]] = [:]
         for (app, stamps) in blob.timestamps {
             guard let bid = Self.normalizedBundleID(app.bundleID) else { continue }
             let recent = Self.filterRecentFinite(stamps, now: safeNow)
-            guard !recent.isEmpty else { continue }
-            recentEntries.append((bundleID: bid, app: app, stamps: recent))
+            guard let latest = recent.max() else { continue }
+            let bidKey = bid.lowercased()
+            recentEntries.append((key: bidKey, bundleID: bid, app: app, stamps: recent, latest: latest))
             recentTimestamps[app, default: []].append(contentsOf: recent)
         }
 
-        // Consolidate all recent timestamps for each normalized bundleID under
-        // a single canonical AppRef matching `mergeRecords` name priority.
-        var stampsByBundleID: [String: [Date]] = [:]
-        var fallbackAppNameByBundleID: [String: String] = [:]
+        // Consolidate all recent timestamps for each lowercased bundleID key
+        // under a single canonical bundleID (newest finite timestamp wins;
+        // equal ties break via `<`) and canonical AppRef matching `mergeRecords`.
+        struct Bucket {
+            var canonicalBundleID: String
+            var latestTimestamp: Date
+            var stamps: [Date]
+            var fallbackAppName: String?
+        }
+
+        var bucketsByKey: [String: Bucket] = [:]
         for entry in recentEntries {
-            stampsByBundleID[entry.bundleID, default: []].append(contentsOf: entry.stamps)
-            if fallbackAppNameByBundleID[entry.bundleID] == nil,
-               let normalizedName = WheelSlotNameWarmupPolicy.normalizedDisplayName(entry.app.name, for: entry.bundleID) {
-                fallbackAppNameByBundleID[entry.bundleID] = normalizedName
+            let normalizedName = WheelSlotNameWarmupPolicy.normalizedDisplayName(entry.app.name, for: entry.bundleID)
+            if var bucket = bucketsByKey[entry.key] {
+                if entry.latest > bucket.latestTimestamp {
+                    bucket.canonicalBundleID = entry.bundleID
+                    bucket.latestTimestamp = entry.latest
+                } else if entry.latest == bucket.latestTimestamp, entry.bundleID < bucket.canonicalBundleID {
+                    bucket.canonicalBundleID = entry.bundleID
+                }
+                bucket.stamps.append(contentsOf: entry.stamps)
+                if bucket.fallbackAppName == nil, let normalizedName {
+                    bucket.fallbackAppName = normalizedName
+                }
+                bucketsByKey[entry.key] = bucket
+            } else {
+                bucketsByKey[entry.key] = Bucket(
+                    canonicalBundleID: entry.bundleID,
+                    latestTimestamp: entry.latest,
+                    stamps: entry.stamps,
+                    fallbackAppName: normalizedName
+                )
             }
         }
 
         var prunedTimestamps: [AppRef: [Date]] = [:]
         var prunedNames: [String: String] = [:]
 
-        for (bid, stamps) in stampsByBundleID {
-            let resolvedName = canonicalNames[bid]
-                ?? Self.bestTimestampDisplayName(for: bid, in: recentTimestamps)
-                ?? fallbackAppNameByBundleID[bid]
-                ?? bid
-            let canonicalApp = AppRef(bundleID: bid, name: resolvedName)
-            prunedTimestamps[canonicalApp] = stamps.sorted()
+        for (bidKey, bucket) in bucketsByKey {
+            let canonicalBID = bucket.canonicalBundleID
+            let canonicalName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                blob.names[canonicalBID],
+                for: canonicalBID
+            ) ?? canonicalNames[bidKey]
+            let resolvedName = canonicalName
+                ?? Self.bestTimestampDisplayName(for: bidKey, in: recentTimestamps)
+                ?? bucket.fallbackAppName
+                ?? canonicalBID
+            let canonicalApp = AppRef(bundleID: canonicalBID, name: resolvedName)
+            prunedTimestamps[canonicalApp] = bucket.stamps.sorted()
 
-            if let canonical = canonicalNames[bid] {
-                prunedNames[bid] = canonical
-            } else if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(resolvedName, for: bid) {
-                prunedNames[bid] = validName
+            if let canonicalName {
+                prunedNames[canonicalBID] = canonicalName
+            } else if let validName = WheelSlotNameWarmupPolicy.normalizedDisplayName(resolvedName, for: canonicalBID) {
+                prunedNames[canonicalBID] = validName
             }
         }
 

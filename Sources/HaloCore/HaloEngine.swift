@@ -35,14 +35,14 @@ public struct HaloEngine: Sendable {
         // bundle IDs used to surface duplicate slots in Halo.
         var seenIDs: Set<String> = []
 
-        // 1. Pinned occupy first slots, in pin order, skipping blanks and deduping by normalized bundleID.
+        // 1. Pinned occupy first slots, in pin order, skipping blanks and deduping case-insensitively by normalized bundleID.
         for app in pinned {
-            guard let id = Self.normalizedBundleID(app.bundleID),
-                  !seenIDs.contains(id)
-            else { continue }
+            guard let id = Self.normalizedBundleID(app.bundleID) else { continue }
+            let key = id.lowercased()
+            guard !seenIDs.contains(key) else { continue }
             if result.count == n { break }
             result.append(AppRef(bundleID: id, name: Self.normalizedDisplayName(app.name) ?? id))
-            seenIDs.insert(id)
+            seenIDs.insert(key)
         }
         if result.count == n { return result }
 
@@ -83,7 +83,7 @@ public struct HaloEngine: Sendable {
 
         var mfuPicked = 0
         for app in mfuSorted where mfuPicked < mfuQuota {
-            if seenIDs.insert(app.bundleID).inserted {
+            if seenIDs.insert(app.bundleID.lowercased()).inserted {
                 result.append(app)
                 mfuPicked += 1
             }
@@ -91,7 +91,7 @@ public struct HaloEngine: Sendable {
 
         var mruPicked = 0
         for app in mruSorted where mruPicked < mruQuota {
-            if seenIDs.insert(app.bundleID).inserted {
+            if seenIDs.insert(app.bundleID.lowercased()).inserted {
                 result.append(app)
                 mruPicked += 1
             }
@@ -99,7 +99,7 @@ public struct HaloEngine: Sendable {
 
         // 3. Backfill with any leftover MFU order if quotas leave gaps (small N edge cases).
         for app in mfuSorted where result.count < n {
-            if seenIDs.insert(app.bundleID).inserted {
+            if seenIDs.insert(app.bundleID.lowercased()).inserted {
                 result.append(app)
             }
         }
@@ -126,20 +126,23 @@ public struct HaloEngine: Sendable {
         return .orderedSame
     }
 
-    /// Collapse `UsageRecord`s that share a normalized bundleID into one,
-    /// skipping records with blank/whitespace-only bundleIDs. Activations
+    /// Collapse `UsageRecord`s that share a normalized bundleID (case-insensitively)
+    /// into one, skipping records with blank/whitespace-only bundleIDs. Activations
     /// are clamped to non-negative counts and summed with saturation at
     /// `Int.max`; `lastUsed` keeps the most recent finite timestamp; the
-    /// canonical `AppRef` uses the normalized bundleID and prefers non-empty
+    /// canonical `bundleID` comes from the strictly newest finite `lastUsed`
+    /// (breaking equal-timestamp or both-non-finite ties by lexicographically
+    /// smaller trimmed `bundleID`); and the canonical `AppRef` prefers non-empty
     /// trimmed display names — treating raw-bundleID placeholder names
     /// (matching `id` case-insensitively) as absent so they never overwrite a
     /// real display name (strictly newer finite `lastUsed` wins, and
     /// equal-timestamp or both non-finite ties break by lexicographically
-    /// greater trimmed name, falling back to `id` only when no non-placeholder
-    /// display name exists). Returned records are sorted by normalized
-    /// `bundleID`.
+    /// greater trimmed name, falling back to canonical `bundleID` only when no
+    /// non-placeholder display name exists). Returned records are sorted by
+    /// canonical `bundleID`.
     public static func canonicalise(_ records: [UsageRecord]) -> [UsageRecord] {
         struct MergedEntry {
+            var bundleID: String
             var name: String?
             var nameLastUsed: Date?
             var activations: Int
@@ -149,16 +152,23 @@ public struct HaloEngine: Sendable {
         var byID: [String: MergedEntry] = [:]
         for record in records {
             guard let id = normalizedBundleID(record.app.bundleID) else { continue }
+            let key = id.lowercased()
             let activations = max(0, record.activations)
             let incomingName = WheelSlotNameWarmupPolicy.normalizedDisplayName(record.app.name, for: id)
-            if let existing = byID[id] {
+            if let existing = byID[key] {
                 let (sum, overflow) = existing.activations.addingReportingOverflow(activations)
                 let mergedActivations = overflow ? Int.max : sum
+                let mergedBundleID: String
                 let mergedLastUsed: Date
                 switch compareDatesDescending(record.lastUsed, existing.lastUsed) {
                 case .orderedAscending:
+                    mergedBundleID = id
                     mergedLastUsed = record.lastUsed
-                case .orderedDescending, .orderedSame:
+                case .orderedDescending:
+                    mergedBundleID = existing.bundleID
+                    mergedLastUsed = existing.lastUsed
+                case .orderedSame:
+                    mergedBundleID = min(id, existing.bundleID)
                     mergedLastUsed = existing.lastUsed
                 }
                 var resolvedName = existing.name
@@ -182,14 +192,16 @@ public struct HaloEngine: Sendable {
                         resolvedNameDate = record.lastUsed
                     }
                 }
-                byID[id] = MergedEntry(
+                byID[key] = MergedEntry(
+                    bundleID: mergedBundleID,
                     name: resolvedName,
                     nameLastUsed: resolvedNameDate,
                     activations: mergedActivations,
                     lastUsed: mergedLastUsed
                 )
             } else {
-                byID[id] = MergedEntry(
+                byID[key] = MergedEntry(
+                    bundleID: id,
                     name: incomingName,
                     nameLastUsed: incomingName != nil ? record.lastUsed : nil,
                     activations: activations,
@@ -197,14 +209,15 @@ public struct HaloEngine: Sendable {
                 )
             }
         }
-        return byID.keys.sorted().compactMap { id in
-            guard let entry = byID[id] else { return nil }
-            return UsageRecord(
-                app: AppRef(bundleID: id, name: entry.name ?? id),
-                activations: entry.activations,
-                lastUsed: entry.lastUsed
-            )
-        }
+        return byID.values
+            .sorted { $0.bundleID < $1.bundleID }
+            .map { entry in
+                UsageRecord(
+                    app: AppRef(bundleID: entry.bundleID, name: entry.name ?? entry.bundleID),
+                    activations: entry.activations,
+                    lastUsed: entry.lastUsed
+                )
+            }
     }
 
     private func quotas(for remaining: Int) -> (mfu: Int, mru: Int) {

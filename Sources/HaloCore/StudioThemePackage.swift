@@ -174,7 +174,7 @@ public enum StudioThemePackage {
         for (index, rawBundleID) in apps.enumerated() {
             guard let rawBundleID,
                   let bundleID = StudioTheme.normalizedPetalKey(rawBundleID),
-                  let petal = valid.petals[bundleID],
+                  let petal = valid.petal(for: bundleID),
                   !petal.isDefault
             else { continue }
             exported.petals["slot-\(index)"] = petal

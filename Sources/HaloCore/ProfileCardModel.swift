@@ -645,6 +645,29 @@ public struct ProfileCardModel: Equatable, Sendable {
         self.footerTagline = footerTagline
     }
 
+    /// Resolves an explicit identity color override for `bundleID`, checking
+    /// exact trimmed key first and falling back deterministically to a
+    /// case-insensitive trimmed match (via `ProfileTransfer.canonicalFirstKeys`).
+    /// Returns `nil` when `bundleID` is blank or no override matches.
+    public static func resolvedIdentityOverride(
+        for bundleID: String,
+        in overrides: [String: IdentityColor]
+    ) -> IdentityColor? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let exact = overrides[trimmed] {
+            return exact
+        }
+        let targetKey = trimmed.lowercased()
+        for key in ProfileTransfer.canonicalFirstKeys(in: overrides) {
+            let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty, candidate.lowercased() == targetKey {
+                return overrides[key]
+            }
+        }
+        return nil
+    }
+
     /// Build a privacy-safe card model from a `BindingProfile`.
     ///
     /// - Parameters:
@@ -672,13 +695,13 @@ public struct ProfileCardModel: Equatable, Sendable {
                   let raw = profile.pinnedBundleIDs[index]
             else { return nil }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seenBundleIDs.insert(trimmed).inserted else { return nil }
+            guard !trimmed.isEmpty, seenBundleIDs.insert(trimmed.lowercased()).inserted else { return nil }
             return trimmed
         }
 
         let candidates: [IdentityColor?] = normalizedBundleIDs.map { bundleID in
             guard let bundleID else { return nil }
-            if let override = profile.identityOverrides[bundleID] {
+            if let override = Self.resolvedIdentityOverride(for: bundleID, in: profile.identityOverrides) {
                 return override.sanitized()
             }
             return extractedColorForBundleID(bundleID)?.sanitized()
@@ -742,10 +765,10 @@ public struct ProfileCardModel: Equatable, Sendable {
         let trimmedProfileName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedProfileName = trimmedProfileName.isEmpty ? "Default" : trimmedProfileName
 
-        let pinnedSet: Set<String> = Set(profile.pinnedBundleIDs.compactMap { raw in
+        let pinnedKeys: Set<String> = Set(profile.pinnedBundleIDs.compactMap { raw in
             guard let raw else { return nil }
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
+            return trimmed.isEmpty ? nil : trimmed.lowercased()
         })
 
         let liveSlots = Array(snapshot.slots.prefix(WheelSlotResolver.maxDynamicSlotCount))
@@ -764,7 +787,7 @@ public struct ProfileCardModel: Equatable, Sendable {
                 index: position,
                 displayName: sanitizeDisplayName(app.name, fallbackBundleID: bundleID),
                 identityColor: slot.hasCandidateColor ? slot.identityColor.sanitized() : nil,
-                isPinned: slot.isPinned && pinnedSet.contains(bundleID),
+                isPinned: slot.isPinned && pinnedKeys.contains(bundleID.lowercased()),
                 isEmpty: false
             )
         }

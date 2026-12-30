@@ -319,27 +319,31 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         var actionCountByBundleID: [String: Int] = [:]
         for (rawBundleID, boundActions) in actions {
             guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
-            actionCountByBundleID[bundleID, default: 0] += boundActions.count
+            actionCountByBundleID[bundleID.lowercased(), default: 0] += boundActions.count
         }
 
         let profiles = sourceProfiles.enumerated().map { index, profile -> SnapshotProfile in
             let normalizedPinned = profile.pinnedBundleIDs.map { $0.flatMap(normalizedBundleID) }
             let pinnedSlots = normalizedPinned.map { $0.map { tokenizer.token(for: $0) } }
-            let visiblePinnedSet = Set(normalizedPinned.compactMap { $0 })
+            let visiblePinnedSet = Set(normalizedPinned.compactMap { $0?.lowercased() })
             var seenOverflow: Set<String> = []
             var effectiveOverflow: [String] = []
             for rawBundleID in profile.overflowPinnedBundleIDs {
-                guard let bundleID = normalizedBundleID(rawBundleID),
-                      !visiblePinnedSet.contains(bundleID),
-                      seenOverflow.insert(bundleID).inserted
+                guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
+                let key = bundleID.lowercased()
+                guard !visiblePinnedSet.contains(key),
+                      seenOverflow.insert(key).inserted
                 else { continue }
                 effectiveOverflow.append(bundleID)
             }
             for bundleID in effectiveOverflow {
                 _ = tokenizer.token(for: bundleID)
             }
-            let referencedApps = visiblePinnedSet.union(effectiveOverflow)
+            let referencedApps = visiblePinnedSet.union(seenOverflow)
             let customActionCount = referencedApps.reduce(0) { $0 + (actionCountByBundleID[$1] ?? 0) }
+            let triggerAppCount = Set(profile.triggerBundleIDs.compactMap {
+                normalizedBundleID($0)?.lowercased()
+            }).count
             return SnapshotProfile(
                 label: anonymize ? "Profile \(index + 1)" : profile.name,
                 slotCount: profile.slotCount,
@@ -348,7 +352,7 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
                 displayTrigger: profile.displayTrigger,
                 pinnedSlots: pinnedSlots,
                 overflowPinCount: effectiveOverflow.count,
-                triggerAppCount: Set(profile.triggerBundleIDs.compactMap(normalizedBundleID)).count,
+                triggerAppCount: triggerAppCount,
                 customActionCount: customActionCount,
                 spatialMemoryMode: profile.isSpatialMemoryActive
             )
@@ -419,7 +423,7 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
     }
 
     private struct AggregatedUsage {
-        let bundleID: String
+        var bundleID: String
         var activations: Int
         var lastUsed: Date
     }
@@ -429,33 +433,40 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// Merges records sharing a bundle ID, skips blocklisted system processes
-    /// and non-positive activation records, then keeps the busiest
-    /// `usageEntryLimit` apps (ties: most recent first, then bundle ID).
+    /// Merges records sharing a bundle ID (case-insensitively), skips blocklisted
+    /// system processes (case-insensitively) and non-positive activation records,
+    /// then keeps the busiest `usageEntryLimit` apps (ties: most recent first,
+    /// then canonical bundle ID).
     private static func topUsage(
         _ records: [UsageRecord],
         blocklist: Set<String>
     ) -> [AggregatedUsage] {
+        let blocklistKeys = Set(blocklist.compactMap { normalizedBundleID($0)?.lowercased() })
         var byBundleID: [String: AggregatedUsage] = [:]
         for record in records {
             guard record.activations > 0,
-                  let bundleID = normalizedBundleID(record.app.bundleID),
-                  !blocklist.contains(bundleID)
+                  let bundleID = normalizedBundleID(record.app.bundleID)
             else { continue }
+            let key = bundleID.lowercased()
+            guard !blocklistKeys.contains(key) else { continue }
             let activations = record.activations
-            if var existing = byBundleID[bundleID] {
+            if var existing = byBundleID[key] {
                 let (sum, overflow) = existing.activations.addingReportingOverflow(activations)
                 existing.activations = overflow ? Int.max : sum
-                if record.lastUsed.timeIntervalSinceReferenceDate.isFinite {
-                    if existing.lastUsed.timeIntervalSinceReferenceDate.isFinite {
-                        existing.lastUsed = max(existing.lastUsed, record.lastUsed)
-                    } else {
-                        existing.lastUsed = record.lastUsed
+                switch HaloEngine.compareDatesDescending(record.lastUsed, existing.lastUsed) {
+                case .orderedAscending:
+                    existing.bundleID = bundleID
+                    existing.lastUsed = record.lastUsed
+                case .orderedDescending:
+                    break
+                case .orderedSame:
+                    if bundleID < existing.bundleID {
+                        existing.bundleID = bundleID
                     }
                 }
-                byBundleID[bundleID] = existing
+                byBundleID[key] = existing
             } else {
-                byBundleID[bundleID] = AggregatedUsage(
+                byBundleID[key] = AggregatedUsage(
                     bundleID: bundleID,
                     activations: activations,
                     lastUsed: record.lastUsed
@@ -464,11 +475,11 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         }
         let sorted = byBundleID.values.sorted { lhs, rhs in
             if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
-            let lhsFinite = lhs.lastUsed.timeIntervalSinceReferenceDate.isFinite
-            let rhsFinite = rhs.lastUsed.timeIntervalSinceReferenceDate.isFinite
-            if lhsFinite != rhsFinite { return lhsFinite }
-            if lhsFinite, lhs.lastUsed != rhs.lastUsed { return lhs.lastUsed > rhs.lastUsed }
-            return lhs.bundleID < rhs.bundleID
+            switch HaloEngine.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
+            case .orderedAscending: return true
+            case .orderedDescending: return false
+            case .orderedSame: return lhs.bundleID < rhs.bundleID
+            }
         }
         return Array(sorted.prefix(usageEntryLimit))
     }
@@ -483,10 +494,11 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
 
         mutating func token(for bundleID: String) -> String {
             guard anonymize else { return bundleID }
-            if let existing = tokens[bundleID] { return existing }
+            let key = bundleID.lowercased()
+            if let existing = tokens[key] { return existing }
             let next = tokens.count + 1
             let token = next < 10 ? "app-0\(next)" : "app-\(next)"
-            tokens[bundleID] = token
+            tokens[key] = token
             return token
         }
     }

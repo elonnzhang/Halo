@@ -533,6 +533,25 @@ struct HoneycombLensView: View {
         return (pillRect, textRect)
     }
 
+    /// Returns the normalized, lowercased set of pinned bundle ID keys for the
+    /// active profile. Always returns `[]` when `slotSource == .runningDockApps`
+    /// because pins are inactive in Running Dock Apps mode.
+    internal static func normalizedPinnedBundleIDKeys(
+        slotSource: ProfileSlotSource,
+        pinnedBundleIDs: [String?],
+        overflowPinnedBundleIDs: [String]
+    ) -> Set<String> {
+        guard slotSource == .usageAndPins else { return [] }
+        var pinned = Set<String>()
+        for raw in pinnedBundleIDs.compactMap({ $0 }) + overflowPinnedBundleIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                pinned.insert(trimmed.lowercased())
+            }
+        }
+        return pinned
+    }
+
     /// Formats the VoiceOver accessibility value for the selected icon on the
     /// ALL honeycomb canvas, combining the app name with localized Running and
     /// Pinned statuses via `HoneycombGridView.selectionAccessibilityValue`.
@@ -546,6 +565,24 @@ struct HoneycombLensView: View {
             isPinned: isPinned
         )
         return status.isEmpty ? appName : "\(appName), \(status)"
+    }
+
+    /// Formats the VoiceOver accessibility value for the selected icon on the
+    /// ALL honeycomb canvas by checking `bundleID` case-insensitively against
+    /// `activePinnedBundleIDKeys`.
+    internal static func canvasAccessibilityValue(
+        appName: String,
+        bundleID: String,
+        isRunning: Bool,
+        activePinnedBundleIDKeys: Set<String>
+    ) -> String {
+        let trimmedID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPinned = !trimmedID.isEmpty && activePinnedBundleIDKeys.contains(trimmedID.lowercased())
+        return canvasAccessibilityValue(
+            appName: appName,
+            isRunning: isRunning,
+            isPinned: isPinned
+        )
     }
 
     /// Returns `false` when the ALL honeycomb has zero filtered apps due to an
@@ -673,15 +710,11 @@ struct HoneycombLensView: View {
     }
 
     private var activePinnedBundleIDs: Set<String> {
-        guard prefs.slotSource == .usageAndPins else { return [] }
-        var pinned = Set<String>()
-        for raw in prefs.pinnedBundleIDs.compactMap({ $0 }) + prefs.overflowPinnedBundleIDs {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                pinned.insert(trimmed)
-            }
-        }
-        return pinned
+        Self.normalizedPinnedBundleIDKeys(
+            slotSource: prefs.slotSource,
+            pinnedBundleIDs: prefs.pinnedBundleIDs,
+            overflowPinnedBundleIDs: prefs.overflowPinnedBundleIDs
+        )
     }
 
     init(
@@ -1086,13 +1119,12 @@ private struct HoneycombLensCanvas: View {
               let selected = gridState.app(forBundleID: selectedID)
         else { return Text(verbatim: "") }
         let isRunning = gridState.runningBundleIDs.contains(selected.bundleID)
-        let trimmedID = selected.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isPinned = !trimmedID.isEmpty && activePinnedBundleIDs.contains(trimmedID)
         return Text(
             verbatim: HoneycombLensView.canvasAccessibilityValue(
                 appName: selected.name,
+                bundleID: selected.bundleID,
                 isRunning: isRunning,
-                isPinned: isPinned
+                activePinnedBundleIDKeys: activePinnedBundleIDs
             )
         )
     }
