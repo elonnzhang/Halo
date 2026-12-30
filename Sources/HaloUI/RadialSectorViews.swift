@@ -500,30 +500,25 @@ extension RadialView {
             radius: effectiveIconRadius
         )
 
-        let hintRadius: CGFloat
-        if layout.isMultiRing, let ring {
-            let outerBandHint = ring.outerRadius - 6
-            let iconOuterHint = effectiveIconRadius + effectiveIconSize / 2 + 6
-            hintRadius = min(outerBandHint, max(iconOuterHint, outerBandHint - 2))
-        } else {
-            // Digit-key hint (1–9 0 − =) sits on the wheel's OUTER rim — a single
-            // uniform ring of labels well past the icons. Anchored to
-            // `visibleOuterRadius` (where the disc's soft-edge alpha starts
-            // feathering) so the labels track the rim if the user resizes the
-            // wheel. Floor at iconRadius + half icon + 10 protects against
-            // pathological tuning (huge icons + small wheel) collapsing the label
-            // ring into the icons.
-            let rimRadius = HaloUI.Geometry.visibleOuterRadius - 10
-            let hintFloor = HaloUI.Geometry.iconRadius
-                + HaloUI.Geometry.iconSize / 2
-                + 10
-            hintRadius = max(rimRadius, hintFloor)
-        }
-        let hintCenter = RadialGeometry.center(
-            of: localIndex,
-            sectorCount: ringSectorCount,
-            radius: hintRadius
+        // Digit-key hint (1–9 0 − =) sits on the wheel's OUTER rim in
+        // single-ring wheels — anchored to `visibleOuterRadius` with a floor
+        // past the icon radius. Multi-ring wheels delegate to
+        // `RadialView.keyHintPlacement` so compact badges stay inside their
+        // concentric band and shift onto the clockwise outer shoulder whenever
+        // the radial midline would overlap the drawn icon box.
+        let rimRadius = HaloUI.Geometry.visibleOuterRadius - 10
+        let hintFloor = HaloUI.Geometry.iconRadius
+            + HaloUI.Geometry.iconSize / 2
+            + 10
+        let hintPlacement = Self.keyHintPlacement(
+            forSlot: slot.id,
+            layout: layout,
+            center: .zero,
+            highContrast: isHighContrast,
+            singleRingRimRadius: rimRadius,
+            singleRingHintFloor: hintFloor
         )
+        let hintCenter = hintPlacement.center
 
         let dotRadius: CGFloat
         if layout.isMultiRing, let ring {
@@ -622,6 +617,7 @@ extension RadialView {
                     accent: accent,
                     large: prefs.effectiveLargeSlotNumbers && !layout.isMultiRing,
                     highContrast: isHighContrast,
+                    compact: hintPlacement.compactBadge,
                     reduceTransparency: isReduceTransparency
                 )
                 .offset(x: hintCenter.x, y: -hintCenter.y)
@@ -1256,6 +1252,200 @@ extension RadialView {
         identityColor.prefersLightForeground
     }
 
+    public struct KeyHintPlacement: Equatable, Sendable {
+        public let center: CGPoint
+        public let compactBadge: Bool
+        public let badgeRadius: CGFloat
+
+        public init(center: CGPoint, compactBadge: Bool, badgeRadius: CGFloat) {
+            self.center = center
+            self.compactBadge = compactBadge
+            self.badgeRadius = badgeRadius
+        }
+    }
+
+    /// Pure geometry placement for a slot's digit-key hint (`1–9 0 − =`) in
+    /// math coordinates (centered at `center`, y-up).
+    ///
+    /// - Single-ring (`!layout.isMultiRing`) preserves exact legacy rim
+    ///   placement (`max(singleRingRimRadius, singleRingHintFloor)` along the
+    ///   slot centerline, `compactBadge = false`).
+    /// - Multi-ring (`layout.isMultiRing`) uses a compact badge clamped inside
+    ///   `[ring.innerRadius + 1, ring.outerRadius - 1]` and searches clockwise
+    ///   outer-shoulder positions inside the same sector wedge whenever the
+    ///   radial centerline would encroach on the drawn icon box
+    ///   (`max(14, ring.iconSize - 6)`).
+    nonisolated public static func keyHintPlacement(
+        forSlot slotIndex: Int,
+        layout: RadialRingLayout,
+        center: CGPoint = .zero,
+        highContrast: Bool,
+        singleRingRimRadius: CGFloat,
+        singleRingHintFloor: CGFloat
+    ) -> KeyHintPlacement {
+        let safeCenter = CGPoint(
+            x: center.x.isFinite ? center.x : 0,
+            y: center.y.isFinite ? center.y : 0
+        )
+        let isMultiRing = layout.isMultiRing
+        let hintHalf: CGFloat = isMultiRing
+            ? (highContrast ? 8.0 : 6.0)
+            : (highContrast ? 10.0 : 6.0)
+
+        guard let ring = layout.ring(forSlot: slotIndex),
+              ring.count > 0 else {
+            return KeyHintPlacement(
+                center: safeCenter,
+                compactBadge: isMultiRing,
+                badgeRadius: hintHalf
+            )
+        }
+
+        let slotAngle = layout.bearingRadians(forSlot: slotIndex)
+        guard slotAngle.isFinite else {
+            return KeyHintPlacement(
+                center: safeCenter,
+                compactBadge: isMultiRing,
+                badgeRadius: hintHalf
+            )
+        }
+
+        if !isMultiRing {
+            let safeRim: CGFloat = (singleRingRimRadius.isFinite && singleRingRimRadius >= 0)
+                ? singleRingRimRadius
+                : 0
+            let safeFloor: CGFloat = (singleRingHintFloor.isFinite && singleRingHintFloor >= 0)
+                ? singleRingHintFloor
+                : 0
+            let hintRadius = max(safeRim, safeFloor)
+            let x = safeCenter.x + CGFloat(cos(slotAngle) * Double(hintRadius))
+            let y = safeCenter.y + CGFloat(sin(slotAngle) * Double(hintRadius))
+            let resolved = (x.isFinite && y.isFinite) ? CGPoint(x: x, y: y) : safeCenter
+            return KeyHintPlacement(
+                center: resolved,
+                compactBadge: false,
+                badgeRadius: hintHalf
+            )
+        }
+
+        guard ring.innerRadius.isFinite,
+              ring.outerRadius.isFinite,
+              ring.iconRadius.isFinite,
+              ring.iconSize.isFinite,
+              ring.innerRadius >= 0,
+              ring.outerRadius > ring.innerRadius else {
+            return KeyHintPlacement(
+                center: safeCenter,
+                compactBadge: true,
+                badgeRadius: hintHalf
+            )
+        }
+
+        let halfSlice = Double.pi / Double(max(1, ring.count))
+        let iconHalf = max(14.0, ring.iconSize - 6.0) * 0.5
+        let iconCenter = CGPoint(
+            x: safeCenter.x + CGFloat(cos(slotAngle) * Double(ring.iconRadius)),
+            y: safeCenter.y + CGFloat(sin(slotAngle) * Double(ring.iconRadius))
+        )
+        guard iconCenter.x.isFinite, iconCenter.y.isFinite else {
+            return KeyHintPlacement(
+                center: safeCenter,
+                compactBadge: true,
+                badgeRadius: hintHalf
+            )
+        }
+
+        let bandPadding: CGFloat = 1.0
+        let rawMinR = ring.innerRadius + hintHalf + bandPadding
+        let rawMaxR = ring.outerRadius - hintHalf - bandPadding
+        let minR: CGFloat
+        let maxR: CGFloat
+        if rawMinR <= rawMaxR {
+            minR = rawMinR
+            maxR = rawMaxR
+        } else {
+            let midR = (ring.innerRadius + ring.outerRadius) * 0.5
+            minR = midR
+            maxR = midR
+        }
+
+        func point(radius: CGFloat, angle: Double) -> CGPoint {
+            let x = safeCenter.x + CGFloat(cos(angle) * Double(radius))
+            let y = safeCenter.y + CGFloat(sin(angle) * Double(radius))
+            return (x.isFinite && y.isFinite) ? CGPoint(x: x, y: y) : safeCenter
+        }
+
+        func clearance(at candidate: CGPoint) -> CGFloat {
+            let dx = abs(candidate.x - iconCenter.x) - iconHalf
+            let dy = abs(candidate.y - iconCenter.y) - iconHalf
+            let boxDistance: CGFloat
+            if dx > 0 || dy > 0 {
+                boxDistance = hypot(max(dx, 0), max(dy, 0))
+            } else {
+                boxDistance = max(dx, dy)
+            }
+            return boxDistance - hintHalf
+        }
+
+        // Candidate 1: preferred radial midline at the outer band ceiling.
+        let midlineCandidate = point(radius: maxR, angle: slotAngle)
+        let midlineClearance = clearance(at: midlineCandidate)
+        if midlineClearance >= 1.5 {
+            return KeyHintPlacement(
+                center: midlineCandidate,
+                compactBadge: true,
+                badgeRadius: hintHalf
+            )
+        }
+
+        // Candidate 2+: search outer-shoulder positions inside the same sector
+        // wedge across 5 radii from `maxR` down to `minR`, trying clockwise
+        // offsets first and counter-clockwise as fallback.
+        let radiusSteps = 5
+        let angleSteps = 8
+        let wedgePadding: CGFloat = 1.5
+        let preferredClearance: CGFloat = 2.0
+
+        var bestPoint = midlineCandidate
+        var bestClearance = midlineClearance
+
+        for rIdx in 0..<radiusSteps {
+            let fraction = CGFloat(rIdx) / CGFloat(radiusSteps - 1)
+            let r = maxR - (maxR - minR) * fraction
+            guard r.isFinite, r > 0 else { continue }
+
+            let sinRatio = Double(hintHalf + wedgePadding) / Double(r)
+            guard sinRatio.isFinite, sinRatio < 1.0 else { continue }
+            let maxDelta = halfSlice - asin(sinRatio)
+            guard maxDelta > 0 else { continue }
+
+            for direction in [-1.0, 1.0] {
+                for aStep in 1...angleSteps {
+                    let delta = maxDelta * (Double(aStep) / Double(angleSteps))
+                    let candidate = point(radius: r, angle: slotAngle + direction * delta)
+                    let candidateClearance = clearance(at: candidate)
+                    if candidateClearance > bestClearance {
+                        bestClearance = candidateClearance
+                        bestPoint = candidate
+                    }
+                    if candidateClearance >= preferredClearance {
+                        return KeyHintPlacement(
+                            center: candidate,
+                            compactBadge: true,
+                            badgeRadius: hintHalf
+                        )
+                    }
+                }
+            }
+        }
+
+        return KeyHintPlacement(
+            center: bestPoint,
+            compactBadge: true,
+            badgeRadius: hintHalf
+        )
+    }
+
     internal struct EmptySlotAccessibility: Equatable {
         let labelKey: String
         let allowsActivate: Bool
@@ -1479,6 +1669,7 @@ private struct KeyHint: View {
     let accent: Color
     let large: Bool
     let highContrast: Bool
+    var compact: Bool = false
     var reduceTransparency: Bool? = nil
 
     @Environment(\.colorScheme) private var colorScheme
@@ -1493,17 +1684,20 @@ private struct KeyHint: View {
             reduceTransparency: effectiveRT
         )
         let emphasized = large || highContrast
+        let compactEmphasized = compact && highContrast && !large
+        let fontSize: CGFloat = large ? 13 : (compactEmphasized ? 10.5 : (highContrast ? 11.5 : 10))
+        let badgeSide: CGFloat? = emphasized ? (compactEmphasized ? 16 : 20) : nil
         let glowOpacity = RadialView.keyHintGlowOpacity(
             isActive: isActive,
             reduceTransparency: effectiveRT
         )
         return Text(glyph)
-            .font(.system(size: large ? 13 : (highContrast ? 11.5 : 10),
+            .font(.system(size: fontSize,
                           weight: emphasized ? .bold : .semibold,
                           design: .rounded).monospacedDigit())
             .tracking(0.3)
             .foregroundStyle(isActive ? chrome.keyHintActive : chrome.keyHintIdle)
-            .frame(minWidth: emphasized ? 20 : nil, minHeight: emphasized ? 20 : nil)
+            .frame(minWidth: badgeSide, minHeight: badgeSide)
             .background {
                 if emphasized {
                     Circle()

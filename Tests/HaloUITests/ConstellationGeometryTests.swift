@@ -530,4 +530,199 @@ final class ConstellationGeometryTests: XCTestCase {
             )
         }
     }
+
+    // MARK: Crowded multi-ring orbit fitting
+
+    func testCrowdedSlottedOrbits13To24HaveZeroOverlapAcrossRealisticStages() {
+        let stageSizes: [CGSize] = [
+            CGSize(width: 560, height: 158),
+            CGSize(width: 574, height: 172),
+            CGSize(width: 640, height: 170),
+            CGSize(width: 760, height: 170),
+        ]
+
+        for size in stageSizes {
+            for slottedCount in 13...24 {
+                // Descending scores (with and without runner-ups filling up to 24).
+                let descendingSlotted = (0..<slottedCount).map { i in
+                    let score = 1.0 - Double(i) / Double(max(1, slottedCount - 1)) * 0.9
+                    return slot(i, score: score, activations: 100 - i * 3)
+                }
+                let runnerUpCount = max(0, ConstellationGeometry.maxNodes - slottedCount)
+                let runnerUps = (0..<runnerUpCount).map { i in
+                    runnerUp("ru\(i)", activations: 15 - i, score: 0.35 - Double(i) * 0.02)
+                }
+
+                // Equal high scores (worst-case max radii).
+                let equalHighSlotted = (0..<slottedCount).map { i in
+                    slot(i, score: 1.0, activations: 50)
+                }
+
+                for (label, inputs) in [
+                    ("descending-only", descendingSlotted),
+                    ("descending-mixed", descendingSlotted + runnerUps),
+                    ("equal-high-only", equalHighSlotted),
+                    ("equal-high-mixed", equalHighSlotted + runnerUps),
+                ] {
+                    let result = ConstellationGeometry.layout(nodes: inputs, in: size)
+                    let ctx = "size=\(Int(size.width))x\(Int(size.height)) slotted=\(slottedCount) case=\(label)"
+                    XCTAssertEqual(result.count, min(ConstellationGeometry.maxNodes, inputs.count), ctx)
+                    assertInsideCanvas(result, size)
+
+                    for i in result.indices {
+                        XCTAssertGreaterThan(result[i].radius, 0, ctx)
+                        for j in result.indices where j > i {
+                            let a = result[i], b = result[j]
+                            let d = hypot(a.center.x - b.center.x, a.center.y - b.center.y)
+                            XCTAssertGreaterThanOrEqual(
+                                d,
+                                a.radius + b.radius - 0.001,
+                                "\(a.id) overlaps \(b.id) (\(d) < \(a.radius + b.radius)) in \(ctx)"
+                            )
+                        }
+                    }
+
+                    // Same-orbit radii strictly preserve score monotonicity.
+                    for orbit in [0, 1] {
+                        let orbitNodes = result.filter { $0.orbit == orbit }
+                            .sorted { $0.input.normalizedScore < $1.input.normalizedScore }
+                        for (lhs, rhs) in zip(orbitNodes, orbitNodes.dropFirst()) {
+                            if lhs.input.normalizedScore < rhs.input.normalizedScore {
+                                XCTAssertLessThan(lhs.radius, rhs.radius, "Monotonicity broken in \(ctx) orbit=\(orbit)")
+                            } else {
+                                XCTAssertEqual(lhs.radius, rhs.radius, accuracy: 1e-6, "Equal score radii diverged in \(ctx) orbit=\(orbit)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testStandardOneToTwelveSlotLayoutsRemainBitIdentical() {
+        // Canonical non-overlapping wheel counts (including 8-slot and 12-slot
+        // standard mixed layouts) remain 100% bit-identical with unscaled radii.
+        for slotCount in [1, 2, 3, 4, 5, 7, 8, 9, 12] {
+            let runnerUpCount = min(12, ConstellationGeometry.maxNodes - slotCount)
+            let inputs = mixedInputs(slots: slotCount, runnerUps: runnerUpCount)
+            let result = ConstellationGeometry.layout(nodes: inputs, in: canvas)
+            let inner = result.filter { $0.orbit == 0 }
+            let outer = result.filter { $0.orbit == 1 }
+
+            XCTAssertEqual(inner.count, slotCount)
+            XCTAssertEqual(outer.count, runnerUpCount)
+            assertNoOverlap(result)
+
+            for node in result {
+                XCTAssertEqual(
+                    node.radius,
+                    ConstellationGeometry.nodeRadius(for: node.input.normalizedScore),
+                    "Unexpected radius scaling for slotCount=\(slotCount), node=\(node.id)"
+                )
+            }
+            XCTAssertEqual(
+                ConstellationGeometry.fitOrbitRadii(inner, in: canvas),
+                inner,
+                "fitOrbitRadii mutated uncrowded inner orbit for slotCount=\(slotCount)"
+            )
+            XCTAssertEqual(
+                ConstellationGeometry.fitOrbitRadii(outer, avoiding: inner, in: canvas),
+                outer,
+                "fitOrbitRadii mutated uncrowded outer orbit for slotCount=\(slotCount)"
+            )
+        }
+
+        // All 1...12 mixed layouts have zero overlap (including tip-straddling
+        // counts 6, 10, 11 where high-score nodes previously overlapped at the
+        // inner ellipse ends), and any uncrowded 1...12 layout is bit-identical.
+        for slotCount in 1...12 {
+            let runnerUpCount = min(12, ConstellationGeometry.maxNodes - slotCount)
+            let highScoreResult = ConstellationGeometry.layout(
+                nodes: mixedInputs(slots: slotCount, runnerUps: runnerUpCount),
+                in: canvas
+            )
+            assertInsideCanvas(highScoreResult, canvas)
+            assertNoOverlap(highScoreResult)
+
+            let moderateSlots = (0..<slotCount).map { slot($0, score: 0.4 - Double($0) * 0.03, activations: 20 - $0) }
+            let moderateRunnerUps = (0..<runnerUpCount).map { runnerUp("m\($0)", activations: 12 - $0, score: 0.25 - Double($0) * 0.015) }
+            let moderateResult = ConstellationGeometry.layout(nodes: moderateSlots + moderateRunnerUps, in: canvas)
+            assertNoOverlap(moderateResult)
+            for node in moderateResult {
+                XCTAssertEqual(
+                    node.radius,
+                    ConstellationGeometry.nodeRadius(for: node.input.normalizedScore),
+                    "Unexpected radius scaling on uncrowded moderate layout for slotCount=\(slotCount)"
+                )
+            }
+        }
+    }
+
+    func testDenseAllRunnerUpOuterOrbit16To24HasZeroOverlapAndPreservesMonotonicity() {
+        let stageSizes: [CGSize] = [
+            CGSize(width: 560, height: 158),
+            CGSize(width: 574, height: 172),
+            CGSize(width: 640, height: 170),
+            CGSize(width: 760, height: 170),
+        ]
+
+        for size in stageSizes {
+            for count in 16...24 {
+                let descending = (0..<count).map { i in
+                    let score = 1.0 - Double(i) / Double(count) * 0.85
+                    return runnerUp("dense\(i)", activations: 60 - i, score: score)
+                }
+                let equalHigh = (0..<count).map { i in
+                    runnerUp("eq\(i)", activations: 50, score: 1.0)
+                }
+
+                for (label, inputs) in [("descending", descending), ("equal-high", equalHigh)] {
+                    let result = ConstellationGeometry.layout(nodes: inputs, in: size)
+                    let ctx = "size=\(Int(size.width))x\(Int(size.height)) runnerUps=\(count) case=\(label)"
+                    XCTAssertEqual(result.count, count, ctx)
+                    XCTAssertTrue(result.allSatisfy { $0.orbit == 1 }, ctx)
+                    assertInsideCanvas(result, size)
+
+                    for i in result.indices {
+                        XCTAssertGreaterThan(result[i].radius, 0, ctx)
+                        for j in result.indices where j > i {
+                            let a = result[i], b = result[j]
+                            let d = hypot(a.center.x - b.center.x, a.center.y - b.center.y)
+                            XCTAssertGreaterThanOrEqual(
+                                d,
+                                a.radius + b.radius - 0.001,
+                                "\(a.id) overlaps \(b.id) in \(ctx)"
+                            )
+                        }
+                    }
+
+                    let byScore = result.sorted { $0.input.normalizedScore < $1.input.normalizedScore }
+                    for (lhs, rhs) in zip(byScore, byScore.dropFirst()) where lhs.input.normalizedScore < rhs.input.normalizedScore {
+                        XCTAssertLessThan(lhs.radius, rhs.radius, "Monotonicity broken in \(ctx)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testExtremeTinyCanvasesReturnFinitePositiveRadiiWithoutCrashing() {
+        let tinySizes = [CGSize(width: 30, height: 30), CGSize(width: 80, height: 60)]
+        let scenarios: [[ConstellationNodeInput]] = [
+            mixedInputs(slots: 12, runnerUps: 12),
+            (0..<24).map { slot($0, score: 1.0, activations: 20) },
+            (0..<24).map { runnerUp("tiny\($0)", activations: 30 - $0, score: 1.0) },
+        ]
+        for size in tinySizes {
+            for inputs in scenarios {
+                let result = ConstellationGeometry.layout(nodes: inputs, in: size)
+                XCTAssertEqual(result.count, 24)
+                for node in result {
+                    XCTAssertTrue(node.center.x.isFinite && node.center.y.isFinite)
+                    XCTAssertTrue(node.radius.isFinite)
+                    XCTAssertGreaterThan(node.radius, 0)
+                    XCTAssertLessThanOrEqual(node.radius, ConstellationGeometry.maxNodeRadius)
+                }
+            }
+        }
+    }
 }

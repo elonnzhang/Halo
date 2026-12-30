@@ -438,12 +438,11 @@ public struct ProfileCardModel: Equatable, Sendable {
             let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 let candidate = stripPathAndAppExtension(trimmed)
-                if !candidate.isEmpty,
-                   candidate != trimmedBundleID,
-                   !looksLikeReverseDNS(candidate) {
-                    return candidate
-                }
-                if !candidate.isEmpty && looksLikeReverseDNS(candidate) {
+                let isEchoedBundleID = candidate.caseInsensitiveCompare(trimmedBundleID) == .orderedSame
+                if !candidate.isEmpty, !isEchoedBundleID {
+                    if !looksLikeReverseDNS(candidate) {
+                        return candidate
+                    }
                     return lastReverseDNSComponent(from: candidate)
                 }
             }
@@ -479,10 +478,19 @@ public struct ProfileCardModel: Equatable, Sendable {
 
         let first = String(parts[0])
         if parts.count >= 3 {
-            return first.first.map { $0.isASCII && $0.isLowercase } == true
+            let isLowercaseFirstSegment = first.first.map { $0.isASCII && $0.isLowercase } == true
                 && first.allSatisfy { ch in
                     ch.isASCII && (ch.isLowercase || ch.isNumber || ch == "-")
                 }
+            if isLowercaseFirstSegment {
+                return true
+            }
+            let allValidIdentifierSegments = parts.allSatisfy { segment in
+                segment.allSatisfy { ch in
+                    ch.isASCII && (ch.isLetter || ch.isNumber || ch == "-" || ch == "_")
+                }
+            }
+            return allValidIdentifierSegments && commonReverseDNSTLDs.contains(first.lowercased())
         }
         return first.allSatisfy { $0.isASCII && $0.isLowercase } && commonReverseDNSTLDs.contains(first)
     }

@@ -511,7 +511,16 @@ struct StudioInspector: View {
         case .transparent:
             Image(systemName: "square.dashed").font(.title2)
         case .dim:
-            Color.black.opacity(theme.dim).overlay { Image(systemName: "moon.fill").foregroundStyle(.white) }
+            let preview = StudioInspectorChromePolicy.dimBackdropPreview(
+                dim: theme.dim,
+                isDark: colorScheme == .dark,
+                highContrast: colorSchemeContrast == .increased,
+                reduceTransparency: reduceTransparency
+            )
+            (preview.usesOpaquePlate
+                ? Color(.sRGB, white: preview.plateWhite, opacity: 1.0)
+                : Color.black.opacity(preview.scrimOpacity))
+                .overlay { Image(systemName: "moon.fill").foregroundStyle(.white) }
         case .blur:
             Image(systemName: backdropBlurSymbolName).font(.title2)
         case .image where model.artwork.image == nil:

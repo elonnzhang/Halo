@@ -84,6 +84,8 @@ public enum ConstellationGeometry {
     static let innerOrbitScale = CGSize(width: 0.55, height: 0.42)
     /// Minimum clear gap wanted between two neighbouring node edges.
     static let neighborGap: CGFloat = 2
+    /// Positive floor for uniform orbit radius scaling on degenerate tiny canvases.
+    private static let minOrbitRadiusScale: CGFloat = 0.1
     private static let arcSamples = 360
 
     // MARK: Radius
@@ -170,9 +172,11 @@ public enum ConstellationGeometry {
         let axes = orbitAxes(in: size)
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
 
-        let inner = place(innerNodes, orbit: 0, axes: axes.inner, center: center, phase: 0, size: size)
+        var inner = place(innerNodes, orbit: 0, axes: axes.inner, center: center, phase: 0, size: size)
+        inner = fitOrbitRadii(inner, in: size)
         var outer = place(outerNodes, orbit: 1, axes: axes.outer, center: center, phase: 0.5, size: size)
         outer = relaxOuter(outer, avoiding: inner, axes: axes.outer, center: center, size: size)
+        outer = fitOrbitRadii(outer, avoiding: inner, in: size)
         return inner + outer
     }
 
@@ -276,6 +280,89 @@ public enum ConstellationGeometry {
             }
         }
         return placed
+    }
+
+    /// Uniformly scales down an orbit's node radii only when at least one pair
+    /// actually overlaps (`d < r_a + r_b`, or crowds an already-fitted fixed
+    /// inner node with `d < r_node + r_fixed`). Uncrowded non-overlapping
+    /// orbits return unchanged (bit-identical); overlapping orbits scale down
+    /// to clear `neighborGap` while preserving strict score→radius monotonicity
+    /// and keeping every center clamped inside `size`.
+    internal static func fitOrbitRadii(
+        _ nodes: [ConstellationNodeLayout],
+        avoiding fixed: [ConstellationNodeLayout] = [],
+        in size: CGSize
+    ) -> [ConstellationNodeLayout] {
+        guard !nodes.isEmpty else { return nodes }
+        if nodes.count < 2 && fixed.isEmpty { return nodes }
+
+        var hasOverlap = false
+        var scale: CGFloat = 1
+
+        if nodes.count >= 2 {
+            for i in 0..<(nodes.count - 1) {
+                let a = nodes[i]
+                for j in (i + 1)..<nodes.count {
+                    let b = nodes[j]
+                    let d = hypot(a.center.x - b.center.x, a.center.y - b.center.y)
+                    guard d.isFinite else { continue }
+                    let rSum = a.radius + b.radius
+                    guard rSum > 0 else { continue }
+                    if d < rSum {
+                        hasOverlap = true
+                    }
+                    let needed = rSum + neighborGap
+                    if d < needed {
+                        let pairScale: CGFloat
+                        if d > neighborGap {
+                            pairScale = (d - neighborGap) / rSum
+                        } else if d > 0 {
+                            pairScale = d / rSum
+                        } else {
+                            pairScale = 0
+                        }
+                        scale = min(scale, pairScale)
+                    }
+                }
+            }
+        }
+
+        if !fixed.isEmpty {
+            for node in nodes where node.radius > 0 {
+                for other in fixed {
+                    let d = hypot(node.center.x - other.center.x, node.center.y - other.center.y)
+                    guard d.isFinite else { continue }
+                    if d < node.radius + other.radius {
+                        hasOverlap = true
+                    }
+                    let needed = node.radius + other.radius + neighborGap
+                    if d < needed {
+                        let pairScale: CGFloat
+                        if d > other.radius + neighborGap {
+                            pairScale = (d - other.radius - neighborGap) / node.radius
+                        } else if d > other.radius {
+                            pairScale = (d - other.radius) / node.radius
+                        } else {
+                            pairScale = 0
+                        }
+                        scale = min(scale, pairScale)
+                    }
+                }
+            }
+        }
+
+        guard hasOverlap else { return nodes }
+
+        let clampedScale = max(minOrbitRadiusScale, min(1, scale))
+        return nodes.map { node in
+            let scaledRadius = node.radius * clampedScale
+            return ConstellationNodeLayout(
+                input: node.input,
+                center: clamp(node.center, radius: scaledRadius, in: size),
+                radius: scaledRadius,
+                orbit: node.orbit
+            )
+        }
     }
 
     private static func overlaps(_ node: ConstellationNodeLayout, _ others: [ConstellationNodeLayout]) -> Bool {

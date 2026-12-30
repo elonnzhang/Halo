@@ -388,6 +388,76 @@ final class ProfileCardModelTests: XCTestCase {
         )
     }
 
+    func test_sanitizeDisplayName_stripsCaseVariantBundleIDEchoesAndCapitalizedReverseDNS() {
+        // Case-variant bundle ID echoes fall back to the canonical bundle ID trailing component.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("COM.APPLE.SAFARI", fallbackBundleID: "com.apple.Safari"),
+            "Safari"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Com.Spotify", fallbackBundleID: "com.Spotify"),
+            "Spotify"
+        )
+
+        // Capitalized and mixed-case 3+ segment reverse-DNS strings with common TLDs are stripped.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(
+                "Com.Company.InternalTool",
+                fallbackBundleID: "com.other.App"
+            ),
+            "InternalTool"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(
+                "ORG.EXAMPLE.MYAPP",
+                fallbackBundleID: "com.other.App"
+            ),
+            "MYAPP"
+        )
+        // Reverse-DNS ending in `.App` keeps `"App"` instead of stripping `.App` as a file extension.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(
+                "Com.Company.App",
+                fallbackBundleID: "com.other.Client"
+            ),
+            "App"
+        )
+        // Ordinary `.app` filename still strips its extension cleanly.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName(
+                "Studio.app",
+                fallbackBundleID: "com.example.Studio"
+            ),
+            "Studio"
+        )
+
+        // Zero regression on 2-segment capitalized brand names and numeric dotted names.
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Studio.fm", fallbackBundleID: "fm.studio.Desktop"),
+            "Studio.fm"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Design.io", fallbackBundleID: "io.design.App"),
+            "Design.io"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Cloud.co", fallbackBundleID: "co.cloud.Client"),
+            "Cloud.co"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("App.dev", fallbackBundleID: "dev.app.Client"),
+            "App.dev"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("Dev.to", fallbackBundleID: "to.dev.Reader"),
+            "Dev.to"
+        )
+        XCTAssertEqual(
+            ProfileCardModel.sanitizeDisplayName("1.1.1.1", fallbackBundleID: "com.cloudflare.1dot1dot1dot1.macos"),
+            "1.1.1.1"
+        )
+    }
+
     func test_build_neverLeaksRawBundleIDIntoSlotDisplayNames() throws {
         let profile = BindingProfile(
             name: "Work",

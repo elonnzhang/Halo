@@ -118,6 +118,52 @@ public struct StudioInspectorChromePolicy: Equatable, Sendable {
         }
     }
 
+    /// Fill tokens for the Backdrop `.dim` selector thumbnail so its white
+    /// `moon.fill` glyph meets WCAG-AAA contrast across Light/Dark,
+    /// standard/Increased Contrast, and standard/Reduce Transparency modes
+    /// while still darkening smoothly across the Dimming slider range (`0...0.85`).
+    public struct DimBackdropPreviewStyle: Equatable, Sendable {
+        public let usesOpaquePlate: Bool
+        public let plateWhite: Double
+        /// Translucent black scrim opacity when `usesOpaquePlate == false`.
+        /// Set to `1.0` (unused by the opaque plate path) when `usesOpaquePlate == true`.
+        public let scrimOpacity: Double
+
+        public init(usesOpaquePlate: Bool, plateWhite: Double, scrimOpacity: Double) {
+            self.usesOpaquePlate = usesOpaquePlate
+            self.plateWhite = plateWhite
+            self.scrimOpacity = scrimOpacity
+        }
+    }
+
+    public static func dimBackdropPreview(
+        dim: Double,
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> DimBackdropPreviewStyle {
+        let safeDim = dim.isFinite ? min(max(dim, 0.0), 0.85) : 0.25
+        let t = safeDim / 0.85
+        if reduceTransparency {
+            let plateWhite = highContrast
+                ? (0.22 - 0.19 * t)
+                : (0.28 - 0.24 * t)
+            return DimBackdropPreviewStyle(
+                usesOpaquePlate: true,
+                plateWhite: plateWhite,
+                scrimOpacity: 1.0
+            )
+        }
+        let scrimOpacity = highContrast
+            ? (0.72 + 0.24 * t)
+            : (0.62 + 0.30 * t)
+        return DimBackdropPreviewStyle(
+            usesOpaquePlate: false,
+            plateWhite: 0.0,
+            scrimOpacity: scrimOpacity
+        )
+    }
+
     public let moodPill: MoodPillChrome
     public let selectorTile: SelectorTileChrome
     public let contourCanvas: ContourCanvasChrome
