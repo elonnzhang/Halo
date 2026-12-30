@@ -101,6 +101,9 @@ public final class HaloWindow {
     /// tests can exercise both normal and Reduce Motion paths deterministically.
     internal var reduceMotionOverride: Bool?
     /// Test hook mirroring `reduceMotionOverride` so unit tests can exercise
+    /// both normal and Reduce Transparency paths deterministically.
+    internal var reduceTransparencyOverride: Bool?
+    /// Test hook mirroring `reduceMotionOverride` so unit tests can exercise
     /// active/inactive activation-yield paths deterministically without
     /// changing host app focus.
     internal var isHaloActiveOverride: Bool?
@@ -110,6 +113,10 @@ public final class HaloWindow {
 
     private var reduceMotion: Bool {
         reduceMotionOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    private var reduceTransparency: Bool {
+        reduceTransparencyOverride ?? NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     }
 
     private var isHaloCurrentlyActive: Bool {
@@ -858,7 +865,11 @@ public final class HaloWindow {
     // MARK: - Ripple
 
     public func fireRipple(color: IdentityColor) {
-        guard state.artwork.theme.ripple, !reduceMotion else { return }
+        guard RippleView.shouldRender(
+            rippleEnabled: state.artwork.theme.ripple,
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency
+        ) else { return }
         rippleDismissTask?.cancel()
         rippleDismissTask = nil
         let rippleSize: CGFloat = 1200

@@ -419,6 +419,77 @@ public final class AppPreferences: ObservableObject {
         return nil
     }
 
+    internal func hasPersistedBool(_ expected: Bool, forKey key: String) -> Bool {
+        guard let number = defaults.object(forKey: key) as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID()
+        else { return false }
+        return number.boolValue == expected
+    }
+
+    internal func hasPersistedDouble(_ expected: Double, forKey key: String) -> Bool {
+        guard let existing = readNumericDouble(forKey: key) else { return false }
+        return Self.canonicalDoubleBitPattern(existing) == Self.canonicalDoubleBitPattern(expected)
+    }
+
+    internal func writeBoolDefault(_ value: Bool, forKey key: String) {
+        withInternalDefaultsWrite {
+            // NSNumber(0/1) compares equal to CFBoolean(false/true) in CFPreferences,
+            // so remove a non-boolean NSNumber first to ensure storage type repair.
+            if let existing = defaults.object(forKey: key) as? NSNumber,
+               CFGetTypeID(existing) != CFBooleanGetTypeID() {
+                defaults.removeObject(forKey: key)
+            }
+            defaults.set(value, forKey: key)
+        }
+    }
+
+    internal func writeNumericDefault(_ value: Double, forKey key: String) {
+        withInternalDefaultsWrite {
+            // CFBoolean(false/true) compares equal to NSNumber(0/1) in CFPreferences,
+            // so remove a stray boolean first to ensure storage type repair.
+            if let existing = defaults.object(forKey: key) as? NSNumber,
+               CFGetTypeID(existing) == CFBooleanGetTypeID() {
+                defaults.removeObject(forKey: key)
+            }
+            defaults.set(value, forKey: key)
+        }
+    }
+
+    internal func writeNumericDefault(_ value: Int, forKey key: String) {
+        withInternalDefaultsWrite {
+            if let existing = defaults.object(forKey: key) as? NSNumber,
+               CFGetTypeID(existing) == CFBooleanGetTypeID() {
+                defaults.removeObject(forKey: key)
+            }
+            defaults.set(value, forKey: key)
+        }
+    }
+
+    private func hasExplicitAppleLanguagesOverride() -> Bool {
+        if defaults === UserDefaults.standard,
+           let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
+            return defaults.persistentDomain(forName: bundleID)?["AppleLanguages"] != nil
+        }
+        guard let current = defaults.object(forKey: "AppleLanguages") else {
+            return false
+        }
+        if let argValue = defaults.volatileDomain(forName: UserDefaults.argumentDomain)["AppleLanguages"] {
+            return !(current as AnyObject).isEqual(argValue)
+        }
+        if let globalValue = CFPreferencesCopyAppValue("AppleLanguages" as CFString, kCFPreferencesAnyApplication) {
+            return !(current as AnyObject).isEqual(globalValue)
+        }
+        return true
+    }
+
+    private func hasMatchingAppleLanguagesOverride(_ expected: [String]) -> Bool {
+        if defaults === UserDefaults.standard,
+           let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty {
+            return (defaults.persistentDomain(forName: bundleID)?["AppleLanguages"] as? [String]) == expected
+        }
+        return (defaults.array(forKey: "AppleLanguages") as? [String]) == expected
+    }
+
     // MARK: - General settings
 
     public var summonPosition: SummonPosition {
@@ -427,6 +498,9 @@ public final class AppPreferences: ObservableObject {
             return SummonPosition(rawValue: raw) ?? .mouse
         }
         set {
+            guard (defaults.object(forKey: Keys.summonPosition) as? String) != newValue.rawValue else {
+                return
+            }
             objectWillChange.send()
             withInternalDefaultsWrite {
                 defaults.set(newValue.rawValue, forKey: Keys.summonPosition)
@@ -447,10 +521,11 @@ public final class AppPreferences: ObservableObject {
         }
         set {
             let sanitized = KeyboardShortcut.isValidSummonKeyCode(newValue) ? newValue : 49
-            objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(Int(sanitized), forKey: Keys.hotkeyKeyCode)
+            guard readNumericInt(forKey: Keys.hotkeyKeyCode) != Int(sanitized) else {
+                return
             }
+            objectWillChange.send()
+            writeNumericDefault(Int(sanitized), forKey: Keys.hotkeyKeyCode)
         }
     }
 
@@ -465,10 +540,11 @@ public final class AppPreferences: ObservableObject {
         }
         set {
             let sanitized = newValue.sanitized()
-            objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(Int(sanitized.rawValue), forKey: Keys.hotkeyMods)
+            guard readNumericInt(forKey: Keys.hotkeyMods) != Int(sanitized.rawValue) else {
+                return
             }
+            objectWillChange.send()
+            writeNumericDefault(Int(sanitized.rawValue), forKey: Keys.hotkeyMods)
         }
     }
 
@@ -512,8 +588,8 @@ public final class AppPreferences: ObservableObject {
 
         objectWillChange.send()
         withInternalDefaultsWrite {
-            defaults.set(Int(resolvedKeyCode), forKey: Keys.hotkeyKeyCode)
-            defaults.set(Int(resolvedModifiers.rawValue), forKey: Keys.hotkeyMods)
+            writeNumericDefault(Int(resolvedKeyCode), forKey: Keys.hotkeyKeyCode)
+            writeNumericDefault(Int(resolvedModifiers.rawValue), forKey: Keys.hotkeyMods)
         }
     }
 
@@ -533,11 +609,12 @@ public final class AppPreferences: ObservableObject {
             return Self.sanitized(value, default: 1.5, range: 0.5...3.0)
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: 1.5, range: 0.5...3.0)
-            withInternalDefaultsWrite {
-                defaults.set(clamped, forKey: Keys.cmdHoldDuration)
+            guard !hasPersistedDouble(clamped, forKey: Keys.cmdHoldDuration) else {
+                return
             }
+            objectWillChange.send()
+            writeNumericDefault(clamped, forKey: Keys.cmdHoldDuration)
         }
     }
 
@@ -555,11 +632,12 @@ public final class AppPreferences: ObservableObject {
             return Self.sanitized(value, default: 0.30, range: 0.15...0.50)
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: 0.30, range: 0.15...0.50)
-            withInternalDefaultsWrite {
-                defaults.set(clamped, forKey: Keys.cmdDoubleTapGap)
+            guard !hasPersistedDouble(clamped, forKey: Keys.cmdDoubleTapGap) else {
+                return
             }
+            objectWillChange.send()
+            writeNumericDefault(clamped, forKey: Keys.cmdDoubleTapGap)
         }
     }
 
@@ -576,9 +654,28 @@ public final class AppPreferences: ObservableObject {
             return trimmed.isEmpty ? nil : trimmed
         }
         set {
+            let trimmed: String? = {
+                guard let candidate = newValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !candidate.isEmpty
+                else { return nil }
+                return candidate
+            }()
+
+            if let trimmed {
+                if (defaults.object(forKey: Keys.languageOverride) as? String) == trimmed,
+                   hasMatchingAppleLanguagesOverride([trimmed]) {
+                    return
+                }
+            } else {
+                if defaults.object(forKey: Keys.languageOverride) == nil,
+                   !hasExplicitAppleLanguagesOverride() {
+                    return
+                }
+            }
+
             objectWillChange.send()
             withInternalDefaultsWrite {
-                if let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                if let trimmed {
                     defaults.set(trimmed, forKey: Keys.languageOverride)
                     defaults.set([trimmed], forKey: "AppleLanguages")
                 } else {
@@ -592,10 +689,9 @@ public final class AppPreferences: ObservableObject {
     public var autostart: Bool {
         get { defaults.bool(forKey: Keys.autostart) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.autostart) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.autostart)
-            }
+            writeBoolDefault(newValue, forKey: Keys.autostart)
         }
     }
 
@@ -608,6 +704,9 @@ public final class AppPreferences: ObservableObject {
             return DoubleTapTrigger(rawValue: raw) ?? .command
         }
         set {
+            guard (defaults.object(forKey: Keys.doubleTapTrigger) as? String) != newValue.rawValue else {
+                return
+            }
             objectWillChange.send()
             withInternalDefaultsWrite {
                 defaults.set(newValue.rawValue, forKey: Keys.doubleTapTrigger)
@@ -620,10 +719,9 @@ public final class AppPreferences: ObservableObject {
     public var scrollToSwitch: Bool {
         get { defaults.bool(forKey: Keys.scrollToSwitch) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.scrollToSwitch) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.scrollToSwitch)
-            }
+            writeBoolDefault(newValue, forKey: Keys.scrollToSwitch)
         }
     }
 
@@ -632,10 +730,9 @@ public final class AppPreferences: ObservableObject {
     public var numberKeyCommit: Bool {
         get { defaults.bool(forKey: Keys.numberKeyCommit) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.numberKeyCommit) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.numberKeyCommit)
-            }
+            writeBoolDefault(newValue, forKey: Keys.numberKeyCommit)
         }
     }
 
@@ -645,10 +742,9 @@ public final class AppPreferences: ObservableObject {
     public var highlightFrontmostOnSummon: Bool {
         get { defaults.bool(forKey: Keys.highlightFront) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.highlightFront) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.highlightFront)
-            }
+            writeBoolDefault(newValue, forKey: Keys.highlightFront)
         }
     }
 
@@ -658,10 +754,9 @@ public final class AppPreferences: ObservableObject {
     public var soundEffectsEnabled: Bool {
         get { defaults.bool(forKey: Keys.soundEffects) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.soundEffects) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.soundEffects)
-            }
+            writeBoolDefault(newValue, forKey: Keys.soundEffects)
         }
     }
 
@@ -672,10 +767,9 @@ public final class AppPreferences: ObservableObject {
     public var hapticFeedbackEnabled: Bool {
         get { defaults.bool(forKey: Keys.hapticFeedback) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.hapticFeedback) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.hapticFeedback)
-            }
+            writeBoolDefault(newValue, forKey: Keys.hapticFeedback)
         }
     }
 
@@ -684,10 +778,9 @@ public final class AppPreferences: ObservableObject {
     public var directionalBeamEnabled: Bool {
         get { defaults.bool(forKey: Keys.directionalBeam) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.directionalBeam) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.directionalBeam)
-            }
+            writeBoolDefault(newValue, forKey: Keys.directionalBeam)
         }
     }
 
@@ -696,10 +789,9 @@ public final class AppPreferences: ObservableObject {
     public var alwaysShowSlotLabels: Bool {
         get { defaults.bool(forKey: Keys.alwaysShowSlotLabels) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.alwaysShowSlotLabels) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.alwaysShowSlotLabels)
-            }
+            writeBoolDefault(newValue, forKey: Keys.alwaysShowSlotLabels)
         }
     }
 
@@ -708,10 +800,9 @@ public final class AppPreferences: ObservableObject {
     public var largeSlotNumbers: Bool {
         get { defaults.bool(forKey: Keys.largeSlotNumbers) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.largeSlotNumbers) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.largeSlotNumbers)
-            }
+            writeBoolDefault(newValue, forKey: Keys.largeSlotNumbers)
         }
     }
 
@@ -720,10 +811,9 @@ public final class AppPreferences: ObservableObject {
     public var highContrastWheel: Bool {
         get { defaults.bool(forKey: Keys.highContrastWheel) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.highContrastWheel) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.highContrastWheel)
-            }
+            writeBoolDefault(newValue, forKey: Keys.highContrastWheel)
         }
     }
 
@@ -733,10 +823,9 @@ public final class AppPreferences: ObservableObject {
     public var presenterModeEnabled: Bool {
         get { defaults.bool(forKey: Keys.presenterMode) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.presenterMode) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.presenterMode)
-            }
+            writeBoolDefault(newValue, forKey: Keys.presenterMode)
         }
     }
 
@@ -763,10 +852,9 @@ public final class AppPreferences: ObservableObject {
     public var showAllProfile: Bool {
         get { defaults.bool(forKey: Keys.showAllProfile) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.showAllProfile) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.showAllProfile)
-            }
+            writeBoolDefault(newValue, forKey: Keys.showAllProfile)
         }
     }
 
@@ -779,6 +867,9 @@ public final class AppPreferences: ObservableObject {
             return AppearanceMode(rawValue: raw) ?? .system
         }
         set {
+            guard (defaults.object(forKey: Keys.appearanceMode) as? String) != newValue.rawValue else {
+                return
+            }
             objectWillChange.send()
             withInternalDefaultsWrite {
                 defaults.set(newValue.rawValue, forKey: Keys.appearanceMode)
@@ -789,6 +880,7 @@ public final class AppPreferences: ObservableObject {
     // MARK: - Onboarding
 
     public func resetOnboarding() {
+        guard defaults.object(forKey: Keys.onboardingShown) != nil else { return }
         objectWillChange.send()
         withInternalDefaultsWrite {
             defaults.removeObject(forKey: Keys.onboardingShown)

@@ -637,6 +637,37 @@ public enum OnboardingGeometry {
         }
     }
 
+    /// Celebration effects policy for the Welcome Guide's expanding
+    /// `OnboardingRipple` and `FinishStep` `ParticleBurst`. Under Reduce
+    /// Transparency, suppresses the translucent blurred ripple and removes
+    /// particle glow shadows while preserving the opaque confetti burst.
+    public struct OnboardingCelebrationStyle: Equatable, Sendable {
+        public let showsRipple: Bool
+        public let showsParticleBurst: Bool
+        public let particleShadowRadius: CGFloat
+
+        public init(
+            showsRipple: Bool,
+            showsParticleBurst: Bool,
+            particleShadowRadius: CGFloat
+        ) {
+            self.showsRipple = showsRipple
+            self.showsParticleBurst = showsParticleBurst
+            self.particleShadowRadius = particleShadowRadius
+        }
+    }
+
+    public static func onboardingCelebrationStyle(
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> OnboardingCelebrationStyle {
+        OnboardingCelebrationStyle(
+            showsRipple: !reduceMotion && !reduceTransparency,
+            showsParticleBurst: !reduceMotion,
+            particleShadowRadius: reduceTransparency ? 0 : 4
+        )
+    }
+
     private static func axialToOffset(q: Int, r: Int, spacing: CGFloat) -> CGPoint {
         let x = Double(spacing) * (Double(q) + Double(r) / 2)
         let y = Double(spacing) * (3.0.squareRoot() / 2) * Double(r)

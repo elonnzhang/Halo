@@ -294,43 +294,63 @@ struct HaloWheelStageSurface: View {
     var cornerRadius: CGFloat = SettingsRadius.secondaryCard
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let isIncreasedContrast = colorSchemeContrast == .increased
         let isDark = colorScheme == .dark
+        let style = PracticeChromeStyle.wheelStageSurface(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
         ZStack {
-            shape.fill(
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.20, green: 0.22, blue: 0.26),
-                        Color(red: 0.13, green: 0.145, blue: 0.175),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+            if style.usesFlatOpaquePlate {
+                shape.fill(
+                    Color(
+                        .sRGB,
+                        red: style.plateRed,
+                        green: style.plateGreen,
+                        blue: style.plateBlue,
+                        opacity: 1.0
+                    )
                 )
-            )
+            } else {
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.20, green: 0.22, blue: 0.26),
+                            Color(red: 0.13, green: 0.145, blue: 0.175),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
 
             // Soft radial top sheen mirroring overhead studio light.
-            shape.fill(
-                RadialGradient(
-                    colors: [
-                        Color.white.opacity(0.075),
-                        Color.clear,
-                    ],
-                    center: UnitPoint(x: 0.5, y: 0.12),
-                    startRadius: 12,
-                    endRadius: 280
-                )
-            )
-
-            // Whisper of the active profile's ambient tint, restrained so
-            // icons and wheel contrast stay sharp.
-            if let tint {
+            if style.showsRadialSheen {
                 shape.fill(
                     RadialGradient(
                         colors: [
-                            tint.opacity(0.14),
+                            Color.white.opacity(style.radialSheenOpacity),
+                            Color.clear,
+                        ],
+                        center: UnitPoint(x: 0.5, y: 0.12),
+                        startRadius: 12,
+                        endRadius: 280
+                    )
+                )
+            }
+
+            // Whisper of the active profile's ambient tint, restrained so
+            // icons and wheel contrast stay sharp.
+            if style.showsAmbientTintGlow, let tint {
+                shape.fill(
+                    RadialGradient(
+                        colors: [
+                            tint.opacity(style.ambientTintGlowOpacity),
                             Color.clear,
                         ],
                         center: .center,
@@ -340,27 +360,35 @@ struct HaloWheelStageSurface: View {
                 )
             }
 
-            // Crisp top-lit inner hairline rim.
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: isIncreasedContrast
-                        ? [
-                            Color.white.opacity(isDark ? 0.62 : 0.54),
-                            Color.white.opacity(isDark ? 0.44 : 0.38),
-                            isDark ? Color.white.opacity(0.40) : Color.black.opacity(0.48),
-                        ]
-                        : [
-                            Color.white.opacity(0.22),
-                            Color.white.opacity(0.08),
-                            Color.black.opacity(0.22),
+            // Crisp inner hairline rim (solid elevated border under Reduce
+            // Transparency; top-lit gradient hairline otherwise).
+            if style.usesSolidBorder {
+                shape.strokeBorder(
+                    (style.borderUsesLightInk ? Color.white : Color.black)
+                        .opacity(style.borderOpacity),
+                    lineWidth: style.borderWidth
+                )
+            } else {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(style.borderOpacity),
+                            Color.white.opacity(style.borderMidOpacity),
+                            (style.borderBottomUsesLightInk ? Color.white : Color.black)
+                                .opacity(style.borderBottomOpacity),
                         ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                lineWidth: isIncreasedContrast ? 1.5 : 1
-            )
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: style.borderWidth
+                )
+            }
         }
-        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+        .shadow(
+            color: style.shadowOpacity > 0 ? Color.black.opacity(style.shadowOpacity) : .clear,
+            radius: style.shadowRadius,
+            y: style.shadowY
+        )
     }
 }
 

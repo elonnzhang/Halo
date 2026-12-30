@@ -306,6 +306,7 @@ final class AppPreferencesExternalSyncTests: XCTestCase {
 
     func test_internalSetters_emitExactlyOnceWithoutDuplicateDefaultsEcho() {
         let defaults = freshDefaults()
+        defaults.set(true, forKey: AppPreferences.Keys.onboardingShown)
         let prefs = AppPreferences(defaults: defaults)
 
         var emissionCount = 0

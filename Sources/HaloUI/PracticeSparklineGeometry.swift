@@ -226,4 +226,159 @@ public enum PracticeChromeStyle {
             )
         }
     }
+
+    public static func allowsCommitRipple(
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> Bool {
+        !reduceMotion && !reduceTransparency
+    }
+
+    /// Adaptive surface chrome tokens for `HaloWheelStageSurface` (shared by
+    /// Practice Arena and Settings → Apps & Profiles preview stage). Preserves
+    /// the smoked linear gradient, overhead radial sheen, ambient profile tint
+    /// glow, top-lit gradient hairline rim, and drop shadow when Reduce
+    /// Transparency is off; switches to a flat opaque dark slate plate (aligned
+    /// with `AppConstellationView.stageBackground`), zero sheen/glow/shadow,
+    /// and a crisp solid border under Reduce Transparency.
+    public struct WheelStageSurfaceStyle: Equatable, Sendable {
+        public let usesFlatOpaquePlate: Bool
+        public let plateRed: Double
+        public let plateGreen: Double
+        public let plateBlue: Double
+        public let showsRadialSheen: Bool
+        public let radialSheenOpacity: Double
+        public let showsAmbientTintGlow: Bool
+        public let ambientTintGlowOpacity: Double
+        public let usesSolidBorder: Bool
+        public let borderWidth: CGFloat
+        public let borderOpacity: Double
+        public let borderMidOpacity: Double
+        public let borderBottomOpacity: Double
+        public let borderUsesLightInk: Bool
+        public let borderBottomUsesLightInk: Bool
+        public let shadowOpacity: Double
+        public let shadowRadius: CGFloat
+        public let shadowY: CGFloat
+
+        public init(
+            usesFlatOpaquePlate: Bool,
+            plateRed: Double,
+            plateGreen: Double,
+            plateBlue: Double,
+            showsRadialSheen: Bool,
+            radialSheenOpacity: Double,
+            showsAmbientTintGlow: Bool,
+            ambientTintGlowOpacity: Double,
+            usesSolidBorder: Bool,
+            borderWidth: CGFloat,
+            borderOpacity: Double,
+            borderMidOpacity: Double,
+            borderBottomOpacity: Double,
+            borderUsesLightInk: Bool,
+            borderBottomUsesLightInk: Bool,
+            shadowOpacity: Double,
+            shadowRadius: CGFloat,
+            shadowY: CGFloat
+        ) {
+            self.usesFlatOpaquePlate = usesFlatOpaquePlate
+            self.plateRed = plateRed
+            self.plateGreen = plateGreen
+            self.plateBlue = plateBlue
+            self.showsRadialSheen = showsRadialSheen
+            self.radialSheenOpacity = radialSheenOpacity
+            self.showsAmbientTintGlow = showsAmbientTintGlow
+            self.ambientTintGlowOpacity = ambientTintGlowOpacity
+            self.usesSolidBorder = usesSolidBorder
+            self.borderWidth = borderWidth
+            self.borderOpacity = borderOpacity
+            self.borderMidOpacity = borderMidOpacity
+            self.borderBottomOpacity = borderBottomOpacity
+            self.borderUsesLightInk = borderUsesLightInk
+            self.borderBottomUsesLightInk = borderBottomUsesLightInk
+            self.shadowOpacity = shadowOpacity
+            self.shadowRadius = shadowRadius
+            self.shadowY = shadowY
+        }
+    }
+
+    public static func wheelStageSurface(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> WheelStageSurfaceStyle {
+        let plateRed = highContrast ? 0.11 : 0.14
+        let plateGreen = highContrast ? 0.12 : 0.155
+        let plateBlue = highContrast ? 0.15 : 0.19
+
+        if reduceTransparency {
+            let solidOpacity = isDark
+                ? (highContrast ? 0.72 : 0.36)
+                : (highContrast ? 0.68 : 0.32)
+            return WheelStageSurfaceStyle(
+                usesFlatOpaquePlate: true,
+                plateRed: plateRed,
+                plateGreen: plateGreen,
+                plateBlue: plateBlue,
+                showsRadialSheen: false,
+                radialSheenOpacity: 0.0,
+                showsAmbientTintGlow: false,
+                ambientTintGlowOpacity: 0.0,
+                usesSolidBorder: true,
+                borderWidth: highContrast ? 1.5 : 1.25,
+                borderOpacity: solidOpacity,
+                borderMidOpacity: solidOpacity,
+                borderBottomOpacity: solidOpacity,
+                borderUsesLightInk: isDark,
+                borderBottomUsesLightInk: isDark,
+                shadowOpacity: 0.0,
+                shadowRadius: 0.0,
+                shadowY: 0.0
+            )
+        }
+
+        if highContrast {
+            return WheelStageSurfaceStyle(
+                usesFlatOpaquePlate: false,
+                plateRed: plateRed,
+                plateGreen: plateGreen,
+                plateBlue: plateBlue,
+                showsRadialSheen: true,
+                radialSheenOpacity: 0.075,
+                showsAmbientTintGlow: true,
+                ambientTintGlowOpacity: 0.14,
+                usesSolidBorder: false,
+                borderWidth: 1.5,
+                borderOpacity: isDark ? 0.62 : 0.54,
+                borderMidOpacity: isDark ? 0.44 : 0.38,
+                borderBottomOpacity: isDark ? 0.40 : 0.48,
+                borderUsesLightInk: true,
+                borderBottomUsesLightInk: isDark,
+                shadowOpacity: 0.14,
+                shadowRadius: 10.0,
+                shadowY: 4.0
+            )
+        }
+
+        return WheelStageSurfaceStyle(
+            usesFlatOpaquePlate: false,
+            plateRed: plateRed,
+            plateGreen: plateGreen,
+            plateBlue: plateBlue,
+            showsRadialSheen: true,
+            radialSheenOpacity: 0.075,
+            showsAmbientTintGlow: true,
+            ambientTintGlowOpacity: 0.14,
+            usesSolidBorder: false,
+            borderWidth: 1.0,
+            borderOpacity: 0.22,
+            borderMidOpacity: 0.08,
+            borderBottomOpacity: 0.22,
+            borderUsesLightInk: true,
+            borderBottomUsesLightInk: false,
+            shadowOpacity: 0.14,
+            shadowRadius: 10.0,
+            shadowY: 4.0
+        )
+    }
 }

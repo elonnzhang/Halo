@@ -6,6 +6,7 @@ struct StudioStage: View {
     @ObservedObject var model: StudioModel
     @ObservedObject private var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     init(model: StudioModel) {
         self.model = model
@@ -50,7 +51,12 @@ struct StudioStage: View {
                 LinearGradient(colors: [Color(studioHex: "#334052"), Color(studioHex: "#161F23")],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                 StudioBackground(artwork: model.artwork, prefs: prefs)
-                if let pulse = model.pulse, model.theme.ripple, !reduceMotion {
+                if let pulse = model.pulse,
+                   RippleView.shouldRender(
+                       rippleEnabled: model.theme.ripple,
+                       reduceMotion: reduceMotion,
+                       reduceTransparency: reduceTransparency
+                   ) {
                     RippleView(color: pulse.color)
                         .id(model.pulseID)
                         .allowsHitTesting(false)

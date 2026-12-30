@@ -736,6 +736,7 @@ final class HaloWindowDismissTests: XCTestCase {
         state.artwork.theme.ripple = true
         let window = HaloWindow(state: state)
         window.reduceMotionOverride = false
+        window.reduceTransparencyOverride = false
         addTeardownBlock { window.dismiss(animated: false) }
 
         let color = IdentityColor(lightness: 0.62, chroma: 0.20, hue: 220)
@@ -768,6 +769,7 @@ final class HaloWindowDismissTests: XCTestCase {
         state.artwork.theme.ripple = true
         let window = HaloWindow(state: state)
         window.reduceMotionOverride = false
+        window.reduceTransparencyOverride = false
         addTeardownBlock { window.dismiss(animated: false) }
 
         let color = IdentityColor(lightness: 0.62, chroma: 0.20, hue: 220)
@@ -788,6 +790,7 @@ final class HaloWindowDismissTests: XCTestCase {
         state.phase = .committing(0)
         let window = HaloWindow(state: state)
         window.reduceMotionOverride = false
+        window.reduceTransparencyOverride = false
         addTeardownBlock { window.dismiss(animated: false) }
 
         let color = IdentityColor(lightness: 0.62, chroma: 0.20, hue: 24)

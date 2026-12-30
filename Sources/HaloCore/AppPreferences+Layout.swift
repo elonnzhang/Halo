@@ -30,9 +30,7 @@ extension AppPreferences {
     }
 
     private func writeLayoutDefault(_ value: Double, forKey key: String) {
-        withInternalDefaultsWrite {
-            defaults.set(value, forKey: key)
-        }
+        writeNumericDefault(value, forKey: key)
     }
 
     /// Outer diameter of the radial Halo, in points. Clamped to a usable
@@ -52,11 +50,19 @@ extension AppPreferences {
             return clamped
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.defaultHaloDiameter, range: 280...440)
+            let clampedBits = Self.canonicalDoubleBitPattern(Double(clamped))
+            let rawRead = readLayoutRaw(forKey: Keys.haloDiameter)
+            if (rawRead.snapshot == .absent
+                && defaults.object(forKey: Keys.haloDiameter) == nil
+                && clamped == Self.defaultHaloDiameter)
+                || rawRead.snapshot == .number(clampedBits) {
+                return
+            }
+            objectWillChange.send()
             _haloDiameterCache = clamped
             writeLayoutDefault(Double(clamped), forKey: Keys.haloDiameter)
-            _haloDiameterSnapshot = .number(Self.canonicalDoubleBitPattern(Double(clamped)))
+            _haloDiameterSnapshot = .number(clampedBits)
         }
     }
 
@@ -75,11 +81,19 @@ extension AppPreferences {
             return clamped
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.defaultIconSize, range: 36...64)
+            let clampedBits = Self.canonicalDoubleBitPattern(Double(clamped))
+            let rawRead = readLayoutRaw(forKey: Keys.iconSize)
+            if (rawRead.snapshot == .absent
+                && defaults.object(forKey: Keys.iconSize) == nil
+                && clamped == Self.defaultIconSize)
+                || rawRead.snapshot == .number(clampedBits) {
+                return
+            }
+            objectWillChange.send()
             _iconSizeCache = clamped
             writeLayoutDefault(Double(clamped), forKey: Keys.iconSize)
-            _iconSizeSnapshot = .number(Self.canonicalDoubleBitPattern(Double(clamped)))
+            _iconSizeSnapshot = .number(clampedBits)
         }
     }
 
@@ -107,12 +121,22 @@ extension AppPreferences {
             return Self.sanitized(value, default: fallback, range: bounds.min...bounds.max)
         }
         set {
-            objectWillChange.send()
             let bounds = iconRadiusBounds
-            let clamped = Self.sanitized(newValue, default: defaultIconRadius, range: bounds.min...bounds.max)
+            let fallback = defaultIconRadius
+            let effectiveDefault = Self.sanitized(fallback, default: fallback, range: bounds.min...bounds.max)
+            let clamped = Self.sanitized(newValue, default: fallback, range: bounds.min...bounds.max)
+            let clampedBits = Self.canonicalDoubleBitPattern(Double(clamped))
+            let rawRead = readLayoutRaw(forKey: Keys.iconRadius)
+            if (rawRead.snapshot == .absent
+                && defaults.object(forKey: Keys.iconRadius) == nil
+                && clamped == effectiveDefault)
+                || rawRead.snapshot == .number(clampedBits) {
+                return
+            }
+            objectWillChange.send()
             _iconRadiusRawCache = clamped
             writeLayoutDefault(Double(clamped), forKey: Keys.iconRadius)
-            _iconRadiusSnapshot = .number(Self.canonicalDoubleBitPattern(Double(clamped)))
+            _iconRadiusSnapshot = .number(clampedBits)
         }
     }
 
@@ -157,16 +181,27 @@ extension AppPreferences {
             return clamped
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: 1.0, range: 0.80...1.50)
+            let clampedBits = Self.canonicalDoubleBitPattern(Double(clamped))
+            if readLayoutRaw(forKey: Keys.panelScale).snapshot == .number(clampedBits) {
+                return
+            }
+            objectWillChange.send()
             _panelScaleCache = clamped
             writeLayoutDefault(Double(clamped), forKey: Keys.panelScale)
-            _panelScaleSnapshot = .number(Self.canonicalDoubleBitPattern(Double(clamped)))
+            _panelScaleSnapshot = .number(clampedBits)
         }
     }
 
     /// Restore all layout values (including panelScale) to their defaults.
     public func resetLayout() {
+        let isAlreadyDefaultLayout =
+            defaults.object(forKey: Keys.haloDiameter) == nil
+            && defaults.object(forKey: Keys.iconSize) == nil
+            && defaults.object(forKey: Keys.iconRadius) == nil
+            && readLayoutRaw(forKey: Keys.panelScale).snapshot == .number(Self.canonicalDoubleBitPattern(1.0))
+        guard !isAlreadyDefaultLayout else { return }
+
         objectWillChange.send()
         invalidateLayoutCaches()
         withInternalDefaultsWrite {
@@ -196,11 +231,10 @@ extension AppPreferences {
             return Self.sanitized(raw, default: Self.backdropOpacityDefault, range: Self.backdropOpacityRange)
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.backdropOpacityDefault, range: Self.backdropOpacityRange)
-            withInternalDefaultsWrite {
-                defaults.set(clamped, forKey: Keys.backdropOpacity)
-            }
+            guard !hasPersistedDouble(clamped, forKey: Keys.backdropOpacity) else { return }
+            objectWillChange.send()
+            writeNumericDefault(clamped, forKey: Keys.backdropOpacity)
         }
     }
 
@@ -228,11 +262,10 @@ extension AppPreferences {
             )
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.lensRimFadeDefault, range: Self.lensRimFadeRange)
-            withInternalDefaultsWrite {
-                defaults.set(Double(clamped), forKey: Keys.lensRimFade)
-            }
+            guard !hasPersistedDouble(Double(clamped), forKey: Keys.lensRimFade) else { return }
+            objectWillChange.send()
+            writeNumericDefault(Double(clamped), forKey: Keys.lensRimFade)
         }
     }
 
@@ -249,11 +282,10 @@ extension AppPreferences {
             )
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.lensTiltDefault, range: Self.lensTiltRange)
-            withInternalDefaultsWrite {
-                defaults.set(Double(clamped), forKey: Keys.lensTilt)
-            }
+            guard !hasPersistedDouble(Double(clamped), forKey: Keys.lensTilt) else { return }
+            objectWillChange.send()
+            writeNumericDefault(Double(clamped), forKey: Keys.lensTilt)
         }
     }
 
@@ -261,10 +293,9 @@ extension AppPreferences {
     public var lensEllipseAuto: Bool {
         get { defaults.bool(forKey: Keys.lensEllipseAuto) }
         set {
+            guard !hasPersistedBool(newValue, forKey: Keys.lensEllipseAuto) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.lensEllipseAuto)
-            }
+            writeBoolDefault(newValue, forKey: Keys.lensEllipseAuto)
         }
     }
 
@@ -281,16 +312,22 @@ extension AppPreferences {
             )
         }
         set {
-            objectWillChange.send()
             let clamped = Self.sanitized(newValue, default: Self.lensEllipseDefault, range: Self.lensEllipseRange)
-            withInternalDefaultsWrite {
-                defaults.set(Double(clamped), forKey: Keys.lensEllipse)
-            }
+            guard !hasPersistedDouble(Double(clamped), forKey: Keys.lensEllipse) else { return }
+            objectWillChange.send()
+            writeNumericDefault(Double(clamped), forKey: Keys.lensEllipse)
         }
     }
 
     /// Restore the ALL lens to its default tilt, ellipse and rim fade.
     public func resetLens() {
+        let isAlreadyDefaultLens =
+            hasPersistedDouble(Double(Self.lensTiltDefault), forKey: Keys.lensTilt)
+            && hasPersistedBool(true, forKey: Keys.lensEllipseAuto)
+            && hasPersistedDouble(Double(Self.lensEllipseDefault), forKey: Keys.lensEllipse)
+            && hasPersistedDouble(Double(Self.lensRimFadeDefault), forKey: Keys.lensRimFade)
+        guard !isAlreadyDefaultLens else { return }
+
         objectWillChange.send()
         withInternalDefaultsWrite {
             defaults.removeObject(forKey: Keys.lensTilt)

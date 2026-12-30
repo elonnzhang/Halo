@@ -296,16 +296,22 @@ struct OnboardingRipple: View {
     let color: Color
     let maxDiameter: CGFloat
     let reduceMotion: Bool
+    var reduceTransparency: Bool = false
     @State private var expanded = false
 
+    @ViewBuilder
     var body: some View {
-        ZStack {
-            ring(delay: 0, width: 14)
-            ring(delay: 0.08, width: 6)
-        }
-        .allowsHitTesting(false)
-        .onAppear {
-            withAnimation(.easeOut(duration: reduceMotion ? 0.05 : 0.7)) { expanded = true }
+        if reduceTransparency {
+            EmptyView()
+        } else {
+            ZStack {
+                ring(delay: 0, width: 14)
+                ring(delay: 0.08, width: 6)
+            }
+            .allowsHitTesting(false)
+            .onAppear {
+                withAnimation(.easeOut(duration: reduceMotion ? 0.05 : 0.7)) { expanded = true }
+            }
         }
     }
 
@@ -326,11 +332,16 @@ struct ParticleBurst: View {
     let colors: [Color]
     let radius: CGFloat
     let reduceMotion: Bool
+    var reduceTransparency: Bool = false
     @State private var fired = false
 
     private static let count = 44
 
     var body: some View {
+        let celebration = OnboardingGeometry.onboardingCelebrationStyle(
+            reduceMotion: reduceMotion,
+            reduceTransparency: reduceTransparency
+        )
         let ends = OnboardingGeometry.burstOffsets(count: Self.count, minRadius: radius * 0.35, maxRadius: radius)
         ZStack {
             ForEach(0..<Self.count, id: \.self) { i in
@@ -339,7 +350,10 @@ struct ParticleBurst: View {
                 Circle()
                     .fill(color)
                     .frame(width: size, height: size)
-                    .shadow(color: color.opacity(0.9), radius: 4)
+                    .shadow(
+                        color: celebration.particleShadowRadius > 0 ? color.opacity(0.9) : .clear,
+                        radius: celebration.particleShadowRadius
+                    )
                     .offset(x: fired ? ends[i].x : 0, y: fired ? ends[i].y : 0)
                     .scaleEffect(fired ? 0.4 : 1.2)
                     .opacity(fired ? 0 : 1)
@@ -347,10 +361,10 @@ struct ParticleBurst: View {
         }
         .allowsHitTesting(false)
         .onAppear {
-            guard !reduceMotion else { return }
+            guard celebration.showsParticleBurst else { return }
             withAnimation(.easeOut(duration: 1.4)) { fired = true }
         }
-        .opacity(reduceMotion ? 0 : 1)
+        .opacity(celebration.showsParticleBurst ? 1 : 0)
     }
 }
 

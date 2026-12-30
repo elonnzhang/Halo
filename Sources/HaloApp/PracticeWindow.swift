@@ -2633,6 +2633,7 @@ private struct PracticeWheelStage: View {
     @ObservedObject var prefs: AppPreferences
     let interactive: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         GeometryReader { proxy in
@@ -2649,7 +2650,10 @@ private struct PracticeWheelStage: View {
                     cornerRadius: SettingsRadius.secondaryCard
                 )
 
-                if !reduceMotion, let burst = model.rippleBurst {
+                if PracticeChromeStyle.allowsCommitRipple(
+                    reduceMotion: reduceMotion,
+                    reduceTransparency: reduceTransparency
+                ), let burst = model.rippleBurst {
                     PracticeCommitRipple(color: burst.color.swiftUIColor, maxDiameter: fitDiameter * 0.92)
                         .id(burst.id)
                         .allowsHitTesting(false)
@@ -2676,21 +2680,27 @@ private struct PracticeCommitRipple: View {
     let maxDiameter: CGFloat
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
+    @ViewBuilder
     var body: some View {
-        let diameter = reduceMotion
-            ? maxDiameter * 0.78
-            : (expanded ? maxDiameter : maxDiameter * 0.36)
-        Circle()
-            .stroke(color.opacity(expanded ? 0 : 0.65), lineWidth: reduceMotion ? 6 : (expanded ? 2 : 16))
-            .blur(radius: reduceMotion ? 4 : (expanded ? 12 : 4))
-            .frame(width: diameter, height: diameter)
-            .onAppear {
-                let duration = reduceMotion ? 0.12 : 0.36
-                withAnimation(.easeOut(duration: duration)) {
-                    expanded = true
+        if reduceTransparency {
+            EmptyView()
+        } else {
+            let diameter = reduceMotion
+                ? maxDiameter * 0.78
+                : (expanded ? maxDiameter : maxDiameter * 0.36)
+            Circle()
+                .stroke(color.opacity(expanded ? 0 : 0.65), lineWidth: reduceMotion ? 6 : (expanded ? 2 : 16))
+                .blur(radius: reduceMotion ? 4 : (expanded ? 12 : 4))
+                .frame(width: diameter, height: diameter)
+                .onAppear {
+                    let duration = reduceMotion ? 0.12 : 0.36
+                    withAnimation(.easeOut(duration: duration)) {
+                        expanded = true
+                    }
                 }
-            }
+        }
     }
 }
 

@@ -28,11 +28,16 @@ struct OnboardingRootView: View {
             .opacity(appear ? 1 : 0)
             .accessibilityHidden(true)
 
-            if !reduceMotion, let burst = model.burst, model.step == .summon || model.step == .aim {
+            let celebration = OnboardingGeometry.onboardingCelebrationStyle(
+                reduceMotion: reduceMotion,
+                reduceTransparency: reduceTransparency
+            )
+            if celebration.showsRipple, let burst = model.burst, model.step == .summon || model.step == .aim {
                 OnboardingRipple(
                     color: (burst.color?.swiftUIColor ?? model.paletteColors[0]),
                     maxDiameter: 1100,
-                    reduceMotion: reduceMotion
+                    reduceMotion: reduceMotion,
+                    reduceTransparency: reduceTransparency
                 )
                 .id(burst.id)
                 .accessibilityHidden(true)
@@ -1691,8 +1696,13 @@ private struct FinishStep: View {
         )
         VStack(spacing: 22) {
             ZStack {
-                ParticleBurst(colors: model.paletteColors, radius: 190, reduceMotion: reduceMotion)
-                    .id(model.burst?.id ?? 0)
+                ParticleBurst(
+                    colors: model.paletteColors,
+                    radius: 190,
+                    reduceMotion: reduceMotion,
+                    reduceTransparency: reduceTransparency
+                )
+                .id(model.burst?.id ?? 0)
                 if style.allowsGlowBlur {
                     Circle()
                         .fill(RadialGradient(colors: [accent.opacity(0.6), .clear], center: .center, startRadius: 0, endRadius: 80))
