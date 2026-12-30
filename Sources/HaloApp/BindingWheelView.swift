@@ -30,6 +30,7 @@ struct BindingWheelView: View {
     @State private var hoverSlot: Int? = nil
     @State private var isPointerOutsideWheelDuringDrag = false
     @State private var cachedAppNames: [String: String] = [:]
+    @State private var probedNameIDs: Set<String> = []
     @State private var cachedFallbackColors: [String: IdentityColor] = [:]
     @State private var probedFallbackColorIDs: Set<String> = []
     @State private var probedIconIDs: Set<String> = []
@@ -80,14 +81,15 @@ struct BindingWheelView: View {
         let isWindowOpen: Bool
         let isWindowMiniaturized: Bool
         let isSystemSuspended: Bool
-        let pinnedBundleIDs: [String?]
-        let snapshotBundleIDs: [String?]
+        let pinnedBundleIDs: [String]
+        let snapshotBundleIDs: [String]
         let overriddenPinnedBundleIDs: Set<String>
     }
 
     private struct ColdMetadataResult: Sendable {
         let names: [String: String]
         let localizedNamesForSharedCache: [String: String]
+        let probedNameIDs: Set<String>
         let colors: [String: IdentityColor]
         let probedColorIDs: Set<String>
         let probedIconIDs: Set<String>
@@ -95,17 +97,19 @@ struct BindingWheelView: View {
     }
 
     private var metadataCacheKey: MetadataCacheKey {
-        let pinned = prefs.pinnedBundleIDs
-        let overridden = Set(pinned.compactMap { id -> String? in
-            guard let id, prefs.identityOverride(for: id) != nil else { return nil }
-            return id
-        })
+        let pinned = SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(
+            prefs.pinnedBundleIDs.compactMap { $0 }
+        )
+        let snapshotIDs = SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(
+            snapshot.slots.compactMap { $0.app?.bundleID }
+        )
+        let overridden = Set(pinned.filter { prefs.identityOverride(for: $0) != nil })
         return MetadataCacheKey(
             isWindowOpen: isWindowOpen,
             isWindowMiniaturized: isWindowMiniaturized,
             isSystemSuspended: isSystemSuspended,
             pinnedBundleIDs: pinned,
-            snapshotBundleIDs: snapshot.slots.map { $0.app?.bundleID },
+            snapshotBundleIDs: snapshotIDs,
             overriddenPinnedBundleIDs: overridden
         )
     }
@@ -263,6 +267,9 @@ struct BindingWheelView: View {
             ) {
                 resetInteractionState()
                 dismissColorPanelIfVisible()
+                probedNameIDs = []
+                probedIconIDs = []
+                probedFallbackColorIDs = []
             }
         }
         .onDisappear {
@@ -698,43 +705,64 @@ struct BindingWheelView: View {
             isMiniaturized: currentKey.isWindowMiniaturized,
             isSystemSuspended: currentKey.isSystemSuspended
         ) else { return }
-        let pinnedBundleIDs = Set(prefs.pinnedBundleIDs.compactMap { $0 })
-        var bundleIDs = pinnedBundleIDs
+        let pinnedBundleIDs = Set(
+            SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(
+                prefs.pinnedBundleIDs.compactMap { $0 }
+            )
+        )
+        var rawBundleIDs = Array(pinnedBundleIDs)
         var snapshotBundleIDs: Set<String> = []
         var snapshotNames: [String: String] = [:]
         var snapshotColors: [String: IdentityColor] = [:]
 
         for slot in snapshot.slots {
             guard let app = slot.app else { continue }
-            bundleIDs.insert(app.bundleID)
-            snapshotBundleIDs.insert(app.bundleID)
-            let trimmedName = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedName.isEmpty && trimmedName != app.bundleID {
-                snapshotNames[app.bundleID] = trimmedName
+            let trimmedID = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedID.isEmpty else { continue }
+            rawBundleIDs.append(trimmedID)
+            snapshotBundleIDs.insert(trimmedID)
+            if let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                candidate: app.name,
+                forBundleID: trimmedID
+            ) {
+                snapshotNames[trimmedID] = validName
             }
-            if slot.hasChromaticColor, prefs.identityOverride(for: app.bundleID) == nil {
-                snapshotColors[app.bundleID] = slot.identityColor
+            if slot.hasChromaticColor, prefs.identityOverride(for: trimmedID) == nil {
+                snapshotColors[trimmedID] = slot.identityColor
             }
         }
 
-        var nextNames: [String: String] = [:]
-        nextNames.reserveCapacity(bundleIDs.count)
+        let orderedBundleIDs = SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(rawBundleIDs)
+        let bundleIDs = Set(orderedBundleIDs)
+
+        var nextNames = cachedAppNames
+        var nextProbedNameIDs = probedNameIDs
+        SettingsAppMetadataPolicy.applyResolvedNames(
+            snapshotNames,
+            probedIDs: [],
+            activeSet: bundleIDs,
+            into: &nextNames,
+            probedMissingIDs: &nextProbedNameIDs
+        )
+
+        let coldNameIDs = Set(
+            SettingsAppMetadataPolicy.pendingNameProbeBundleIDs(
+                activeIDs: orderedBundleIDs,
+                snapshotNames: snapshotNames,
+                cachedNames: nextNames,
+                probedMissingIDs: nextProbedNameIDs
+            )
+        )
+
         var nextColors: [String: IdentityColor] = [:]
         nextColors.reserveCapacity(bundleIDs.count)
         let nextProbedColorIDs = probedFallbackColorIDs.intersection(bundleIDs)
         let nextProbedIconIDs = probedIconIDs.intersection(bundleIDs)
 
-        var coldNameIDs: Set<String> = []
         var coldColorIDs: Set<String> = []
         var coldIconIDs: Set<String> = []
 
-        for id in bundleIDs {
-            if let name = snapshotNames[id] ?? cachedAppNames[id] {
-                nextNames[id] = name
-            } else {
-                coldNameIDs.insert(id)
-            }
-
+        for id in orderedBundleIDs {
             if let color = snapshotColors[id] ?? cachedFallbackColors[id] {
                 nextColors[id] = color
             } else if pinnedBundleIDs.contains(id),
@@ -750,6 +778,7 @@ struct BindingWheelView: View {
         }
 
         cachedAppNames = nextNames
+        probedNameIDs = nextProbedNameIDs
         cachedFallbackColors = nextColors
         probedFallbackColorIDs = nextProbedColorIDs
         probedIconIDs = nextProbedIconIDs
@@ -759,12 +788,15 @@ struct BindingWheelView: View {
         let targetNameIDs = coldNameIDs
         let targetColorIDs = coldColorIDs
         let targetIconIDs = coldIconIDs
-        let workIDs = targetNameIDs.union(targetColorIDs).union(targetIconIDs)
+        let workIDs = SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(
+            targetNameIDs.union(targetColorIDs).union(targetIconIDs)
+        )
 
         let fetchTask = Task.detached(priority: .userInitiated) { () -> ColdMetadataResult in
             let extractor = DominantColorExtractor()
             var resolvedNames: [String: String] = [:]
             var localizedNamesForSharedCache: [String: String] = [:]
+            var completedNameIDs: Set<String> = []
             var resolvedColors: [String: IdentityColor] = [:]
             var completedColorIDs: Set<String> = []
             var completedIconIDs: Set<String> = []
@@ -786,16 +818,15 @@ struct BindingWheelView: View {
                 if targetNameIDs.contains(id) {
                     if let url = appURL() {
                         let localized = AppIconResolver.localizedAppName(for: url)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !localized.isEmpty {
-                            resolvedNames[id] = localized
-                            localizedNamesForSharedCache[id] = localized
-                        } else {
-                            resolvedNames[id] = id
+                        if let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                            candidate: localized,
+                            forBundleID: id
+                        ) {
+                            resolvedNames[id] = validName
+                            localizedNamesForSharedCache[id] = validName
                         }
-                    } else {
-                        resolvedNames[id] = id
                     }
+                    completedNameIDs.insert(id)
                 }
 
                 if targetColorIDs.contains(id) {
@@ -829,6 +860,7 @@ struct BindingWheelView: View {
             return ColdMetadataResult(
                 names: resolvedNames,
                 localizedNamesForSharedCache: localizedNamesForSharedCache,
+                probedNameIDs: completedNameIDs,
                 colors: resolvedColors,
                 probedColorIDs: completedColorIDs,
                 probedIconIDs: completedIconIDs,
@@ -849,9 +881,13 @@ struct BindingWheelView: View {
                   isMiniaturized: isWindowMiniaturized,
                   isSystemSuspended: isSystemSuspended
               ) else { return }
-        for (id, name) in result.names {
-            cachedAppNames[id] = name
-        }
+        SettingsAppMetadataPolicy.applyResolvedNames(
+            result.names,
+            probedIDs: result.probedNameIDs,
+            activeSet: bundleIDs,
+            into: &cachedAppNames,
+            probedMissingIDs: &probedNameIDs
+        )
         if !result.localizedNamesForSharedCache.isEmpty {
             (NSApp.delegate as? AppDelegate)?.seedNameCache(result.localizedNamesForSharedCache)
         }
@@ -1024,21 +1060,33 @@ struct BindingWheelView: View {
     }
 
     private func resolvedDisplayName(for app: AppRef) -> String {
-        let trimmed = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && trimmed != app.bundleID {
-            return trimmed
+        if let normalized = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: app.name,
+            forBundleID: app.bundleID
+        ) {
+            return normalized
         }
-        return cachedAppNames[app.bundleID] ?? app.bundleID
+        let normalizedID = app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: cachedAppNames[normalizedID],
+            forBundleID: normalizedID
+        ) ?? app.bundleID
     }
 
     private func resolvedPinnedAppName(bundleID: String, resolved: WheelResolvedSlot?) -> String {
-        if let app = resolved?.app, app.bundleID == bundleID {
-            let trimmed = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty && trimmed != bundleID {
-                return trimmed
-            }
+        let normalizedID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let app = resolved?.app,
+           app.bundleID.trimmingCharacters(in: .whitespacesAndNewlines) == normalizedID,
+           let normalized = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+               candidate: app.name,
+               forBundleID: normalizedID
+           ) {
+            return normalized
         }
-        return cachedAppNames[bundleID] ?? bundleID
+        return SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: cachedAppNames[normalizedID],
+            forBundleID: normalizedID
+        ) ?? bundleID
     }
 
     private func helpText(

@@ -112,6 +112,68 @@ final class NSWorkspaceArcRuntimeTests: XCTestCase {
         XCTAssertTrue(selected.isEmpty)
     }
 
+    func testSelectTargetsExcludesMatchingSelfPIDEvenWithoutSelfBundleIDAndIgnoresNonPositiveSelfPID() {
+        let selfRegular = Candidate(processIdentifier: 601, isTerminated: false, activationPolicy: .regular)
+        let peerRegular = Candidate(processIdentifier: 602, isTerminated: false, activationPolicy: .regular)
+        let peerAccessory = Candidate(processIdentifier: 603, isTerminated: false, activationPolicy: .accessory)
+
+        // Matching selfPID is excluded even when selfBundleID is nil or mismatched,
+        // while preserving other live .regular instances of the same bundle ID.
+        XCTAssertEqual(
+            NSWorkspaceArcRuntime.selectTargets(
+                bundleID: "com.example.shared",
+                selfBundleID: nil,
+                selfPID: 601,
+                candidates: [selfRegular, peerRegular, peerAccessory]
+            ),
+            [peerRegular]
+        )
+        XCTAssertEqual(
+            NSWorkspaceArcRuntime.selectTargets(
+                bundleID: "com.example.shared",
+                selfBundleID: "com.halo.other",
+                selfPID: 601,
+                candidates: [selfRegular, peerRegular]
+            ),
+            [peerRegular]
+        )
+
+        // When the only .regular candidate matches selfPID, falls back to remaining live .accessory instances.
+        XCTAssertEqual(
+            NSWorkspaceArcRuntime.selectTargets(
+                bundleID: "com.example.shared",
+                selfBundleID: nil,
+                selfPID: 601,
+                candidates: [selfRegular, peerAccessory]
+            ),
+            [peerAccessory]
+        )
+
+        // When selfPID is the sole live candidate, returns empty.
+        XCTAssertTrue(
+            NSWorkspaceArcRuntime.selectTargets(
+                bundleID: "com.example.shared",
+                selfBundleID: nil,
+                selfPID: 601,
+                candidates: [selfRegular]
+            ).isEmpty
+        )
+
+        // Non-positive or nil selfPID does not exclude valid live candidates.
+        for ignoredPID: pid_t? in [nil, 0, -1, pid_t.min] {
+            XCTAssertEqual(
+                NSWorkspaceArcRuntime.selectTargets(
+                    bundleID: "com.example.shared",
+                    selfBundleID: nil,
+                    selfPID: ignoredPID,
+                    candidates: [selfRegular, peerRegular]
+                ),
+                [selfRegular, peerRegular],
+                "selfPID=\(String(describing: ignoredPID)) must not exclude valid candidates"
+            )
+        }
+    }
+
     // MARK: - selectLiveRunningTarget & primaryArcTarget
 
     func testSelectLiveRunningTargetReturnsNilForBlankOrWhitespaceBundleID() {
@@ -228,6 +290,55 @@ final class NSWorkspaceArcRuntimeTests: XCTestCase {
                 selfBundleID: "com.halo.launcher"
             )
             XCTAssertEqual(resolved?.processIdentifier, finder.processIdentifier)
+        }
+    }
+
+    func testPrimaryArcTargetExcludesMatchingSelfPIDEvenWhenSelfBundleIDIsNilOrMismatched() {
+        if let finder = NSRunningApplication.haloLiveInstance(forBundleID: "com.apple.finder") {
+            let liveFinders = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+                .filter { !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy != .prohibited }
+
+            let nilBundleTarget = NSWorkspaceArcRuntime.primaryArcTarget(
+                forBundleID: "com.apple.finder",
+                selfBundleID: nil,
+                selfPID: finder.processIdentifier
+            )
+            let mismatchedBundleTarget = NSWorkspaceArcRuntime.primaryArcTarget(
+                forBundleID: "com.apple.finder",
+                selfBundleID: "com.halo.other",
+                selfPID: finder.processIdentifier
+            )
+
+            if liveFinders.count == 1 {
+                XCTAssertNil(nilBundleTarget)
+                XCTAssertNil(mismatchedBundleTarget)
+            } else {
+                XCTAssertNotEqual(nilBundleTarget?.processIdentifier, finder.processIdentifier)
+                XCTAssertNotEqual(mismatchedBundleTarget?.processIdentifier, finder.processIdentifier)
+            }
+
+            for ignoredPID: pid_t? in [nil, 0, -1] {
+                let resolved = NSWorkspaceArcRuntime.primaryArcTarget(
+                    forBundleID: "com.apple.finder",
+                    selfBundleID: nil,
+                    selfPID: ignoredPID
+                )
+                XCTAssertEqual(
+                    resolved?.processIdentifier,
+                    finder.processIdentifier,
+                    "selfPID=\(String(describing: ignoredPID)) must not exclude live Finder"
+                )
+            }
+        }
+
+        let current = NSRunningApplication.current
+        if let currentBundleID = current.bundleIdentifier, !currentBundleID.isEmpty {
+            let resolved = NSWorkspaceArcRuntime.primaryArcTarget(
+                forBundleID: currentBundleID,
+                selfBundleID: nil,
+                selfPID: current.processIdentifier
+            )
+            XCTAssertNotEqual(resolved?.processIdentifier, current.processIdentifier)
         }
     }
 

@@ -34,6 +34,7 @@ struct ActionsTab: View {
     @State private var sheet: Destination?
     @State private var pendingEditorBundleID: String?
     @State private var appNameCache: [String: String] = [:]
+    @State private var missingNameBundleIDs: Set<String> = []
     @State private var missingIconBundleIDs: Set<String> = []
     @State private var iconCacheVersion: UInt64 = 0
     @State private var revealTask: Task<Void, Never>?
@@ -58,7 +59,7 @@ struct ActionsTab: View {
 
     private struct RevealResult: Sendable {
         let url: URL
-        let displayName: String
+        let displayName: String?
         let prefetchedIcon: Bool
     }
 
@@ -201,7 +202,10 @@ struct ActionsTab: View {
                 ActionEditorSheet(
                     target: target,
                     existingActions: prefs.actions(forBundleID: target.bundleID),
-                    appDisplayName: appNameCache[target.bundleID],
+                    appDisplayName: SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                        candidate: appNameCache[target.bundleID],
+                        forBundleID: target.bundleID
+                    ),
                     isWindowOpen: isWindowOpen,
                     isWindowMiniaturized: isWindowMiniaturized,
                     isSystemSuspended: isSystemSuspended
@@ -239,6 +243,8 @@ struct ActionsTab: View {
         pendingEditorBundleID = nil
         draftBundleID = nil
         sheet = nil
+        missingNameBundleIDs = []
+        missingIconBundleIDs = []
         cancelRevealTask()
     }
 
@@ -399,7 +405,7 @@ struct ActionsTab: View {
     private func removeAllActions(for id: String) {
         let removed = prefs.actions(forBundleID: id)
         guard !removed.isEmpty else { return }
-        let appName = appNameCache[id] ?? id
+        let appName = cachedDisplayName(for: id)
         if draftBundleID == id {
             draftBundleID = nil
         }
@@ -457,7 +463,10 @@ struct ActionsTab: View {
                 }
                 guard !Task.isCancelled else { return nil }
                 AppIconResolver.invalidateMissing(for: id)
-                let displayName = AppIconResolver.localizedAppName(for: url)
+                let displayName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                    candidate: AppIconResolver.localizedAppName(for: url),
+                    forBundleID: id
+                )
                 var prefetchedIcon = false
                 if AppIconResolver.cachedIcon(for: id) == nil {
                     AppIconResolver.prefetchIcon(bundleID: id, url: url)
@@ -478,8 +487,14 @@ struct ActionsTab: View {
             else { return }
 
             if let result {
-                if appNameCache[id] != result.displayName {
-                    appNameCache[id] = result.displayName
+                if let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                    candidate: result.displayName,
+                    forBundleID: id
+                ) {
+                    if appNameCache[id] != validName {
+                        appNameCache[id] = validName
+                    }
+                    missingNameBundleIDs.remove(id)
                 }
                 let clearedMissing = missingIconBundleIDs.remove(id) != nil
                 if result.prefetchedIcon || clearedMissing {
@@ -851,10 +866,10 @@ struct ActionsTab: View {
 
     private var allRelevantBundleIDs: [String] {
         var ids = prefs.actionBoundBundleIDs
-        if let draftBundleID, !ids.contains(draftBundleID) {
+        if let draftBundleID {
             ids.append(draftBundleID)
         }
-        return ids
+        return SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(ids)
     }
 
     private var metadataKey: MetadataKey {
@@ -872,18 +887,14 @@ struct ActionsTab: View {
             isMiniaturized: key.isWindowMiniaturized,
             isSystemSuspended: key.isSystemSuspended
         ) else { return }
-        let bundleIDs = key.bundleIDs
-        var seen = Set<String>()
-        var uniqueIDs: [String] = []
-        uniqueIDs.reserveCapacity(bundleIDs.count)
-        for id in bundleIDs where seen.insert(id).inserted {
-            uniqueIDs.append(id)
-        }
-
+        let uniqueIDs = SettingsAppMetadataPolicy.normalizedMetadataBundleIDs(key.bundleIDs)
         let activeSet = Set(uniqueIDs)
         guard !uniqueIDs.isEmpty else {
             if !appNameCache.isEmpty {
                 appNameCache = [:]
+            }
+            if !missingNameBundleIDs.isEmpty {
+                missingNameBundleIDs = []
             }
             if !missingIconBundleIDs.isEmpty {
                 missingIconBundleIDs = []
@@ -891,37 +902,63 @@ struct ActionsTab: View {
             return
         }
 
-        let existingNames = appNameCache
-        let existingMissing = missingIconBundleIDs
+        let pendingNameIDs = Set(
+            SettingsAppMetadataPolicy.pendingNameProbeBundleIDs(
+                activeIDs: uniqueIDs,
+                cachedNames: appNameCache,
+                probedMissingIDs: missingNameBundleIDs
+            )
+        )
+        let existingMissingIcons = missingIconBundleIDs
         let pending = uniqueIDs.compactMap { id -> (id: String, needsName: Bool, needsIcon: Bool)? in
-            let needsName = existingNames[id] == nil
-            let needsIcon = AppIconResolver.cachedIcon(for: id) == nil && !existingMissing.contains(id)
+            let needsName = pendingNameIDs.contains(id)
+            let needsIcon = AppIconResolver.cachedIcon(for: id) == nil && !existingMissingIcons.contains(id)
             guard needsName || needsIcon else { return nil }
             return (id, needsName, needsIcon)
         }
 
         guard !pending.isEmpty else {
-            if appNameCache.keys.contains(where: { !activeSet.contains($0) }) {
-                appNameCache = appNameCache.filter { activeSet.contains($0.key) }
+            var prunedNames = appNameCache
+            var prunedMissingNames = missingNameBundleIDs
+            SettingsAppMetadataPolicy.applyResolvedNames(
+                [:],
+                probedIDs: [],
+                activeSet: activeSet,
+                into: &prunedNames,
+                probedMissingIDs: &prunedMissingNames
+            )
+            if prunedNames != appNameCache {
+                appNameCache = prunedNames
             }
-            let prunedMissing = missingIconBundleIDs.intersection(activeSet)
-            if prunedMissing != missingIconBundleIDs {
-                missingIconBundleIDs = prunedMissing
+            if prunedMissingNames != missingNameBundleIDs {
+                missingNameBundleIDs = prunedMissingNames
+            }
+            let prunedMissingIcons = missingIconBundleIDs.intersection(activeSet)
+            if prunedMissingIcons != missingIconBundleIDs {
+                missingIconBundleIDs = prunedMissingIcons
             }
             return
         }
 
-        let worker = Task.detached(priority: .userInitiated) { () -> (names: [String: String], missingIDs: Set<String>, foundIDs: Set<String>, prefetchedIcon: Bool) in
+        let worker = Task.detached(priority: .userInitiated) { () -> (names: [String: String], probedNameIDs: Set<String>, missingIDs: Set<String>, foundIDs: Set<String>, prefetchedIcon: Bool) in
             var resolvedNames: [String: String] = [:]
+            var probedNameIDs: Set<String> = []
             var missingIDs: Set<String> = []
             var foundIDs: Set<String> = []
             var prefetchedIcon = false
             for item in pending {
-                if Task.isCancelled { return ([:], [], [], false) }
+                if Task.isCancelled { return ([:], [], [], [], false) }
                 if let url = AppIconResolver.applicationURL(for: item.id) {
                     foundIDs.insert(item.id)
                     if item.needsName {
-                        resolvedNames[item.id] = AppIconResolver.localizedAppName(for: url)
+                        let localized = AppIconResolver.localizedAppName(for: url)
+                        if let validName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                            candidate: localized,
+                            forBundleID: item.id
+                        ) {
+                            resolvedNames[item.id] = validName
+                        }
+                        probedNameIDs.insert(item.id)
                     }
                     if item.needsIcon {
                         AppIconResolver.prefetchIcon(bundleID: item.id, url: url)
@@ -930,11 +967,11 @@ struct ActionsTab: View {
                 } else {
                     missingIDs.insert(item.id)
                     if item.needsName {
-                        resolvedNames[item.id] = item.id
+                        probedNameIDs.insert(item.id)
                     }
                 }
             }
-            return (resolvedNames, missingIDs, foundIDs, prefetchedIcon)
+            return (resolvedNames, probedNameIDs, missingIDs, foundIDs, prefetchedIcon)
         }
         let result = await withTaskCancellationHandler {
             await worker.value
@@ -949,18 +986,26 @@ struct ActionsTab: View {
                   isSystemSuspended: isSystemSuspended
               ) else { return }
 
-        var updated = appNameCache.filter { activeSet.contains($0.key) }
-        for (id, name) in result.names {
-            updated[id] = name
+        var updatedNames = appNameCache
+        var updatedMissingNames = missingNameBundleIDs
+        SettingsAppMetadataPolicy.applyResolvedNames(
+            result.names,
+            probedIDs: result.probedNameIDs,
+            activeSet: activeSet,
+            into: &updatedNames,
+            probedMissingIDs: &updatedMissingNames
+        )
+        if updatedNames != appNameCache {
+            appNameCache = updatedNames
         }
-        if updated != appNameCache {
-            appNameCache = updated
+        if updatedMissingNames != missingNameBundleIDs {
+            missingNameBundleIDs = updatedMissingNames
         }
-        var updatedMissing = missingIconBundleIDs.intersection(activeSet)
-        updatedMissing.subtract(result.foundIDs)
-        updatedMissing.formUnion(result.missingIDs)
-        if updatedMissing != missingIconBundleIDs {
-            missingIconBundleIDs = updatedMissing
+        var updatedMissingIcons = missingIconBundleIDs.intersection(activeSet)
+        updatedMissingIcons.subtract(result.foundIDs)
+        updatedMissingIcons.formUnion(result.missingIDs)
+        if updatedMissingIcons != missingIconBundleIDs {
+            missingIconBundleIDs = updatedMissingIcons
         }
         if result.prefetchedIcon {
             iconCacheVersion &+= 1
@@ -968,15 +1013,18 @@ struct ActionsTab: View {
     }
 
     private func cachedDisplayName(for bundleID: String) -> String {
-        appNameCache[bundleID] ?? bundleID
+        SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: appNameCache[bundleID],
+            forBundleID: bundleID
+        ) ?? bundleID
     }
 
     /// A deep link from an empty Arc slot selects an app before its first save.
     private var sortedBundleIDs: [String] {
-        let ids = allRelevantBundleIDs
-        let names = ids.map { (id: $0, name: cachedDisplayName(for: $0)) }
-        return names.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            .map(\.id)
+        SettingsAppMetadataPolicy.sortedActionBundleIDs(
+            allRelevantBundleIDs,
+            cachedNames: appNameCache
+        )
     }
 
     private func payloadPreview(_ action: HaloAction) -> String {
@@ -1198,7 +1246,10 @@ struct ActionEditorSheet: View {
     ) {
         self.target = target
         self.existingActions = existingActions
-        self.initialAppDisplayName = appDisplayName
+        self.initialAppDisplayName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: appDisplayName,
+            forBundleID: target.bundleID
+        )
         self.isWindowOpen = isWindowOpen
         self.isWindowMiniaturized = isWindowMiniaturized
         self.isSystemSuspended = isSystemSuspended
@@ -1366,8 +1417,12 @@ struct ActionEditorSheet: View {
             isSheetVisible = true
             canRunMetadataWarmup = effectiveCanRunMetadataWarmup
             isHostCanRunTest = canRunLiveTest
-            if resolvedAppDisplayName == nil, let initialAppDisplayName {
-                resolvedAppDisplayName = initialAppDisplayName
+            if resolvedAppDisplayName == nil,
+               let validInitialName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                   candidate: initialAppDisplayName,
+                   forBundleID: target.bundleID
+               ) {
+                resolvedAppDisplayName = validInitialName
             }
             updateSymbolValidity()
             DispatchQueue.main.async {
@@ -1435,7 +1490,11 @@ struct ActionEditorSheet: View {
         canRunMetadataWarmup = true
 
         let bundleID = key.bundleID
-        let needsName = resolvedAppDisplayName == nil && initialAppDisplayName == nil
+        let normalizedExistingName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: resolvedAppDisplayName ?? initialAppDisplayName,
+            forBundleID: bundleID
+        )
+        let needsName = normalizedExistingName == nil
         let needsIcon = AppIconResolver.cachedIcon(for: bundleID) == nil
         guard needsName || needsIcon else {
             hydratedBundleID = bundleID
@@ -1445,11 +1504,14 @@ struct ActionEditorSheet: View {
         let worker = Task.detached(priority: .userInitiated) { () -> (displayName: String?, prefetchedIcon: Bool) in
             if Task.isCancelled { return (nil, false) }
             guard let url = AppIconResolver.applicationURL(for: bundleID) else {
-                return (needsName ? bundleID : nil, false)
+                return (nil, false)
             }
             if Task.isCancelled { return (nil, false) }
             let displayName = needsName
-                ? AppIconResolver.localizedAppName(for: url)
+                ? SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+                    candidate: AppIconResolver.localizedAppName(for: url),
+                    forBundleID: bundleID
+                )
                 : nil
             var prefetchedIcon = false
             if needsIcon, !Task.isCancelled {
@@ -1473,7 +1535,10 @@ struct ActionEditorSheet: View {
                   hasHydratedCurrentTarget: hydratedBundleID == bundleID
               )
         else { return }
-        if let displayName = result.displayName, resolvedAppDisplayName == nil {
+        if let displayName = SettingsAppMetadataPolicy.normalizedEditorDisplayName(
+            candidate: result.displayName,
+            forBundleID: bundleID
+        ), resolvedAppDisplayName == nil {
             resolvedAppDisplayName = displayName
         }
         if result.prefetchedIcon {

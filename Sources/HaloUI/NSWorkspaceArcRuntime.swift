@@ -48,13 +48,15 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
 
     /// Selects Action Arc target processes for `bundleID`:
     /// - Rejects blank targets and Halo's own bundle ID (case-insensitively).
-    /// - Excludes terminated processes, invalid PIDs (`<= 0`), and `.prohibited`
+    /// - Excludes Halo's own process (`selfPID > 0 && candidate.processIdentifier == selfPID`),
+    ///   terminated processes, invalid PIDs (`<= 0`), and `.prohibited`
     ///   background daemons/helpers.
     /// - Prefers all live `.regular` instances (preserving order), falling back
     ///   to all live `.accessory` instances when no `.regular` instance exists.
     internal static func selectTargets(
         bundleID: String,
         selfBundleID: String?,
+        selfPID: pid_t? = nil,
         candidates: [ArcProcessCandidate]
     ) -> [ArcProcessCandidate] {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,8 +66,13 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
            trimmed.caseInsensitiveCompare(selfID) == .orderedSame {
             return []
         }
-        let live = candidates.filter {
-            !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy != .prohibited
+        let live = candidates.filter { candidate in
+            if let selfPID, selfPID > 0, candidate.processIdentifier == selfPID {
+                return false
+            }
+            return !candidate.isTerminated
+                && candidate.processIdentifier > 0
+                && candidate.activationPolicy != .prohibited
         }
         let regular = live.filter { $0.activationPolicy == .regular }
         if !regular.isEmpty {
@@ -96,14 +103,15 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
     }
 
     /// Picks the primary live Action Arc target application for `bundleID`:
-    /// trims `bundleID`, excludes Halo's own bundle ID (case-insensitively),
-    /// excludes terminated / non-positive PID / `.prohibited` daemons, and
-    /// prefers `.regular` before `.accessory`.
+    /// trims `bundleID`, excludes Halo's own process (`selfPID`) and bundle ID
+    /// (case-insensitively), excludes terminated / non-positive PID / `.prohibited`
+    /// daemons, and prefers `.regular` before `.accessory`.
     public static func primaryArcTarget(
         forBundleID bundleID: String,
-        selfBundleID: String? = Bundle.main.bundleIdentifier
+        selfBundleID: String? = Bundle.main.bundleIdentifier,
+        selfPID: pid_t? = ProcessInfo.processInfo.processIdentifier
     ) -> NSRunningApplication? {
-        runningTargetApps(for: bundleID, selfBundleID: selfBundleID).first
+        runningTargetApps(for: bundleID, selfBundleID: selfBundleID, selfPID: selfPID).first
     }
 
     public func quit(bundleID: String) -> Bool {
@@ -134,12 +142,17 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
     }
 
     private func targetRunningApps(for bundleID: String) -> [NSRunningApplication] {
-        Self.runningTargetApps(for: bundleID, selfBundleID: Bundle.main.bundleIdentifier)
+        Self.runningTargetApps(
+            for: bundleID,
+            selfBundleID: Bundle.main.bundleIdentifier,
+            selfPID: ProcessInfo.processInfo.processIdentifier
+        )
     }
 
     private static func runningTargetApps(
         for bundleID: String,
-        selfBundleID: String?
+        selfBundleID: String?,
+        selfPID: pid_t? = ProcessInfo.processInfo.processIdentifier
     ) -> [NSRunningApplication] {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -160,13 +173,15 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
         let selected = selectTargets(
             bundleID: trimmed,
             selfBundleID: selfBundleID,
+            selfPID: selfPID,
             candidates: candidates
         )
         guard !selected.isEmpty else { return [] }
         var appsByPID: [pid_t: NSRunningApplication] = [:]
         appsByPID.reserveCapacity(running.count)
         for (app, candidate) in zip(running, candidates)
-            where !candidate.isTerminated
+            where !(selfPID.map { $0 > 0 && candidate.processIdentifier == $0 } ?? false)
+                && !candidate.isTerminated
                 && candidate.processIdentifier > 0
                 && candidate.activationPolicy != .prohibited {
             if appsByPID[candidate.processIdentifier] == nil {

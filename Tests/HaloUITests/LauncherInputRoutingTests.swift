@@ -214,6 +214,95 @@ final class LauncherInputRoutingTests: XCTestCase {
         )
     }
 
+    func test_summonGate_evaluate_pidFirstSelfExclusionAndPrecedence() {
+        let whitelist: Set<String> = ["com.microsoft.VSCode", "com.halo.unbundled"]
+
+        // Matching positive frontmostPID == selfPID allows summon even when
+        // selfBundleID is nil or mismatched and frontmostBundleID is whitelisted.
+        XCTAssertEqual(
+            LauncherSummonGate.evaluate(
+                hasModalWindow: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                frontmostBundleID: "com.microsoft.VSCode",
+                selfBundleID: nil,
+                whitelist: whitelist,
+                frontmostPID: 4321,
+                selfPID: 4321
+            ),
+            .allow
+        )
+        XCTAssertEqual(
+            LauncherSummonGate.evaluate(
+                hasModalWindow: false,
+                isProfileMenuOpen: false,
+                isGridContextMenuOpen: false,
+                frontmostBundleID: "com.halo.unbundled",
+                selfBundleID: "com.halo.other",
+                whitelist: whitelist,
+                frontmostPID: 4321,
+                selfPID: 4321
+            ),
+            .allow
+        )
+
+        // Modal dialog, open menus, and active hotkey capture still take
+        // precedence over matching frontmostPID == selfPID.
+        for (modal, profileMenu, gridMenu, capturing) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, false, false, true),
+        ] {
+            XCTAssertEqual(
+                LauncherSummonGate.evaluate(
+                    hasModalWindow: modal,
+                    isProfileMenuOpen: profileMenu,
+                    isGridContextMenuOpen: gridMenu,
+                    frontmostBundleID: "com.microsoft.VSCode",
+                    selfBundleID: nil,
+                    whitelist: whitelist,
+                    isCapturingHotkey: capturing,
+                    frontmostPID: 4321,
+                    selfPID: 4321
+                ),
+                .suppressSilently,
+                "Silent suppression must outrank matching selfPID (modal=\(modal), profile=\(profileMenu), grid=\(gridMenu), capturing=\(capturing))"
+            )
+        }
+
+        // Non-positive, nil, or mismatched PIDs must NOT bypass whitelist suppression.
+        let nonMatchingPairs: [(pid_t?, pid_t?)] = [
+            (0, 0),
+            (-1, -1),
+            (pid_t.min, pid_t.min),
+            (0, 4321),
+            (4321, 0),
+            (-1, 4321),
+            (4321, -1),
+            (nil, 4321),
+            (4321, nil),
+            (nil, nil),
+            (4321, 4322),
+        ]
+        for (frontPID, ownPID) in nonMatchingPairs {
+            XCTAssertEqual(
+                LauncherSummonGate.evaluate(
+                    hasModalWindow: false,
+                    isProfileMenuOpen: false,
+                    isGridContextMenuOpen: false,
+                    frontmostBundleID: "com.microsoft.VSCode",
+                    selfBundleID: nil,
+                    whitelist: whitelist,
+                    frontmostPID: frontPID,
+                    selfPID: ownPID
+                ),
+                .suppressWhitelisted(bundleID: "com.microsoft.VSCode"),
+                "PIDs (\(String(describing: frontPID)), \(String(describing: ownPID))) must not bypass whitelist suppression"
+            )
+        }
+    }
+
     // MARK: - LauncherLocalClickDismissPolicy
 
     func test_localClickDismiss_returnsTrueForSecondaryHaloWindowWhileVisible() {

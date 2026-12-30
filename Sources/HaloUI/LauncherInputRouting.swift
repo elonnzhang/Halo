@@ -39,11 +39,13 @@ public enum LauncherSummonGate {
     /// Order of precedence:
     /// 1. Modal dialog, active hotkey capture, or open launcher context/profile
     ///    menu → `.suppressSilently` (never records a whitelist suppression event).
-    /// 2. Nil or whitespace-only frontmost bundle ID → `.allow`.
-    /// 3. Case-insensitive match against Halo's own `selfBundleID` → `.allow`
+    /// 2. Positive `frontmostPID == selfPID` → `.allow` (PID-first self-exclusion,
+    ///    even when `selfBundleID` is nil or `frontmostBundleID` appears in `whitelist`).
+    /// 3. Nil or whitespace-only frontmost bundle ID → `.allow`.
+    /// 4. Case-insensitive match against Halo's own `selfBundleID` → `.allow`
     ///    (Halo never suppresses itself even if its bundle ID appears in `whitelist`).
-    /// 4. Trimmed frontmost bundle ID present in `whitelist` → `.suppressWhitelisted`.
-    /// 5. Otherwise → `.allow`.
+    /// 5. Trimmed frontmost bundle ID present in `whitelist` → `.suppressWhitelisted`.
+    /// 6. Otherwise → `.allow`.
     public static func evaluate(
         hasModalWindow: Bool,
         isProfileMenuOpen: Bool,
@@ -51,7 +53,9 @@ public enum LauncherSummonGate {
         frontmostBundleID: String?,
         selfBundleID: String?,
         whitelist: Set<String>,
-        isCapturingHotkey: Bool = false
+        isCapturingHotkey: Bool = false,
+        frontmostPID: pid_t? = nil,
+        selfPID: pid_t? = nil
     ) -> SummonSuppressionDecision {
         if shouldSuppressSummon(
             hasModalWindow: hasModalWindow,
@@ -60,6 +64,13 @@ public enum LauncherSummonGate {
             isCapturingHotkey: isCapturingHotkey
         ) {
             return .suppressSilently
+        }
+        if let frontPID = frontmostPID,
+           let ownPID = selfPID,
+           frontPID > 0,
+           ownPID > 0,
+           frontPID == ownPID {
+            return .allow
         }
         guard let normalizedFrontmost = frontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
               !normalizedFrontmost.isEmpty

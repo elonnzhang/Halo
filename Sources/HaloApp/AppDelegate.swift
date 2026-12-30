@@ -1188,14 +1188,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func shouldSuppressSummon(trigger: SuppressionTrigger) -> Bool {
+        let frontmostApp = NSWorkspace.shared.frontmostApplication
         switch LauncherSummonGate.evaluate(
             hasModalWindow: NSApp?.modalWindow != nil,
             isProfileMenuOpen: state.isProfileMenuOpen,
             isGridContextMenuOpen: state.gridState.isContextMenuOpen,
-            frontmostBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+            frontmostBundleID: frontmostApp?.bundleIdentifier,
             selfBundleID: Bundle.main.bundleIdentifier,
             whitelist: whitelistSet,
-            isCapturingHotkey: isCapturingHotkey
+            isCapturingHotkey: isCapturingHotkey,
+            frontmostPID: frontmostApp?.processIdentifier,
+            selfPID: ProcessInfo.processInfo.processIdentifier
         ) {
         case .allow:
             return false

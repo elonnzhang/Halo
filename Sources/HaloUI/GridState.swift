@@ -1661,19 +1661,24 @@ public final class GridState: ObservableObject {
 
     /// Pure predicate that normalizes a running application's bundle identifier
     /// when it represents a live, non-terminated `.regular` macOS application
-    /// with a valid positive process identifier, excluding `excludingBundleID`
-    /// case-insensitively after trimming surrounding whitespace.
+    /// with a valid positive process identifier, excluding `excludingPID`
+    /// (when positive) before falling back to case-insensitive `excludingBundleID`
+    /// comparison after trimming surrounding whitespace.
     nonisolated public static func normalizedLiveRegularBundleID(
         bundleID: String?,
         activationPolicy: NSApplication.ActivationPolicy,
         isTerminated: Bool,
         processIdentifier: pid_t,
-        excludingBundleID: String? = Bundle.main.bundleIdentifier
+        excludingBundleID: String? = Bundle.main.bundleIdentifier,
+        excludingPID: pid_t? = ProcessInfo.processInfo.processIdentifier
     ) -> String? {
         guard !isTerminated,
               activationPolicy == .regular,
               processIdentifier > 0
         else { return nil }
+        if let selfPID = excludingPID, selfPID > 0, processIdentifier == selfPID {
+            return nil
+        }
         return normalizedExternalBundleID(bundleID, excludingBundleID: excludingBundleID)
     }
 
@@ -1681,33 +1686,41 @@ public final class GridState: ObservableObject {
     /// `NSRunningApplication`.
     nonisolated public static func normalizedLiveRegularBundleID(
         _ app: NSRunningApplication,
-        excludingBundleID: String? = Bundle.main.bundleIdentifier
+        excludingBundleID: String? = Bundle.main.bundleIdentifier,
+        excludingPID: pid_t? = ProcessInfo.processInfo.processIdentifier
     ) -> String? {
         normalizedLiveRegularBundleID(
             bundleID: app.bundleIdentifier,
             activationPolicy: app.activationPolicy,
             isTerminated: app.isTerminated,
             processIdentifier: app.processIdentifier,
-            excludingBundleID: excludingBundleID
+            excludingBundleID: excludingBundleID,
+            excludingPID: excludingPID
         )
     }
 
     /// Returns `true` when `app` is a live, non-terminated `.regular` macOS app
     /// with a positive PID and non-empty bundle identifier other than
-    /// `excludingBundleID`.
+    /// `excludingPID` / `excludingBundleID`.
     nonisolated public static func isLiveRegularRunningApp(
         _ app: NSRunningApplication,
-        excludingBundleID: String? = Bundle.main.bundleIdentifier
+        excludingBundleID: String? = Bundle.main.bundleIdentifier,
+        excludingPID: pid_t? = ProcessInfo.processInfo.processIdentifier
     ) -> Bool {
-        normalizedLiveRegularBundleID(app, excludingBundleID: excludingBundleID) != nil
+        normalizedLiveRegularBundleID(
+            app,
+            excludingBundleID: excludingBundleID,
+            excludingPID: excludingPID
+        ) != nil
     }
 
     /// Returns normalized bundle identifiers for all live, non-terminated
-    /// `.regular` macOS apps in `apps` (excluding `excludingBundleID` and any
-    /// bundle identifier present in `blocklist`).
+    /// `.regular` macOS apps in `apps` (excluding `excludingPID`,
+    /// `excludingBundleID`, and any bundle identifier present in `blocklist`).
     nonisolated public static func liveRegularRunningBundleIDs(
         from apps: [NSRunningApplication] = NSWorkspace.shared.runningApplications,
         excludingBundleID: String? = Bundle.main.bundleIdentifier,
+        excludingPID: pid_t? = ProcessInfo.processInfo.processIdentifier,
         blocklist: Set<String> = []
     ) -> Set<String> {
         var result: Set<String> = []
@@ -1715,7 +1728,8 @@ public final class GridState: ObservableObject {
         for app in apps {
             if let bundleID = normalizedLiveRegularBundleID(
                 app,
-                excludingBundleID: excludingBundleID
+                excludingBundleID: excludingBundleID,
+                excludingPID: excludingPID
             ), !blocklist.contains(bundleID) {
                 result.insert(bundleID)
             }
@@ -1724,11 +1738,13 @@ public final class GridState: ObservableObject {
     }
 
     /// Returns bundle URLs for currently running, non-terminated `.regular`
-    /// macOS apps (excluding `excludingBundleID`) whose `.app` bundle exists on
-    /// disk. Deduplicated case-insensitively by bundle identifier (keeping first)
-    /// and sorted deterministically by `(bundleID.lowercased(), url.path)`.
+    /// macOS apps (excluding `excludingPID` and `excludingBundleID`) whose
+    /// `.app` bundle exists on disk. Deduplicated case-insensitively by bundle
+    /// identifier (keeping first) and sorted deterministically by
+    /// `(bundleID.lowercased(), url.path)`.
     nonisolated internal static func runningRegularAppURLs(
-        excludingBundleID: String? = Bundle.main.bundleIdentifier
+        excludingBundleID: String? = Bundle.main.bundleIdentifier,
+        excludingPID: pid_t? = ProcessInfo.processInfo.processIdentifier
     ) -> [URL] {
         let fm = FileManager.default
         var seen: Set<String> = []
@@ -1740,7 +1756,8 @@ public final class GridState: ObservableObject {
                 activationPolicy: app.activationPolicy,
                 isTerminated: app.isTerminated,
                 processIdentifier: app.processIdentifier,
-                excludingBundleID: excludingBundleID
+                excludingBundleID: excludingBundleID,
+                excludingPID: excludingPID
             ) else { continue }
             guard let url = app.bundleURL,
                   url.isFileURL,
