@@ -841,7 +841,18 @@ struct AppsTab: View {
     @State private var needsRefreshOnResume = false
     @State private var inFlightWarmupCount = 0
     @State private var suppressNextKeyRefreshUptime: TimeInterval?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.controlActiveState) private var controlActiveState
+
+    private var stageChrome: BindingWheelChromePolicy.StageChromeStyle {
+        BindingWheelChromePolicy.stageChrome(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
 
     private var cacheFingerprint: CacheFingerprint {
         CacheFingerprint(
@@ -1047,7 +1058,8 @@ struct AppsTab: View {
     /// Centered dark smoked preview stage so the translucent radial wheel
     /// pops crisply against both Light and Dark Settings appearances.
     private func wheelStageCard(snapshot: WheelSlotSnapshot) -> some View {
-        ZStack {
+        let chrome = stageChrome
+        return ZStack {
             HaloWheelStageSurface(
                 tint: prefs.activeProfile.tint?.swiftUIColor,
                 cornerRadius: SettingsRadius.secondaryCard
@@ -1061,13 +1073,13 @@ struct AppsTab: View {
                             .frame(width: 8, height: 8)
                         Text(prefs.activeProfile.name)
                             .font(HaloFont.sectionTitle)
-                            .foregroundStyle(Color.white.opacity(0.92))
+                            .foregroundStyle(Color.white.opacity(chrome.titleOpacity))
                             .lineLimit(1)
                         Text("·")
-                            .foregroundStyle(Color.white.opacity(0.38))
+                            .foregroundStyle(Color.white.opacity(chrome.separatorDotOpacity))
                         Text(bindingSummary(snapshot: snapshot))
                             .font(HaloFont.caption)
-                            .foregroundStyle(Color.white.opacity(0.64))
+                            .foregroundStyle(Color.white.opacity(chrome.subtitleOpacity))
                             .lineLimit(1)
                     }
                     Spacer(minLength: 12)
@@ -1076,7 +1088,7 @@ struct AppsTab: View {
                             if hasPinnedApps && prefs.slotSource == .usageAndPins {
                                 pinRotationButtons
                                 Rectangle()
-                                    .fill(Color.white.opacity(0.18))
+                                    .fill(Color.white.opacity(chrome.dividerOpacity))
                                     .frame(width: 1, height: 11)
                                     .accessibilityHidden(true)
                             }
@@ -1087,7 +1099,7 @@ struct AppsTab: View {
                             }
                             .buttonStyle(.borderless)
                             .font(HaloFont.captionMedium)
-                            .foregroundStyle(Color.white.opacity(0.68))
+                            .foregroundStyle(Color.white.opacity(chrome.actionInkOpacity))
                         }
                     }
                 }
@@ -1106,15 +1118,15 @@ struct AppsTab: View {
                 HStack(spacing: 16) {
                     Label("Pinned (locked)", systemImage: "pin.fill")
                         .font(HaloFont.micro)
-                        .foregroundStyle(Color.white.opacity(0.62))
+                        .foregroundStyle(Color.white.opacity(chrome.legendOpacity))
                     if prefs.slotSource == .runningDockApps {
                         Label("Open in Dock (click to pin)", systemImage: "dock.rectangle")
                             .font(HaloFont.micro)
-                            .foregroundStyle(Color.white.opacity(0.62))
+                            .foregroundStyle(Color.white.opacity(chrome.legendOpacity))
                     } else if !prefs.spatialMemoryMode {
                         Label("Auto-filled (click to pin)", systemImage: "sparkles")
                             .font(HaloFont.micro)
-                            .foregroundStyle(Color.white.opacity(0.62))
+                            .foregroundStyle(Color.white.opacity(chrome.legendOpacity))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -1283,7 +1295,8 @@ struct AppsTab: View {
     }
 
     private var pinRotationButtons: some View {
-        HStack(spacing: 2) {
+        let chrome = stageChrome
+        return HStack(spacing: 2) {
             Button {
                 prefs.rotateActiveProfilePins(by: -1)
             } label: {
@@ -1293,7 +1306,7 @@ struct AppsTab: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .foregroundStyle(Color.white.opacity(0.68))
+            .foregroundStyle(Color.white.opacity(chrome.actionInkOpacity))
             .help("Rotate pins counter-clockwise")
             .accessibilityLabel(Text("Rotate pins counter-clockwise"))
 
@@ -1306,7 +1319,7 @@ struct AppsTab: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .foregroundStyle(Color.white.opacity(0.68))
+            .foregroundStyle(Color.white.opacity(chrome.actionInkOpacity))
             .help("Rotate pins clockwise")
             .accessibilityLabel(Text("Rotate pins clockwise"))
         }
@@ -1714,6 +1727,7 @@ struct AppsTab: View {
                 appCount
             )
         }
+        let chrome = stageChrome
         return HStack(spacing: 6) {
             Image(systemName: ringCount > 1 ? "circle.hexagongrid" : "circle.dashed")
                 .font(.system(size: 12, weight: .semibold))
@@ -1724,14 +1738,22 @@ struct AppsTab: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(
-            Capsule(style: .continuous)
-                .fill(SettingsLayout.controlFill)
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(profileColor.opacity(0.32), lineWidth: 0.75)
+        .background {
+            let shape = Capsule(style: .continuous)
+            ZStack {
+                if chrome.dynamicBadgeUsesOpaqueBase {
+                    shape.fill(Color(white: chrome.dynamicBadgeBaseWhite).opacity(chrome.dynamicBadgeBaseOpacity))
+                } else {
+                    shape.fill(SettingsLayout.controlFill)
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    profileColor.opacity(chrome.dynamicBadgeBorderOpacity),
+                    lineWidth: chrome.dynamicBadgeBorderWidth
                 )
-        )
+            )
+        }
     }
 
     private func bindingSummary(snapshot: WheelSlotSnapshot) -> String {

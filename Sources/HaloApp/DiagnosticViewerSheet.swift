@@ -249,6 +249,15 @@ struct DiagnosticViewerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var diagnosticChromeStyle: DiagnosticChromePolicy.Style {
+        DiagnosticChromePolicy.style(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
 
     enum Tab: String, CaseIterable, Identifiable {
         case insights
@@ -978,12 +987,35 @@ struct DiagnosticViewerSheet: View {
     }
 
     private func modeBadge(_ title: LocalizedStringKey) -> some View {
-        Text(title)
+        let chrome = diagnosticChromeStyle
+        return Text(title)
             .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(colorSchemeContrast == .increased ? .primary : .secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(Capsule().fill(Color.primary.opacity(0.08)))
+            .background {
+                if chrome.neutralCapsuleUsesOpaqueBase {
+                    ZStack {
+                        Capsule()
+                            .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+                        Capsule()
+                            .fill(Color.primary.opacity(chrome.neutralCapsuleFillOpacity))
+                    }
+                } else {
+                    Capsule()
+                        .fill(Color.primary.opacity(chrome.neutralCapsuleFillOpacity))
+                }
+            }
+            .overlay {
+                if chrome.neutralCapsuleBorderWidth > 0 {
+                    Capsule()
+                        .strokeBorder(
+                            (colorScheme == .dark ? Color.white : Color.black)
+                                .opacity(chrome.neutralCapsuleBorderOpacity),
+                            lineWidth: chrome.neutralCapsuleBorderWidth
+                        )
+                }
+            }
             .lineLimit(1)
             .fixedSize()
     }
@@ -1178,11 +1210,34 @@ struct DiagnosticViewerSheet: View {
             HStack(spacing: 8) {
                 Text("Runner-ups")
                     .font(.system(size: 12, weight: .semibold))
+                let chrome = diagnosticChromeStyle
                 Text("\(report.runnerUps.count)")
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .background {
+                        if chrome.neutralCapsuleUsesOpaqueBase {
+                            ZStack {
+                                Capsule()
+                                    .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+                                Capsule()
+                                    .fill(Color.primary.opacity(chrome.neutralCapsuleFillOpacity))
+                            }
+                        } else {
+                            Capsule()
+                                .fill(Color.primary.opacity(chrome.neutralCapsuleFillOpacity))
+                        }
+                    }
+                    .overlay {
+                        if chrome.neutralCapsuleBorderWidth > 0 {
+                            Capsule()
+                                .strokeBorder(
+                                    (colorScheme == .dark ? Color.white : Color.black)
+                                        .opacity(chrome.neutralCapsuleBorderOpacity),
+                                    lineWidth: chrome.neutralCapsuleBorderWidth
+                                )
+                        }
+                    }
                 Text("Next in line from the 7-day window")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -1253,25 +1308,38 @@ struct DiagnosticViewerSheet: View {
     private func sourceBadge(_ source: SlotSource) -> some View {
         let color = sourceColor(source)
         let isIncreasedContrast = colorSchemeContrast == .increased
+        let chrome = diagnosticChromeStyle
         let inkColor: Color = source == .empty
             ? (isIncreasedContrast ? .primary : .secondary)
             : color
+        let overlayOpacity: Double = source == .empty
+            ? (chrome.tintedBadgeUsesOpaqueBase || isIncreasedContrast ? 0.12 : 0.10)
+            : chrome.tintedBadgeOverlayOpacity
         return Text(sourceLabel(source))
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(inkColor)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .frame(minWidth: 54)
-            .background(
-                Capsule()
-                    .fill(color.opacity(source == .empty ? 0.10 : 0.14))
-            )
+            .background {
+                if chrome.tintedBadgeUsesOpaqueBase {
+                    ZStack {
+                        Capsule()
+                            .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+                        Capsule()
+                            .fill(color.opacity(overlayOpacity))
+                    }
+                } else {
+                    Capsule()
+                        .fill(color.opacity(overlayOpacity))
+                }
+            }
             .overlay {
-                if isIncreasedContrast {
+                if chrome.tintedBadgeBorderWidth > 0 {
                     Capsule()
                         .strokeBorder(
-                            inkColor.opacity(0.65),
-                            lineWidth: 1.0
+                            inkColor.opacity(chrome.tintedBadgeBorderOpacity),
+                            lineWidth: chrome.tintedBadgeBorderWidth
                         )
                 }
             }
@@ -1279,14 +1347,27 @@ struct DiagnosticViewerSheet: View {
 
     private func activationBar(score: Double, color: Color) -> some View {
         let clamped = max(0, min(1, score))
+        let chrome = diagnosticChromeStyle
         return GeometryReader { proxy in
             ZStack(alignment: .leading) {
+                if chrome.neutralCapsuleUsesOpaqueBase {
+                    Capsule()
+                        .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+                }
                 Capsule()
-                    .fill(Color.primary.opacity(0.08))
+                    .fill(Color.primary.opacity(chrome.activationTrackOpacity))
                 if clamped > 0 {
                     Capsule()
-                        .fill(color.opacity(0.75))
+                        .fill(color.opacity(chrome.activationBarOpacity))
                         .frame(width: max(4, proxy.size.width * clamped))
+                }
+                if chrome.activationTrackBorderWidth > 0 {
+                    Capsule()
+                        .strokeBorder(
+                            (colorScheme == .dark ? Color.white : Color.black)
+                                .opacity(chrome.activationTrackBorderOpacity),
+                            lineWidth: chrome.activationTrackBorderWidth
+                        )
                 }
             }
         }
@@ -1485,7 +1566,7 @@ struct DiagnosticViewerSheet: View {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(
                         logSearchFieldStroke,
-                        lineWidth: colorSchemeContrast == .increased ? 1.25 : 0.6
+                        lineWidth: diagnosticChromeStyle.searchFieldBorderWidth
                     )
             )
         }
@@ -1537,7 +1618,7 @@ struct DiagnosticViewerSheet: View {
                     .padding(.horizontal, 10)
                     .textSelection(.enabled)
                 }
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.55))
+                .background(Color(nsColor: .textBackgroundColor).opacity(diagnosticChromeStyle.logCanvasOpacity))
                 .onAppear {
                     if let lastID = filtered.last?.id {
                         proxy.scrollTo(lastID, anchor: .bottom)
@@ -1580,10 +1661,32 @@ struct DiagnosticViewerSheet: View {
         .font(.system(size: 11, design: .monospaced))
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(entry.level == .error ? Color.red.opacity(0.08) : Color.clear)
-        )
+        .background {
+            if entry.level == .error {
+                let chrome = diagnosticChromeStyle
+                if chrome.errorRowUsesOpaqueBase {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color(nsColor: .textBackgroundColor))
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.red.opacity(chrome.errorRowTintOpacity))
+                    }
+                } else {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.red.opacity(chrome.errorRowTintOpacity))
+                }
+            }
+        }
+        .overlay {
+            let chrome = diagnosticChromeStyle
+            if entry.level == .error && chrome.errorRowBorderWidth > 0 {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(
+                        errorBadgeInk(isActive: false).opacity(chrome.errorRowBorderOpacity),
+                        lineWidth: chrome.errorRowBorderWidth
+                    )
+            }
+        }
         .accessibilityElement(children: .combine)
     }
 
@@ -1626,6 +1729,7 @@ struct DiagnosticViewerSheet: View {
             let actionHint = isErrorFilterActive
                 ? NSLocalizedString("Show all log levels", comment: "Error count badge tooltip when active")
                 : NSLocalizedString("Filter errors only", comment: "Error count badge tooltip when inactive")
+            let chrome = diagnosticChromeStyle
             Button {
                 guard canInteractWithSheetControls else { return }
                 levelFilter = isErrorFilterActive ? .all : .errorOnly
@@ -1636,15 +1740,26 @@ struct DiagnosticViewerSheet: View {
                     .lineLimit(1)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(errorBadgeFill(isActive: isErrorFilterActive))
-                    )
+                    .background {
+                        if !isErrorFilterActive && chrome.tintedBadgeUsesOpaqueBase {
+                            ZStack {
+                                Capsule()
+                                    .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+                                Capsule()
+                                    .fill(errorBadgeFill(isActive: false))
+                            }
+                        } else {
+                            Capsule()
+                                .fill(errorBadgeFill(isActive: isErrorFilterActive))
+                        }
+                    }
                     .overlay(
                         Capsule()
                             .strokeBorder(
                                 errorBadgeStroke(isActive: isErrorFilterActive),
-                                lineWidth: colorSchemeContrast == .increased ? 1.0 : 0.75
+                                lineWidth: chrome.tintedBadgeBorderWidth > 0
+                                    ? chrome.tintedBadgeBorderWidth
+                                    : 0.75
                             )
                     )
                     .fixedSize()
@@ -2468,6 +2583,7 @@ struct DiagnosticViewerSheet: View {
 
     private func errorBadgeFill(isActive: Bool) -> Color {
         let increased = colorSchemeContrast == .increased
+        let chrome = diagnosticChromeStyle
         if isActive {
             if colorScheme == .dark {
                 return increased
@@ -2478,23 +2594,39 @@ struct DiagnosticViewerSheet: View {
                 ? Color(red: 0.60, green: 0.08, blue: 0.08)
                 : Color(red: 0.74, green: 0.12, blue: 0.12)
         }
+        if chrome.tintedBadgeUsesOpaqueBase || increased {
+            return Color.red.opacity(chrome.tintedBadgeOverlayOpacity)
+        }
         return Color.red.opacity(colorScheme == .dark ? 0.15 : 0.10)
     }
 
     private func errorBadgeStroke(isActive: Bool) -> Color {
         let increased = colorSchemeContrast == .increased
+        let chrome = diagnosticChromeStyle
         if isActive {
             if increased {
                 return colorScheme == .dark
                     ? Color(red: 1.0, green: 0.66, blue: 0.66)
                     : Color(red: 0.44, green: 0.04, blue: 0.04)
             }
+            if chrome.tintedBadgeUsesOpaqueBase {
+                return colorScheme == .dark
+                    ? Color(red: 1.0, green: 0.62, blue: 0.62).opacity(0.75)
+                    : Color(red: 0.48, green: 0.05, blue: 0.05).opacity(0.85)
+            }
             return errorBadgeFill(isActive: true)
         }
-        return errorBadgeInk(isActive: false).opacity(increased ? 0.65 : 0.28)
+        let opacity = chrome.tintedBadgeBorderWidth > 0
+            ? chrome.tintedBadgeBorderOpacity
+            : 0.28
+        return errorBadgeInk(isActive: false).opacity(opacity)
     }
 
     private var logSearchFieldFill: Color {
+        let chrome = diagnosticChromeStyle
+        if chrome.searchFieldUsesOpaqueControlBackground {
+            return Color(nsColor: .textBackgroundColor)
+        }
         if colorSchemeContrast == .increased {
             return colorScheme == .dark
                 ? Color.white.opacity(0.14)
@@ -2504,12 +2636,12 @@ struct DiagnosticViewerSheet: View {
     }
 
     private var logSearchFieldStroke: Color {
-        if colorSchemeContrast == .increased {
-            return colorScheme == .dark
-                ? Color.white.opacity(0.55)
-                : Color.black.opacity(0.48)
+        let chrome = diagnosticChromeStyle
+        if chrome.searchFieldUsesOpaqueControlBackground || colorSchemeContrast == .increased {
+            return (colorScheme == .dark ? Color.white : Color.black)
+                .opacity(chrome.searchFieldBorderOpacity)
         }
-        return Color.primary.opacity(0.09)
+        return Color.primary.opacity(chrome.searchFieldBorderOpacity)
     }
 
     private func errorCountLabel(_ count: Int) -> String {

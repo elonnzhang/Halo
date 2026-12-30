@@ -35,11 +35,19 @@ struct BindingWheelView: View {
     @State private var probedIconIDs: Set<String> = []
     @State private var iconCacheVersion: UInt64 = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var isHighContrast: Bool {
         colorSchemeContrast == .increased
+    }
+
+    private var wheelChrome: BindingWheelChromePolicy.WheelChromeStyle {
+        BindingWheelChromePolicy.wheelChrome(
+            highContrast: isHighContrast,
+            reduceTransparency: reduceTransparency
+        )
     }
 
     private var shouldPauseWheelInteractions: Bool {
@@ -282,6 +290,7 @@ struct BindingWheelView: View {
 
     @ViewBuilder
     private func wheelBackground(layout: RadialRingLayout) -> some View {
+        let chrome = wheelChrome
         ZStack {
             // Smoked obsidian glass disc tuned for the dark preview stage.
             Circle()
@@ -297,34 +306,33 @@ struct BindingWheelView: View {
                         endRadius: diameter / 2
                     )
                 )
-                .background(Circle().fill(Color(red: 0.12, green: 0.135, blue: 0.165).opacity(0.88)))
+                .background(
+                    Circle().fill(
+                        Color(red: 0.12, green: 0.135, blue: 0.165)
+                            .opacity(chrome.discFillOpacity)
+                    )
+                )
             // Top-lit outer rim stroke + subtle specular arc.
             Circle()
                 .strokeBorder(
                     LinearGradient(
-                        colors: isHighContrast
-                            ? [
-                                Color.white.opacity(0.68),
-                                Color.white.opacity(0.44),
-                                Color.white.opacity(0.28),
-                            ]
-                            : [
-                                Color.white.opacity(0.30),
-                                Color.white.opacity(0.10),
-                                Color.white.opacity(0.03),
-                            ],
+                        colors: [
+                            Color.white.opacity(chrome.outerRingStrokeOpacity),
+                            Color.white.opacity(chrome.outerRingMidStrokeOpacity),
+                            Color.white.opacity(chrome.outerRingBottomStrokeOpacity),
+                        ],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: isHighContrast ? 1.5 : 1.0
+                    lineWidth: chrome.outerRingStrokeWidth
                 )
             if layout.isMultiRing {
                 ForEach(0..<(layout.rings.count - 1), id: \.self) { i in
                     let dividerRadius = (layout.rings[i].outerRadius + layout.rings[i + 1].innerRadius) / 2
                     Circle()
                         .strokeBorder(
-                            Color.white.opacity(isHighContrast ? 0.38 : 0.14),
-                            lineWidth: isHighContrast ? 1.25 : 0.75
+                            Color.white.opacity(chrome.ringDividerStrokeOpacity),
+                            lineWidth: chrome.ringDividerStrokeWidth
                         )
                         .frame(width: dividerRadius * 2, height: dividerRadius * 2)
                 }
@@ -335,7 +343,8 @@ struct BindingWheelView: View {
     }
 
     private func sectors(liveSlots: [Int: WheelResolvedSlot], layout: RadialRingLayout) -> some View {
-        ForEach(0..<layout.slotCount, id: \.self) { slot in
+        let chrome = wheelChrome
+        return ForEach(0..<layout.slotCount, id: \.self) { slot in
             if layout.isMultiRing, let ring = layout.ring(forSlot: slot) {
                 let localIndex = slot - ring.startIndex
                 let shape = AnnularSectorShape(
@@ -349,8 +358,8 @@ struct BindingWheelView: View {
                     .fill(sectorFill(for: slot, resolved: liveSlots[slot]))
                     .overlay(
                         shape.stroke(
-                            Color.white.opacity(isHighContrast ? 0.32 : 0.10),
-                            lineWidth: isHighContrast ? 1.0 : 0.6
+                            Color.white.opacity(chrome.spokeStrokeOpacity),
+                            lineWidth: chrome.spokeStrokeWidth
                         )
                     )
                     .frame(width: diameter, height: diameter)
@@ -366,8 +375,8 @@ struct BindingWheelView: View {
                 .overlay(
                     SectorShape(index: slot, sectorCount: layout.slotCount, gapDegrees: gap)
                         .stroke(
-                            Color.white.opacity(isHighContrast ? 0.30 : 0.09),
-                            lineWidth: isHighContrast ? 1.0 : 0.6
+                            Color.white.opacity(chrome.spokeStrokeOpacity),
+                            lineWidth: chrome.spokeStrokeWidth
                         )
                 )
                 .frame(width: diameter, height: diameter)
@@ -625,18 +634,22 @@ struct BindingWheelView: View {
             }
             .overlay(alignment: .bottom) {
                 if !isPinned && showAutoBadge {
+                    let chrome = wheelChrome
                     Text(prefs.slotSource == .runningDockApps ? "Open" : "Auto")
                         .font(.system(size: 8.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(0.92))
+                        .foregroundStyle(Color.white.opacity(isHighContrast ? 1.0 : 0.92))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(
                             Capsule(style: .circular)
-                                .fill(Color.black.opacity(0.62))
+                                .fill(Color.black.opacity(chrome.badgeFillOpacity))
                         )
                         .overlay(
                             Capsule(style: .circular)
-                                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5)
+                                .strokeBorder(
+                                    Color.white.opacity(chrome.badgeBorderOpacity),
+                                    lineWidth: chrome.badgeBorderWidth
+                                )
                         )
                         .offset(y: 6)
                         .accessibilityHidden(true)
@@ -1363,6 +1376,54 @@ private struct SlotEditorPopover: View {
     let onChangeApp: () -> Void
     let onClose: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var isHighContrast: Bool {
+        colorSchemeContrast == .increased
+    }
+
+    private func badgeStyle(isPinned: Bool) -> BindingWheelChromePolicy.PopoverBadgeStyle {
+        BindingWheelChromePolicy.popoverBadgeStyle(
+            isPinned: isPinned,
+            isDark: colorScheme == .dark,
+            highContrast: isHighContrast,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
+    @ViewBuilder
+    private func popoverBadgeBackground(isPinned: Bool) -> some View {
+        let style = badgeStyle(isPinned: isPinned)
+        let shape = Capsule(style: .circular)
+        let borderColor: Color = isPinned
+            ? Color.accentColor
+            : (colorScheme == .dark ? Color.white : Color.black)
+        ZStack {
+            if style.usesOpaqueBase {
+                shape.fill(Color(white: style.opaqueBaseWhite).opacity(style.opaqueBaseOpacity))
+                if style.tintOverlayOpacity > 0 {
+                    shape.fill(Color.accentColor.opacity(style.tintOverlayOpacity))
+                }
+            } else {
+                shape.fill(
+                    isPinned
+                        ? Color.accentColor.opacity(style.tintOverlayOpacity)
+                        : SettingsLayout.controlFill
+                )
+            }
+        }
+        .overlay {
+            if style.borderWidth > 0 {
+                shape.strokeBorder(
+                    borderColor.opacity(style.borderOpacity),
+                    lineWidth: style.borderWidth
+                )
+            }
+        }
+    }
+
     private var targetProfile: BindingProfile? {
         prefs.profiles.first { $0.id == profileID }
     }
@@ -1425,16 +1486,15 @@ private struct SlotEditorPopover: View {
                                 comment: "Slot badge"
                              ))
                             .font(HaloFont.microSemibold)
-                            .foregroundStyle(isPinned ? Color.accentColor : .secondary)
+                            .foregroundStyle(isPinned ? Color.accentColor : (isHighContrast ? Color.primary : Color.secondary))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(
-                                Capsule(style: .circular)
-                                    .fill(isPinned ? Color.accentColor.opacity(0.14) : SettingsLayout.controlFill)
-                            )
+                            .background(popoverBadgeBackground(isPinned: isPinned))
                     }
                     Text(displayName)
                         .font(HaloFont.sectionTitle)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
             }
@@ -1482,13 +1542,10 @@ private struct SlotEditorPopover: View {
                             .font(.callout)
                         Text(verbatim: "\(actionCount)/\(HaloAction.maxCustomChipsPerApp)")
                             .font(HaloFont.monoCaption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isHighContrast ? Color.primary : Color.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(
-                                Capsule(style: .circular)
-                                    .fill(SettingsLayout.controlFill)
-                            )
+                            .background(popoverBadgeBackground(isPinned: false))
                     }
                     .accessibilityElement(children: .combine)
                     Spacer()

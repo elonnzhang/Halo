@@ -17,6 +17,18 @@ struct ActionsTab: View {
     var isWindowMiniaturized: Bool = false
     var isSystemSuspended: Bool = false
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var actionsChromeStyle: ActionsChromePolicy.Style {
+        ActionsChromePolicy.style(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
     @State private var selectedBundleID: String?
     @State private var draftBundleID: String?
     @State private var sheet: Destination?
@@ -638,14 +650,8 @@ struct ActionsTab: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 14)
         .padding(.horizontal, 12)
-        .background(
-            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                .fill(SettingsLayout.controlFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
-        )
+        .background(rowBackground)
+        .overlay(rowStroke)
     }
 
     private func chipPreview(
@@ -655,11 +661,21 @@ struct ActionsTab: View {
         builtin: Bool,
         isCustomSlot: Bool = false
     ) -> some View {
-        VStack(spacing: 5) {
+        let chrome = actionsChromeStyle
+        let isStandardChrome = colorSchemeContrast != .increased && !reduceTransparency
+        let ringWidth: CGFloat = isStandardChrome
+            ? (isCustomSlot ? 1.4 : 0.8)
+            : (isCustomSlot ? max(1.4, chrome.chipPreviewRingWidth) : chrome.chipPreviewRingWidth)
+        return VStack(spacing: 5) {
             ZStack {
                 Circle()
                     .fill(Color(red: 0.14, green: 0.16, blue: 0.19))
-                    .overlay(Circle().strokeBorder(isCustomSlot ? color : color.opacity(0.35), lineWidth: isCustomSlot ? 1.4 : 0.8))
+                    .overlay(
+                        Circle().strokeBorder(
+                            isCustomSlot ? color : color.opacity(chrome.chipPreviewRingOpacity),
+                            lineWidth: ringWidth
+                        )
+                    )
                     .frame(width: 36, height: 36)
                 Image(systemName: symbol)
                     .font(.system(size: 14, weight: .medium))
@@ -812,14 +828,25 @@ struct ActionsTab: View {
         }
     }
 
+    @ViewBuilder
     private var rowBackground: some View {
-        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-            .fill(SettingsLayout.controlFill)
+        let chrome = actionsChromeStyle
+        if chrome.cardUsesOpaqueSurface {
+            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+        } else {
+            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                .fill(SettingsLayout.controlFill)
+        }
     }
 
     private var rowStroke: some View {
-        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-            .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
+        let chrome = actionsChromeStyle
+        let strokeColor: Color = chrome.cardUsesOpaqueSurface
+            ? (colorScheme == .dark ? Color.white : Color.black).opacity(chrome.cardBorderOpacity)
+            : SettingsLayout.groupStroke
+        return RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+            .strokeBorder(strokeColor, lineWidth: chrome.cardBorderWidth)
     }
 
     private var allRelevantBundleIDs: [String] {
@@ -1054,6 +1081,15 @@ struct ActionEditorSheet: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var actionsChromeStyle: ActionsChromePolicy.Style {
+        ActionsChromePolicy.style(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
     @State private var resolvedAppDisplayName: String?
     @State private var hydratedBundleID: String?
     @State private var canRunMetadataWarmup = true
@@ -1447,8 +1483,14 @@ struct ActionEditorSheet: View {
     }
 
     private func testStatusPill(_ feedback: TestFeedback) -> some View {
-        let isIncreasedContrast = colorSchemeContrast == .increased
+        let chrome = actionsChromeStyle
         let tint = feedback.tint(colorScheme: colorScheme, contrast: colorSchemeContrast)
+        let borderWidth: CGFloat = chrome.testStatusPillBorderWidth > 0
+            ? chrome.testStatusPillBorderWidth
+            : 0.75
+        let borderOpacity: Double = chrome.testStatusPillBorderWidth > 0
+            ? chrome.testStatusPillBorderOpacity
+            : 0.28
         return HStack(spacing: 4) {
             Image(systemName: feedback.symbol)
                 .font(.system(size: 11, weight: .semibold))
@@ -1460,15 +1502,24 @@ struct ActionEditorSheet: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(
-            Capsule(style: .continuous)
-                .fill(tint.opacity(isIncreasedContrast ? 0.18 : 0.12))
-        )
+        .background {
+            if chrome.testStatusPillUsesOpaqueBase {
+                ZStack {
+                    Capsule(style: .continuous)
+                        .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+                    Capsule(style: .continuous)
+                        .fill(tint.opacity(chrome.testStatusPillOverlayOpacity))
+                }
+            } else {
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(chrome.testStatusPillOverlayOpacity))
+            }
+        }
         .overlay(
             Capsule(style: .continuous)
                 .strokeBorder(
-                    tint.opacity(isIncreasedContrast ? 0.68 : 0.28),
-                    lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                    tint.opacity(borderOpacity),
+                    lineWidth: borderWidth
                 )
         )
         .accessibilityElement(children: .combine)
@@ -1643,10 +1694,14 @@ struct ActionEditorSheet: View {
                 .accessibilityElement(children: .combine)
             }
 
-            let isIncreasedContrast = colorSchemeContrast == .increased
+            let chrome = actionsChromeStyle
+            let isStandardChrome = colorSchemeContrast != .increased && !reduceTransparency
             HStack(spacing: 6) {
                 ForEach(Self.quickPickSymbols) { pick in
                     let isSelected = trimmedSymbol == pick.name
+                    let borderWidth: CGFloat = isStandardChrome
+                        ? (isSelected ? 1.0 : 0.6)
+                        : (isSelected ? chrome.symbolTileSelectedBorderWidth : chrome.symbolTileBorderWidth)
                     Button {
                         guard canEditDraftControls else { return }
                         symbol = isSelected ? "" : pick.name
@@ -1655,19 +1710,35 @@ struct ActionEditorSheet: View {
                             .font(.system(size: 12, weight: .medium))
                             .frame(width: 26, height: 24)
                             .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(isSelected ? Color.accentColor.opacity(isIncreasedContrast ? 0.22 : 0.14) : SettingsLayout.controlFill)
-                            )
+                            .background {
+                                if chrome.symbolTileUsesOpaqueBase {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+                                        if isSelected {
+                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                .fill(Color.accentColor.opacity(chrome.symbolTileSelectedOverlayOpacity))
+                                        }
+                                    }
+                                } else {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(
+                                            isSelected
+                                                ? Color.accentColor.opacity(chrome.symbolTileSelectedOverlayOpacity)
+                                                : SettingsLayout.controlFill
+                                        )
+                                }
+                            }
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .strokeBorder(
                                         isSelected
-                                            ? Color.accentColor.opacity(isIncreasedContrast ? 0.90 : 0.55)
-                                            : SettingsLayout.groupStroke,
-                                        lineWidth: isSelected
-                                            ? (isIncreasedContrast ? 1.5 : 1)
-                                            : (isIncreasedContrast ? 1 : 0.6)
+                                            ? Color.accentColor.opacity(chrome.symbolTileSelectedBorderOpacity)
+                                            : (chrome.symbolTileUsesOpaqueBase
+                                                ? (colorScheme == .dark ? Color.white : Color.black)
+                                                    .opacity(chrome.symbolTileBorderOpacity)
+                                                : SettingsLayout.groupStroke),
+                                        lineWidth: borderWidth
                                     )
                             )
                     }
@@ -1866,6 +1937,7 @@ struct ActionEditorSheet: View {
                     .foregroundStyle(.secondary)
             }
         case .appleScript:
+            let chrome = actionsChromeStyle
             VStack(alignment: .leading, spacing: 4) {
                 Text("AppleScript source")
                     .font(.caption)
@@ -1877,15 +1949,23 @@ struct ActionEditorSheet: View {
                     .disabled(!canEditDraftControls)
                     .accessibilityLabel(Text("AppleScript source"))
                     .padding(6)
-                    .background(
-                        RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                            .fill(Color.secondary.opacity(0.10))
-                    )
+                    .background {
+                        if chrome.scriptEditorUsesOpaqueBackground {
+                            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                                .fill(Color(nsColor: .textBackgroundColor))
+                        } else {
+                            RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+                                .fill(Color.secondary.opacity(0.10))
+                        }
+                    }
                     .overlay(
                         RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
                             .strokeBorder(
-                                SettingsLayout.groupStroke,
-                                lineWidth: colorSchemeContrast == .increased ? 1.5 : 1
+                                chrome.scriptEditorUsesOpaqueBackground
+                                    ? (colorScheme == .dark ? Color.white : Color.black)
+                                        .opacity(chrome.scriptEditorBorderOpacity)
+                                    : SettingsLayout.groupStroke,
+                                lineWidth: chrome.scriptEditorBorderWidth
                             )
                             .allowsHitTesting(false)
                     )

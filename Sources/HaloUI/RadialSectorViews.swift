@@ -665,7 +665,13 @@ extension RadialView {
     ///   shifts `center.x` inward within `[leftBound, rightBound]` and shifts
     ///   `center.y` (math y-up) inward within `[bottomBound, topBound]` inset
     ///   by `chipHalfHeight` so top/bottom/corner edge labels stay on-screen.
-    ///   When `visibleBounds` is `nil`, returns `center` untouched.
+    /// - When `hasVisibleProfileStrip` is `true`, additionally reserves the
+    ///   vertical band occupied by `ProfileTabBar` (top by default, or bottom
+    ///   when `edgeAnchor == .top`) plus `profileStripGap`, preventing 12/6
+    ///   o'clock floating labels from overlapping the profile strip even when
+    ///   `visibleBounds` is `nil`.
+    /// - When `visibleBounds` is `nil` and `hasVisibleProfileStrip` is `false`,
+    ///   returns `center` untouched.
     internal static func clampedLabelLayout(
         center: CGPoint,
         canvasHalf: CGFloat,
@@ -673,7 +679,11 @@ extension RadialView {
         baseMaxWidth: CGFloat,
         minWidth: CGFloat = 88,
         edgeMargin: CGFloat = 8,
-        chipHalfHeight: CGFloat = 14
+        chipHalfHeight: CGFloat = 14,
+        hasVisibleProfileStrip: Bool = false,
+        edgeAnchor: SummonEdgeAnchor = .none,
+        profileStripGap: CGFloat = 6,
+        profileStripHeight: CGFloat = 36
     ) -> (center: CGPoint, maxWidth: CGFloat) {
         let safeCenter = CGPoint(
             x: center.x.isFinite ? center.x : 0,
@@ -685,6 +695,8 @@ extension RadialView {
         let safeMinWidth = min(safeBaseMaxWidth, rawMinWidth)
         let safeMargin: CGFloat = (edgeMargin.isFinite && edgeMargin > 0) ? edgeMargin : 0
         let safeChipHalfH: CGFloat = (chipHalfHeight.isFinite && chipHalfHeight > 0) ? chipHalfHeight : 0
+        let safeStripGap: CGFloat = (profileStripGap.isFinite && profileStripGap >= 0) ? profileStripGap : 6
+        let safeStripHeight: CGFloat = (profileStripHeight.isFinite && profileStripHeight > 0) ? profileStripHeight : 36
 
         let halfAvailable = safeCanvasHalf - abs(safeCenter.x) - safeMargin
         let canvasAvailable: CGFloat
@@ -698,21 +710,32 @@ extension RadialView {
         var clampedX = safeCenter.x
         var clampedY = safeCenter.y
 
-        if let visibleBounds,
-           !visibleBounds.isNull,
-           !visibleBounds.isInfinite,
-           visibleBounds.origin.x.isFinite,
-           visibleBounds.origin.y.isFinite,
-           visibleBounds.size.width.isFinite,
-           visibleBounds.size.height.isFinite,
-           visibleBounds.minX.isFinite,
-           visibleBounds.maxX.isFinite,
-           visibleBounds.minY.isFinite,
-           visibleBounds.maxY.isFinite,
-           visibleBounds.size.width > 0,
-           visibleBounds.size.height > 0 {
-            let leftBound = max(-safeCanvasHalf, visibleBounds.minX) + safeMargin
-            let rightBound = min(safeCanvasHalf, visibleBounds.maxX) - safeMargin
+        let validVisibleBounds: CGRect? = {
+            guard let visibleBounds,
+                  !visibleBounds.isNull,
+                  !visibleBounds.isInfinite,
+                  visibleBounds.origin.x.isFinite,
+                  visibleBounds.origin.y.isFinite,
+                  visibleBounds.size.width.isFinite,
+                  visibleBounds.size.height.isFinite,
+                  visibleBounds.minX.isFinite,
+                  visibleBounds.maxX.isFinite,
+                  visibleBounds.minY.isFinite,
+                  visibleBounds.maxY.isFinite,
+                  visibleBounds.size.width > 0,
+                  visibleBounds.size.height > 0 else {
+                return nil
+            }
+            return visibleBounds
+        }()
+
+        var shouldClampY = false
+        var bottomBound: CGFloat = 0
+        var topBound: CGFloat = 0
+
+        if let vb = validVisibleBounds {
+            let leftBound = max(-safeCanvasHalf, vb.minX) + safeMargin
+            let rightBound = min(safeCanvasHalf, vb.maxX) - safeMargin
             if leftBound.isFinite, rightBound.isFinite, rightBound > leftBound {
                 let visibleSpan = rightBound - leftBound
                 if visibleSpan.isFinite {
@@ -727,18 +750,51 @@ extension RadialView {
             }
 
             // Convert SwiftUI center-origin y-down visibleBounds into math y-up.
-            let visibleTopY = -visibleBounds.minY
-            let visibleBottomY = -visibleBounds.maxY
-            let bottomBound = max(-safeCanvasHalf, visibleBottomY) + safeMargin
-            let topBound = min(safeCanvasHalf, visibleTopY) - safeMargin
-            if bottomBound.isFinite, topBound.isFinite, topBound > bottomBound {
-                let verticalSpan = topBound - bottomBound
-                if verticalSpan.isFinite {
-                    if verticalSpan >= 2 * safeChipHalfH {
-                        clampedY = min(max(safeCenter.y, bottomBound + safeChipHalfH), topBound - safeChipHalfH)
-                    } else {
-                        clampedY = bottomBound + verticalSpan / 2
+            let visibleTopY = -vb.minY
+            let visibleBottomY = -vb.maxY
+            bottomBound = max(-safeCanvasHalf, visibleBottomY) + safeMargin
+            topBound = min(safeCanvasHalf, visibleTopY) - safeMargin
+            shouldClampY = true
+        } else if hasVisibleProfileStrip, safeCanvasHalf > 0 {
+            bottomBound = -safeCanvasHalf + safeMargin
+            topBound = safeCanvasHalf - safeMargin
+            shouldClampY = true
+        }
+
+        if shouldClampY, hasVisibleProfileStrip, safeCanvasHalf > 0 {
+            let placeBelow = (edgeAnchor == .top)
+            let stripPadding = RadialGeometry.profileTabStripVerticalPadding(
+                canvasDiameter: safeCanvasHalf * 2,
+                placeBelow: placeBelow,
+                visibleBounds: validVisibleBounds,
+                stripHeight: safeStripHeight
+            )
+            if !placeBelow {
+                let stripInnerY = safeCanvasHalf - stripPadding - safeStripHeight
+                if stripInnerY.isFinite {
+                    let candidateTop = min(topBound, stripInnerY - safeStripGap)
+                    if candidateTop.isFinite, candidateTop > bottomBound {
+                        topBound = candidateTop
                     }
+                }
+            } else {
+                let stripInnerY = -(safeCanvasHalf - stripPadding - safeStripHeight)
+                if stripInnerY.isFinite {
+                    let candidateBottom = max(bottomBound, stripInnerY + safeStripGap)
+                    if candidateBottom.isFinite, topBound > candidateBottom {
+                        bottomBound = candidateBottom
+                    }
+                }
+            }
+        }
+
+        if shouldClampY, bottomBound.isFinite, topBound.isFinite, topBound > bottomBound {
+            let verticalSpan = topBound - bottomBound
+            if verticalSpan.isFinite {
+                if verticalSpan >= 2 * safeChipHalfH {
+                    clampedY = min(max(safeCenter.y, bottomBound + safeChipHalfH), topBound - safeChipHalfH)
+                } else {
+                    clampedY = bottomBound + verticalSpan / 2
                 }
             }
         }
@@ -779,7 +835,9 @@ extension RadialView {
             baseMaxWidth: 94,
             minWidth: 56,
             edgeMargin: 6,
-            chipHalfHeight: 11
+            chipHalfHeight: 11,
+            hasVisibleProfileStrip: practice == nil && state.activeArc == nil && state.profilePills.count > 1,
+            edgeAnchor: state.edgeAnchor
         )
         let fill: Color = {
             if isReduceTransparency {
@@ -861,7 +919,9 @@ extension RadialView {
             baseMaxWidth: HaloUI.Geometry.labelMaxWidth,
             minWidth: 88,
             edgeMargin: 8,
-            chipHalfHeight: subtitle == nil ? 16 : 22
+            chipHalfHeight: subtitle == nil ? 16 : 22,
+            hasVisibleProfileStrip: practice == nil && state.activeArc == nil && state.profilePills.count > 1,
+            edgeAnchor: state.edgeAnchor
         )
         let resolvedSlotSource = Self.effectiveSlotSource(practice: practice, fallback: prefs.slotSource)
         let showsPin = Self.showsPinIndicator(for: slot, slotSource: resolvedSlotSource)
