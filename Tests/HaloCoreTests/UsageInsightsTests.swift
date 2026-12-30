@@ -405,6 +405,156 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(open1.slots[0].appName, max(dupA.app.name, dupB.app.name))
     }
 
+    func test_analyze_consultsDisplayNameWhenRecordCarriesBundleIDPlaceholder() {
+        let records: [UsageRecord] = [
+            // Pinned app whose record stores its bundleID as a placeholder name.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.pinnedPlaceholder", name: "com.example.pinnedPlaceholder"),
+                activations: 50,
+                lastUsed: now.addingTimeInterval(-60)
+            ),
+            // Auto-filled app whose record stores its bundleID as a placeholder name.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.autoPlaceholder", name: "com.example.autoPlaceholder"),
+                activations: 40,
+                lastUsed: now.addingTimeInterval(-120)
+            ),
+            // Auto-filled app whose record has a whitespace-only name.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.autoBlank", name: "   \n\t "),
+                activations: 35,
+                lastUsed: now.addingTimeInterval(-180)
+            ),
+            // Auto-filled app with a real display name that must be preserved over displayName(_:).
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.realName", name: "Stored Real Name"),
+                activations: 30,
+                lastUsed: now.addingTimeInterval(-240)
+            ),
+            // Runner-up with bundleID placeholder that resolves via displayName(_:).
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.runnerPlaceholder", name: "com.example.runnerPlaceholder"),
+                activations: 20,
+                lastUsed: now.addingTimeInterval(-300)
+            ),
+            // Runner-up with whitespace name where displayName(_:) returns whitespace -> falls back to bundleID.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.runnerNoFallback", name: "   "),
+                activations: 10,
+                lastUsed: now.addingTimeInterval(-360)
+            ),
+            // Runner-up with bundleID placeholder where displayName(_:) returns nil -> falls back to bundleID.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.runnerNilFallback", name: "com.example.runnerNilFallback"),
+                activations: 5,
+                lastUsed: now.addingTimeInterval(-420)
+            ),
+        ]
+
+        let lookup: (String) -> String? = { id in
+            switch id {
+            case "com.example.pinnedPlaceholder": return "  Pinned Display  "
+            case "com.example.autoPlaceholder": return "Auto Display"
+            case "com.example.autoBlank": return "\tBlank Resolved\n"
+            case "com.example.realName": return "Should Not Override"
+            case "com.example.runnerPlaceholder": return "  Runner Display "
+            case "com.example.runnerNoFallback": return "   "
+            case "com.example.untrackedWhitespace": return "   "
+            case "com.example.untrackedResolved": return "  Untracked Resolved  "
+            default: return nil
+            }
+        }
+
+        // 1. Standard .usageAndPins mode: pinned slot + auto-filled slots + runnerUps + untracked pins.
+        let standard = UsageInsights.analyze(
+            slotCount: 6,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [
+                "com.example.pinnedPlaceholder",
+                "com.example.untrackedNil",
+                "com.example.untrackedWhitespace",
+                nil,
+                nil,
+                nil,
+            ],
+            records: records,
+            now: now,
+            displayName: lookup
+        )
+        XCTAssertEqual(standard.slots[0].appName, "Pinned Display")
+        XCTAssertNil(standard.slots[1].appName, "Untracked pinned slot with nil displayName must remain nil")
+        XCTAssertNil(standard.slots[2].appName, "Untracked pinned slot with whitespace displayName must remain nil")
+        XCTAssertEqual(standard.slots[3].bundleID, "com.example.autoPlaceholder")
+        XCTAssertEqual(standard.slots[3].appName, "Auto Display")
+        XCTAssertEqual(standard.slots[4].bundleID, "com.example.autoBlank")
+        XCTAssertEqual(standard.slots[4].appName, "Blank Resolved")
+        XCTAssertEqual(standard.slots[5].bundleID, "com.example.realName")
+        XCTAssertEqual(standard.slots[5].appName, "Stored Real Name")
+
+        let standardRunners = Dictionary(uniqueKeysWithValues: standard.runnerUps.map { ($0.bundleID, $0.appName) })
+        XCTAssertEqual(standardRunners["com.example.runnerPlaceholder"], "Runner Display")
+        XCTAssertEqual(standardRunners["com.example.runnerNoFallback"], "com.example.runnerNoFallback")
+        XCTAssertEqual(standardRunners["com.example.runnerNilFallback"], "com.example.runnerNilFallback")
+
+        // 2. Spatial Memory Mode: pinned slots + runnerUps.
+        let spatial = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [
+                "com.example.pinnedPlaceholder",
+                "com.example.untrackedResolved",
+                "com.example.untrackedWhitespace",
+                "com.example.untrackedNil",
+            ],
+            records: records,
+            now: now,
+            spatialMemoryMode: true,
+            displayName: lookup
+        )
+        XCTAssertEqual(spatial.slots[0].appName, "Pinned Display")
+        XCTAssertEqual(spatial.slots[1].appName, "Untracked Resolved")
+        XCTAssertNil(spatial.slots[2].appName)
+        XCTAssertNil(spatial.slots[3].appName)
+
+        let spatialRunners = Dictionary(uniqueKeysWithValues: spatial.runnerUps.map { ($0.bundleID, $0.appName) })
+        XCTAssertEqual(spatialRunners["com.example.autoPlaceholder"], "Auto Display")
+        XCTAssertEqual(spatialRunners["com.example.autoBlank"], "Blank Resolved")
+        XCTAssertEqual(spatialRunners["com.example.realName"], "Stored Real Name")
+        XCTAssertEqual(spatialRunners["com.example.runnerPlaceholder"], "Runner Display")
+        XCTAssertEqual(spatialRunners["com.example.runnerNoFallback"], "com.example.runnerNoFallback")
+        XCTAssertEqual(spatialRunners["com.example.runnerNilFallback"], "com.example.runnerNilFallback")
+
+        // 3. .runningDockApps mode: pinned slot + open slots + runnerUps.
+        let runningDock = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["com.example.pinnedPlaceholder", nil, nil, nil],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: [
+                "com.example.autoPlaceholder",
+                "com.example.autoBlank",
+                "com.example.untrackedWhitespace",
+                "com.example.realName",
+            ],
+            displayName: lookup
+        )
+        let dockSlots = Dictionary(uniqueKeysWithValues: runningDock.slots.compactMap { slot in
+            slot.bundleID.map { ($0, slot.appName) }
+        })
+        XCTAssertEqual(dockSlots["com.example.pinnedPlaceholder"] ?? nil, "Pinned Display")
+        XCTAssertEqual(dockSlots["com.example.autoPlaceholder"] ?? nil, "Auto Display")
+        XCTAssertEqual(dockSlots["com.example.autoBlank"] ?? nil, "Blank Resolved")
+        XCTAssertEqual(dockSlots["com.example.untrackedWhitespace"] ?? nil, "com.example.untrackedWhitespace")
+        XCTAssertEqual(dockSlots["com.example.realName"] ?? nil, "Stored Real Name")
+
+        let dockRunners = Dictionary(uniqueKeysWithValues: runningDock.runnerUps.map { ($0.bundleID, $0.appName) })
+        XCTAssertEqual(dockRunners["com.example.runnerPlaceholder"], "Runner Display")
+        XCTAssertEqual(dockRunners["com.example.runnerNoFallback"], "com.example.runnerNoFallback")
+        XCTAssertEqual(dockRunners["com.example.runnerNilFallback"], "com.example.runnerNilFallback")
+    }
+
     // MARK: - DiagnosticLogParser
 
     func test_parser_normalAndMultiWordMessages() {

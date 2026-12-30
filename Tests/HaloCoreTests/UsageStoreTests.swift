@@ -1215,4 +1215,144 @@ final class UsageStoreTests: XCTestCase {
         let cleanedDecoded = try JSONDecoder().decode(RawBlob.self, from: cleanedPayload)
         XCTAssertNil(cleanedDecoded.names[bid])
     }
+
+    // MARK: - Wave-165 Batch 359: Raw bundleID placeholder filtering in mergeRecords
+
+    func test_mergeRecordsAndAllRecords_filterRawBundleIDPlaceholders_andMatchCompact() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let t1 = Date(timeIntervalSince1970: 6_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+        let now = t3.addingTimeInterval(30)
+
+        let safariID = "com.apple.Safari"
+        let notesID = "com.apple.Notes"
+
+        // 1. Newer raw-bundleID and whitespace-padded raw-bundleID entries must not overwrite
+        // an earlier real display name, while still summing activations and advancing lastUsed.
+        let newerPlaceholderMerged = UsageStore.mergeRecords(
+            timestamps: [
+                AppRef(bundleID: safariID, name: "Safari"): [t1],
+                AppRef(bundleID: safariID, name: safariID): [t2],
+                AppRef(bundleID: " \(safariID) ", name: " \t\(safariID)\n "): [t3],
+            ],
+            names: [:],
+            now: now
+        )
+        XCTAssertEqual(newerPlaceholderMerged.count, 1)
+        XCTAssertEqual(newerPlaceholderMerged[0].app, AppRef(bundleID: safariID, name: "Safari"))
+        XCTAssertEqual(newerPlaceholderMerged[0].activations, 3)
+        XCTAssertEqual(newerPlaceholderMerged[0].lastUsed, t3)
+
+        // Verify persisted blob with newer raw/padded placeholders matches before and after compact().
+        let newerOrderings: [[RawEntry]] = [
+            [
+                RawEntry(app: AppRef(bundleID: safariID, name: "Safari"), stamps: [t1]),
+                RawEntry(app: AppRef(bundleID: safariID, name: safariID), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: " \(safariID) ", name: " \(safariID) "), stamps: [t3]),
+            ],
+            [
+                RawEntry(app: AppRef(bundleID: " \(safariID) ", name: " \(safariID) "), stamps: [t3]),
+                RawEntry(app: AppRef(bundleID: safariID, name: safariID), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: safariID, name: "Safari"), stamps: [t1]),
+            ],
+        ]
+        for entries in newerOrderings {
+            let defaults = makeIsolatedDefaults()
+            defaults.set(try JSONEncoder().encode(RawBlob(entries: entries, names: [:])), forKey: UsageStore.storageKey)
+            let store = UsageStore(defaults: defaults, clock: { now })
+
+            let beforeCompact = store.allRecords()
+            XCTAssertEqual(beforeCompact.count, 1)
+            XCTAssertEqual(beforeCompact[0].app, AppRef(bundleID: safariID, name: "Safari"))
+            XCTAssertEqual(beforeCompact[0].activations, 3)
+            XCTAssertEqual(beforeCompact[0].lastUsed, t3)
+
+            store.compact()
+            store.flush()
+            let afterCompact = store.allRecords()
+            let reloaded = UsageStore(defaults: defaults, clock: { now }).allRecords()
+            XCTAssertEqual(afterCompact, beforeCompact)
+            XCTAssertEqual(reloaded, beforeCompact)
+        }
+
+        // 2. Equal-timestamp raw-bundleID ("com.apple.Safari" > "Safari" in ASCII) must never
+        // beat a real capitalized display name in lexicographic tie-breaks, across both input
+        // orderings, and must match compact() output identically.
+        XCTAssertGreaterThan(safariID, "Safari", "sanity check: raw bundleID sorts after capitalized name")
+        let equalOrderings: [[RawEntry]] = [
+            [
+                RawEntry(app: AppRef(bundleID: safariID, name: "Safari"), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: safariID, name: safariID), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: " \(safariID) ", name: " \(safariID) "), stamps: [t2]),
+            ],
+            [
+                RawEntry(app: AppRef(bundleID: " \(safariID) ", name: " \(safariID) "), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: safariID, name: safariID), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: safariID, name: "Safari"), stamps: [t2]),
+            ],
+        ]
+        for entries in equalOrderings {
+            for _ in 0..<20 {
+                let defaults = makeIsolatedDefaults()
+                defaults.set(try JSONEncoder().encode(RawBlob(entries: entries, names: [:])), forKey: UsageStore.storageKey)
+                let store = UsageStore(defaults: defaults, clock: { now })
+
+                let beforeCompact = store.allRecords()
+                XCTAssertEqual(beforeCompact.count, 1)
+                XCTAssertEqual(beforeCompact[0].app, AppRef(bundleID: safariID, name: "Safari"))
+                XCTAssertEqual(beforeCompact[0].activations, 3)
+                XCTAssertEqual(beforeCompact[0].lastUsed, t2)
+
+                store.compact()
+                store.flush()
+                let afterCompact = store.allRecords()
+                XCTAssertEqual(afterCompact, beforeCompact)
+            }
+        }
+
+        // 3. When all timestamp entries have only blank or raw-bundleID names, mergeRecords and
+        // allRecords() (before and after compact()) still fall back cleanly to normalized bundleID.
+        let fallbackTimestamps: [AppRef: [Date]] = [
+            AppRef(bundleID: " \(notesID) ", name: "   "): [t1],
+            AppRef(bundleID: notesID, name: notesID): [t2],
+            AppRef(bundleID: notesID, name: " \(notesID) "): [t3],
+        ]
+        let fallbackMerged = UsageStore.mergeRecords(
+            timestamps: fallbackTimestamps,
+            names: [notesID: notesID],
+            now: now
+        )
+        XCTAssertEqual(fallbackMerged.count, 1)
+        XCTAssertEqual(fallbackMerged[0].app, AppRef(bundleID: notesID, name: notesID))
+        XCTAssertEqual(fallbackMerged[0].activations, 3)
+        XCTAssertEqual(fallbackMerged[0].lastUsed, t3)
+
+        let fallbackDefaults = makeIsolatedDefaults()
+        let fallbackBlob = RawBlob(
+            entries: [
+                RawEntry(app: AppRef(bundleID: " \(notesID) ", name: "   "), stamps: [t1]),
+                RawEntry(app: AppRef(bundleID: notesID, name: notesID), stamps: [t2]),
+                RawEntry(app: AppRef(bundleID: notesID, name: " \(notesID) "), stamps: [t3]),
+            ],
+            names: [notesID: notesID]
+        )
+        fallbackDefaults.set(try JSONEncoder().encode(fallbackBlob), forKey: UsageStore.storageKey)
+        let fallbackStore = UsageStore(defaults: fallbackDefaults, clock: { now })
+        let fallbackBefore = fallbackStore.allRecords()
+        XCTAssertEqual(fallbackBefore, fallbackMerged)
+
+        fallbackStore.compact()
+        fallbackStore.flush()
+        XCTAssertEqual(fallbackStore.allRecords(), fallbackBefore)
+        XCTAssertEqual(UsageStore(defaults: fallbackDefaults, clock: { now }).allRecords(), fallbackBefore)
+    }
 }

@@ -1813,8 +1813,9 @@ public final class GridState: ObservableObject {
         runningBundleIDs: Set<String> = []
     ) -> [GridApp] {
         guard !apps.isEmpty else { return [] }
+        let activeUsage = HaloEngine.canonicalise(usageRecords.filter { $0.activations > 0 })
         let usageByID = Dictionary(
-            uniqueKeysWithValues: HaloEngine.canonicalise(usageRecords).map { ($0.app.bundleID, $0) }
+            uniqueKeysWithValues: activeUsage.map { ($0.app.bundleID, $0) }
         )
         let now = Date()
         let scored = apps.map { app -> (GridApp, Double) in

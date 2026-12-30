@@ -1388,8 +1388,8 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(forward.first?.bundleID, maxActApp.bundleID)
         // Mixed duplicate (NaN + finite) retains finite recency + summed activations (12).
         XCTAssertGreaterThan(scoreByID[mixedDupApp.bundleID] ?? 0, scoreByID[negativeActApp.bundleID] ?? 0)
-        // Negative activations clamp to 0 (recency-only score ~3.0, finite).
-        XCTAssertGreaterThan(scoreByID[negativeActApp.bundleID] ?? 0, 2.5)
+        // Negative activations are filtered out before canonicalisation and fall back to runningBonus (0 when not running).
+        XCTAssertEqual(scoreByID[negativeActApp.bundleID] ?? -1, 0, accuracy: 0.0001)
         // Non-finite dates fall back strictly to runningBonus (1.35 when running, 0 otherwise).
         XCTAssertEqual(scoreByID[nanRunningApp.bundleID] ?? -1, 1.35, accuracy: 0.0001)
         XCTAssertEqual(scoreByID[nanApp.bundleID] ?? -1, 0, accuracy: 0.0001)
@@ -1397,6 +1397,86 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(scoreByID[negInfApp.bundleID] ?? -1, 0, accuracy: 0.0001)
         // Extreme finite past date decays recency cleanly to 0 while keeping finite frequency score.
         XCTAssertEqual(scoreByID[overflowAgeApp.bundleID] ?? -1, log(11), accuracy: 0.0001)
+    }
+
+    func test_orderApps_ignoresZeroAndNegativeActivationStubsForScoreAndRecency() throws {
+        let now = Date()
+        let olderDate = now.addingTimeInterval(-3600 * 48) // 2 days ago
+
+        let zeroStubIdle = app("com.example.zero.idle", "Zero Idle")
+        let zeroStubRunning = app("com.example.zero.running", "Zero Running")
+        let negStubIdle = app("com.example.neg.idle", "Neg Idle")
+        let negStubRunning = app("com.example.neg.running", "Neg Running")
+        let plainRunning = app("com.example.plain.running", "Plain Running")
+        let activeBaseline = app("com.example.active.baseline", "Active Baseline")
+        let activeWithZeroStub = app("com.example.active.zeroStub", "Active ZeroStub")
+        let activeWithNegStub = app("com.example.active.negStub", "Active NegStub")
+
+        let apps = [
+            zeroStubIdle,
+            zeroStubRunning,
+            negStubIdle,
+            negStubRunning,
+            plainRunning,
+            activeBaseline,
+            activeWithZeroStub,
+            activeWithNegStub,
+        ]
+
+        let recordsWithStubs: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: zeroStubIdle.bundleID, name: zeroStubIdle.name), activations: 0, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: zeroStubRunning.bundleID, name: zeroStubRunning.name), activations: 0, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: negStubIdle.bundleID, name: negStubIdle.name), activations: -7, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: negStubRunning.bundleID, name: negStubRunning.name), activations: -3, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: activeBaseline.bundleID, name: activeBaseline.name), activations: 4, lastUsed: olderDate),
+            // Same active usage as baseline, plus a brand-new 0-activation or negative-activation stub.
+            UsageRecord(app: AppRef(bundleID: activeWithZeroStub.bundleID, name: activeWithZeroStub.name), activations: 4, lastUsed: olderDate),
+            UsageRecord(app: AppRef(bundleID: activeWithZeroStub.bundleID, name: activeWithZeroStub.name), activations: 0, lastUsed: now),
+            UsageRecord(app: AppRef(bundleID: activeWithNegStub.bundleID, name: activeWithNegStub.name), activations: 4, lastUsed: olderDate),
+            UsageRecord(app: AppRef(bundleID: activeWithNegStub.bundleID, name: activeWithNegStub.name), activations: -10, lastUsed: now),
+        ]
+        let recordsWithoutStubs: [UsageRecord] = [
+            UsageRecord(app: AppRef(bundleID: activeBaseline.bundleID, name: activeBaseline.name), activations: 4, lastUsed: olderDate),
+            UsageRecord(app: AppRef(bundleID: activeWithZeroStub.bundleID, name: activeWithZeroStub.name), activations: 4, lastUsed: olderDate),
+            UsageRecord(app: AppRef(bundleID: activeWithNegStub.bundleID, name: activeWithNegStub.name), activations: 4, lastUsed: olderDate),
+        ]
+        let running: Set<String> = [zeroStubRunning.bundleID, negStubRunning.bundleID, plainRunning.bundleID]
+
+        let forward = GridState.orderApps(apps, usageRecords: recordsWithStubs, runningBundleIDs: running)
+        let reversed = GridState.orderApps(apps.reversed(), usageRecords: recordsWithStubs.reversed(), runningBundleIDs: running)
+        let baselineRun = GridState.orderApps(apps, usageRecords: recordsWithoutStubs, runningBundleIDs: running)
+
+        XCTAssertEqual(forward.map(\.bundleID), reversed.map(\.bundleID))
+        XCTAssertEqual(forward.map(\.bundleID), baselineRun.map(\.bundleID))
+
+        let forwardScores = Dictionary(uniqueKeysWithValues: forward.map { ($0.bundleID, $0.usageScore) })
+        let reversedScores = Dictionary(uniqueKeysWithValues: reversed.map { ($0.bundleID, $0.usageScore) })
+        let baselineScores = Dictionary(uniqueKeysWithValues: baselineRun.map { ($0.bundleID, $0.usageScore) })
+
+        // Standalone 0 and negative stubs receive strictly runningBonus (0 idle, 1.35 running).
+        XCTAssertEqual(forwardScores[zeroStubIdle.bundleID] ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(forwardScores[negStubIdle.bundleID] ?? -1, 0, accuracy: 0.0001)
+        XCTAssertEqual(forwardScores[zeroStubRunning.bundleID] ?? -1, 1.35, accuracy: 0.0001)
+        XCTAssertEqual(forwardScores[negStubRunning.bundleID] ?? -1, 1.35, accuracy: 0.0001)
+        XCTAssertEqual(forwardScores[plainRunning.bundleID] ?? -1, 1.35, accuracy: 0.0001)
+
+        // Genuine active apps outrank running apps, which outrank idle stubs.
+        let activeRank = try XCTUnwrap(forward.firstIndex { $0.bundleID == activeBaseline.bundleID })
+        let runningRank = try XCTUnwrap(forward.firstIndex { $0.bundleID == plainRunning.bundleID })
+        let zeroIdleRank = try XCTUnwrap(forward.firstIndex { $0.bundleID == zeroStubIdle.bundleID })
+        let negIdleRank = try XCTUnwrap(forward.firstIndex { $0.bundleID == negStubIdle.bundleID })
+        XCTAssertLessThan(activeRank, runningRank)
+        XCTAssertLessThan(runningRank, zeroIdleRank)
+        XCTAssertLessThan(runningRank, negIdleRank)
+
+        // Newer 0 / negative stubs must not boost recency or alter the active app's score in either order.
+        let baseScore = try XCTUnwrap(forwardScores[activeBaseline.bundleID])
+        XCTAssertEqual(forwardScores[activeWithZeroStub.bundleID] ?? -1, baseScore, accuracy: 1e-12)
+        XCTAssertEqual(forwardScores[activeWithNegStub.bundleID] ?? -1, baseScore, accuracy: 1e-12)
+        XCTAssertEqual(reversedScores[activeWithZeroStub.bundleID] ?? -1, reversedScores[activeBaseline.bundleID] ?? -2, accuracy: 1e-12)
+        XCTAssertEqual(reversedScores[activeWithNegStub.bundleID] ?? -1, reversedScores[activeBaseline.bundleID] ?? -2, accuracy: 1e-12)
+        XCTAssertEqual(forwardScores[activeWithZeroStub.bundleID] ?? -1, baselineScores[activeWithZeroStub.bundleID] ?? -2, accuracy: 1e-4)
+        XCTAssertEqual(forwardScores[activeWithNegStub.bundleID] ?? -1, baselineScores[activeWithNegStub.bundleID] ?? -2, accuracy: 1e-4)
     }
 
     func test_orderApps_breaksEqualScoreAndCaseInsensitiveNameTiesByBundleIDAscending() {

@@ -227,6 +227,25 @@ public enum UsageInsights {
             return max(0, min(1, Double(activations) / Double(totalActivations7d)))
         }
 
+        func resolvedAppName(
+            for bundleID: String,
+            record: UsageRecord?,
+            fallbackToBundleID: Bool
+        ) -> String? {
+            let trimmedRecordName = record?.app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let raw = trimmedRecordName, !raw.isEmpty, raw != bundleID {
+                return raw
+            }
+            if let resolved = displayName(bundleID)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !resolved.isEmpty {
+                return resolved
+            }
+            if let raw = trimmedRecordName, !raw.isEmpty {
+                return raw
+            }
+            return fallbackToBundleID ? bundleID : nil
+        }
+
         let mfuSorted = canonicalRecords.sorted { lhs, rhs in
             if lhs.activations != rhs.activations { return lhs.activations > rhs.activations }
             switch HaloEngine.compareDatesDescending(lhs.lastUsed, rhs.lastUsed) {
@@ -292,7 +311,7 @@ public enum UsageInsights {
                 return SlotExplanation(
                     slotIndex: slotIndex,
                     bundleID: bundleID,
-                    appName: rec?.app.name ?? displayName(bundleID) ?? bundleID,
+                    appName: resolvedAppName(for: bundleID, record: rec, fallbackToBundleID: true),
                     source: source,
                     activations7d: count,
                     lastUsed: rec?.lastUsed,
@@ -330,7 +349,11 @@ public enum UsageInsights {
                 guard !displayedSet.contains(record.app.bundleID) else { return nil }
                 return AppUsageSummary(
                     bundleID: record.app.bundleID,
-                    appName: record.app.name,
+                    appName: resolvedAppName(
+                        for: record.app.bundleID,
+                        record: record,
+                        fallbackToBundleID: true
+                    ) ?? record.app.bundleID,
                     activations7d: record.activations,
                     lastUsed: record.lastUsed,
                     normalizedScore: score(for: record.activations),
@@ -360,7 +383,7 @@ public enum UsageInsights {
                     return SlotExplanation(
                         slotIndex: index,
                         bundleID: pinnedID,
-                        appName: rec?.app.name ?? displayName(pinnedID),
+                        appName: resolvedAppName(for: pinnedID, record: rec, fallbackToBundleID: false),
                         source: .pinned,
                         activations7d: count,
                         lastUsed: rec?.lastUsed,
@@ -384,7 +407,11 @@ public enum UsageInsights {
                 guard !pinnedSet.contains(record.app.bundleID) else { return nil }
                 return AppUsageSummary(
                     bundleID: record.app.bundleID,
-                    appName: record.app.name,
+                    appName: resolvedAppName(
+                        for: record.app.bundleID,
+                        record: record,
+                        fallbackToBundleID: true
+                    ) ?? record.app.bundleID,
                     activations7d: record.activations,
                     lastUsed: record.lastUsed,
                     normalizedScore: score(for: record.activations),
@@ -459,7 +486,7 @@ public enum UsageInsights {
                 return SlotExplanation(
                     slotIndex: index,
                     bundleID: pinnedID,
-                    appName: rec?.app.name ?? displayName(pinnedID),
+                    appName: resolvedAppName(for: pinnedID, record: rec, fallbackToBundleID: false),
                     source: .pinned,
                     activations7d: count,
                     lastUsed: rec?.lastUsed,
@@ -472,7 +499,11 @@ public enum UsageInsights {
                 return SlotExplanation(
                     slotIndex: index,
                     bundleID: rec.app.bundleID,
-                    appName: rec.app.name,
+                    appName: resolvedAppName(
+                        for: rec.app.bundleID,
+                        record: rec,
+                        fallbackToBundleID: true
+                    ),
                     source: assigned.source,
                     activations7d: rec.activations,
                     lastUsed: rec.lastUsed,
@@ -498,7 +529,11 @@ public enum UsageInsights {
             guard !slottedIDs.contains(record.app.bundleID) else { return nil }
             return AppUsageSummary(
                 bundleID: record.app.bundleID,
-                appName: record.app.name,
+                appName: resolvedAppName(
+                    for: record.app.bundleID,
+                    record: record,
+                    fallbackToBundleID: true
+                ) ?? record.app.bundleID,
                 activations7d: record.activations,
                 lastUsed: record.lastUsed,
                 normalizedScore: score(for: record.activations),

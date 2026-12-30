@@ -137,6 +137,7 @@ public final class UsageStore: @unchecked Sendable {
             guard !recent.isEmpty else { continue }
             let latest = recent.max() ?? safeNow
             let incomingName = normalizedDisplayName(app.name)
+                .flatMap { $0 != bundleID ? $0 : nil }
             if let existing = merged[bundleID] {
                 var resolvedName = existing.name
                 var resolvedNameLastUsed = existing.nameLastUsed

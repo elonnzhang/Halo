@@ -437,4 +437,82 @@ final class HaloEngineTests: XCTestCase {
             XCTAssertEqual(balancedTop5, [appA, appB, appC, notes, safari])
         }
     }
+
+    func test_canonicaliseAndTop_filterRawBundleIDPlaceholders() {
+        let t1 = Date(timeIntervalSince1970: 4_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+
+        let safariID = "com.apple.Safari"
+        let notesID = "com.apple.Notes"
+        XCTAssertGreaterThan(safariID, "Safari", "sanity check: raw bundleID sorts after capitalized name")
+
+        // 1. Newer raw-bundleID and whitespace-padded raw-bundleID records never overwrite
+        // an earlier real display name across both permutations.
+        let realOlder = UsageRecord(app: AppRef(bundleID: safariID, name: "Safari"), activations: 3, lastUsed: t1)
+        let rawNewer = UsageRecord(app: AppRef(bundleID: safariID, name: safariID), activations: 4, lastUsed: t2)
+        let paddedRawNewest = UsageRecord(app: AppRef(bundleID: " \(safariID) ", name: " \t\(safariID)\n "), activations: 5, lastUsed: t3)
+
+        let newerPermutations: [[UsageRecord]] = [
+            [realOlder, rawNewer, paddedRawNewest],
+            [paddedRawNewest, rawNewer, realOlder],
+        ]
+        for perm in newerPermutations {
+            let canonical = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(canonical.count, 1)
+            XCTAssertEqual(canonical[0].app, AppRef(bundleID: safariID, name: "Safari"))
+            XCTAssertEqual(canonical[0].activations, 12)
+            XCTAssertEqual(canonical[0].lastUsed, t3)
+
+            for profile in FrequencyProfile.allCases {
+                let top = HaloEngine(profile: profile).top(n: 4, from: perm)
+                XCTAssertEqual(top, [AppRef(bundleID: safariID, name: "Safari")], "profile=\(profile)")
+            }
+        }
+
+        // 2. Equal-timestamp raw-bundleID (and whitespace-padded raw-bundleID) never beats a
+        // real capitalized display name in lexicographic tie-breaks across both permutations.
+        let realEqual = UsageRecord(app: AppRef(bundleID: safariID, name: "Safari"), activations: 2, lastUsed: t2)
+        let rawEqual = UsageRecord(app: AppRef(bundleID: safariID, name: safariID), activations: 3, lastUsed: t2)
+        let paddedRawEqual = UsageRecord(app: AppRef(bundleID: " \(safariID) ", name: " \(safariID) "), activations: 4, lastUsed: t2)
+
+        let equalPermutations: [[UsageRecord]] = [
+            [realEqual, rawEqual, paddedRawEqual],
+            [paddedRawEqual, rawEqual, realEqual],
+        ]
+        for perm in equalPermutations {
+            let canonical = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(canonical.count, 1)
+            XCTAssertEqual(canonical[0].app, AppRef(bundleID: safariID, name: "Safari"))
+            XCTAssertEqual(canonical[0].activations, 9)
+            XCTAssertEqual(canonical[0].lastUsed, t2)
+
+            for profile in FrequencyProfile.allCases {
+                let top = HaloEngine(profile: profile).top(n: 4, from: perm)
+                XCTAssertEqual(top, [AppRef(bundleID: safariID, name: "Safari")], "profile=\(profile)")
+            }
+        }
+
+        // 3. When all records have only blank or raw-bundleID names, canonicalise and top still
+        // fall back cleanly to the normalized bundleID.
+        let blankOnly = UsageRecord(app: AppRef(bundleID: " \(notesID) ", name: "   "), activations: 2, lastUsed: t1)
+        let rawOnly = UsageRecord(app: AppRef(bundleID: notesID, name: notesID), activations: 3, lastUsed: t2)
+        let paddedRawOnly = UsageRecord(app: AppRef(bundleID: "\t\(notesID)\n", name: " \(notesID) "), activations: 1, lastUsed: t3)
+
+        for perm in [
+            [blankOnly, rawOnly, paddedRawOnly],
+            [paddedRawOnly, rawOnly, blankOnly],
+        ] {
+            let canonical = HaloEngine.canonicalise(perm)
+            XCTAssertEqual(canonical.count, 1)
+            XCTAssertEqual(canonical[0].app, AppRef(bundleID: notesID, name: notesID))
+            XCTAssertEqual(canonical[0].activations, 6)
+            XCTAssertEqual(canonical[0].lastUsed, t3)
+
+            for profile in FrequencyProfile.allCases {
+                let top = HaloEngine(profile: profile).top(n: 4, from: perm)
+                XCTAssertEqual(top, [AppRef(bundleID: notesID, name: notesID)], "profile=\(profile)")
+            }
+        }
+    }
 }
