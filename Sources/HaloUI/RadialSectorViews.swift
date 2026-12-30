@@ -107,6 +107,117 @@ extension RadialView {
         )
     }
 
+    /// Active/feedback sector border highlight style across standard translucent
+    /// glass (blurred inner glow) and Reduce Transparency (crisp unblurred inner
+    /// border clipped to the sector silhouette).
+    internal struct ActiveSectorHighlightStyle: Equatable, Sendable {
+        let usesBlurredGlow: Bool
+        let strokeOpacity: Double
+        let strokeWidth: CGFloat
+        let blurRadius: CGFloat
+    }
+
+    internal static func activeSectorHighlightStyle(
+        showsInnerGlow: Bool,
+        reduceTransparency: Bool,
+        highContrast: Bool,
+        isMultiRing: Bool
+    ) -> ActiveSectorHighlightStyle {
+        guard showsInnerGlow else {
+            return ActiveSectorHighlightStyle(
+                usesBlurredGlow: false,
+                strokeOpacity: 0,
+                strokeWidth: 0,
+                blurRadius: 0
+            )
+        }
+        if !reduceTransparency {
+            return ActiveSectorHighlightStyle(
+                usesBlurredGlow: true,
+                strokeOpacity: 0.55,
+                strokeWidth: isMultiRing ? 5 : 6,
+                blurRadius: isMultiRing ? 6 : 8
+            )
+        }
+        return ActiveSectorHighlightStyle(
+            usesBlurredGlow: false,
+            strokeOpacity: highContrast ? 0.95 : 0.85,
+            strokeWidth: highContrast ? 2.0 : 1.5,
+            blurRadius: 0
+        )
+    }
+
+    /// Opacity of the active `KeyHint` accent glow shadow. Zeroed under Reduce
+    /// Transparency so keycap digits remain crisp on the solid wheel disc.
+    internal static func keyHintGlowOpacity(
+        isActive: Bool,
+        reduceTransparency: Bool
+    ) -> Double {
+        (isActive && !reduceTransparency) ? 0.75 : 0.0
+    }
+
+    /// Stroke width of the emphasized `KeyHint` badge border across Increase
+    /// Contrast and Reduce Transparency modes.
+    internal static func keyHintBorderWidth(
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> CGFloat {
+        reduceTransparency
+            ? (highContrast ? 1.1 : 1.0)
+            : (highContrast ? 1.1 : 0.7)
+    }
+
+    /// Stroke contrast tokens for `StatusDot` across run states, Increase
+    /// Contrast, and Reduce Transparency.
+    internal struct StatusDotStrokeStyle: Equatable, Sendable {
+        let strokeOpacity: Double
+        let lineWidth: CGFloat
+    }
+
+    internal static func statusDotStrokeStyle(
+        runState: HaloSlot.RunState,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> StatusDotStrokeStyle {
+        switch runState {
+        case .running:
+            if reduceTransparency {
+                return StatusDotStrokeStyle(
+                    strokeOpacity: highContrast ? 0.92 : 0.82,
+                    lineWidth: highContrast ? 1.1 : 0.9
+                )
+            }
+            return StatusDotStrokeStyle(
+                strokeOpacity: highContrast ? 0.85 : 0.55,
+                lineWidth: highContrast ? 1.0 : 0.6
+            )
+        case .launchable:
+            if reduceTransparency {
+                return StatusDotStrokeStyle(
+                    strokeOpacity: highContrast ? 0.94 : 0.80,
+                    lineWidth: highContrast ? 1.6 : 1.4
+                )
+            }
+            return StatusDotStrokeStyle(
+                strokeOpacity: highContrast ? 0.82 : 0.50,
+                lineWidth: highContrast ? 1.6 : 1.2
+            )
+        case .failed:
+            if reduceTransparency {
+                return StatusDotStrokeStyle(
+                    strokeOpacity: highContrast ? 0.95 : 0.85,
+                    lineWidth: highContrast ? 1.1 : 0.95
+                )
+            }
+            return StatusDotStrokeStyle(
+                strokeOpacity: highContrast ? 0.90 : 0.65,
+                lineWidth: 0.8
+            )
+        case .empty, .launching:
+            return StatusDotStrokeStyle(strokeOpacity: 0, lineWidth: 0)
+        }
+    }
+
     // MARK: - Sector
 
     func sectorView(slot: HaloSlot, layout: RadialRingLayout) -> some View {
@@ -168,6 +279,12 @@ extension RadialView {
             isHiddenIdentity: isHiddenIdentity,
             reduceTransparency: isReduceTransparency
         )
+        let highlightStyle = Self.activeSectorHighlightStyle(
+            showsInnerGlow: showsInnerGlow,
+            reduceTransparency: isReduceTransparency,
+            highContrast: isHighContrast,
+            isMultiRing: layout.isMultiRing
+        )
 
         return ZStack {
             if layout.isMultiRing, let ring = layout.ring(forSlot: slot.id) {
@@ -203,12 +320,23 @@ extension RadialView {
                         )
                     )
                     .overlay {
-                        if showsInnerGlow {
-                            sector
-                                .stroke(accent.opacity(0.55), lineWidth: 5)
-                                .blur(radius: 6)
-                                .mask(sector)
-                                .allowsHitTesting(false)
+                        if highlightStyle.strokeOpacity > 0 {
+                            if highlightStyle.usesBlurredGlow {
+                                sector
+                                    .stroke(accent.opacity(highlightStyle.strokeOpacity), lineWidth: highlightStyle.strokeWidth)
+                                    .blur(radius: highlightStyle.blurRadius)
+                                    .mask(sector)
+                                    .allowsHitTesting(false)
+                            } else {
+                                // StudioSector is a Shape (not InsettableShape): centering
+                                // a 2× stroke on the boundary and masking to `sector` clips
+                                // the outer half, yielding an exact crisp `strokeWidth`
+                                // inner border with zero blur.
+                                sector
+                                    .stroke(accent.opacity(highlightStyle.strokeOpacity), lineWidth: highlightStyle.strokeWidth * 2)
+                                    .mask(sector)
+                                    .allowsHitTesting(false)
+                            }
                         }
                     }
                     .overlay {
@@ -274,14 +402,22 @@ extension RadialView {
                             endRadius: HaloUI.Geometry.haloDiameter / 2
                         )
                     )
-                    // Inner glow on active sectors (and practice feedback sectors).
+                    // Inner glow on active sectors (and practice feedback sectors),
+                    // or a crisp unblurred inner border under Reduce Transparency.
                     .overlay {
-                        if showsInnerGlow {
-                            sector
-                                .stroke(accent.opacity(0.55), lineWidth: 6)
-                                .blur(radius: 8)
-                                .mask(sector)
-                                .allowsHitTesting(false)
+                        if highlightStyle.strokeOpacity > 0 {
+                            if highlightStyle.usesBlurredGlow {
+                                sector
+                                    .stroke(accent.opacity(highlightStyle.strokeOpacity), lineWidth: highlightStyle.strokeWidth)
+                                    .blur(radius: highlightStyle.blurRadius)
+                                    .mask(sector)
+                                    .allowsHitTesting(false)
+                            } else {
+                                sector
+                                    .stroke(accent.opacity(highlightStyle.strokeOpacity), lineWidth: highlightStyle.strokeWidth * 2)
+                                    .mask(sector)
+                                    .allowsHitTesting(false)
+                            }
                         }
                     }
                     .overlay {
@@ -471,7 +607,8 @@ extension RadialView {
                     StatusDot(
                         runState: slot.runState,
                         highContrast: isHighContrast,
-                        compact: compactDot
+                        compact: compactDot,
+                        reduceTransparency: isReduceTransparency
                     )
                     .offset(x: dotCenter.x, y: -dotCenter.y)
                 }
@@ -980,18 +1117,33 @@ extension RadialView {
 // MARK: - Hue directional beam
 
 extension RadialView {
+    /// Whether the additive directional beam should be drawn for the hovered
+    /// slot. Suppressed whenever the preference is off, Reduce Motion is on,
+    /// or Reduce Transparency is active (avoiding a `.plusLighter` translucent
+    /// wash over the solid Reduce Transparency wheel disc).
+    internal static func shouldRenderDirectionalBeam(
+        enabled: Bool,
+        reduceMotion: Bool,
+        reduceTransparency: Bool
+    ) -> Bool {
+        enabled && !reduceMotion && !reduceTransparency
+    }
+
     /// Soft identity-coloured beam projected from the centre hub toward the
     /// hovered slot's icon. Rendered only when the preference is on, Reduce
-    /// Motion is off, and the cursor is over a populated slot. Cross-fades
-    /// on slot-to-slot change so the wedge never spins the long way round the
-    /// wheel.
+    /// Motion is off, Reduce Transparency is off, and the cursor is over a
+    /// populated slot. Cross-fades on slot-to-slot change so the wedge never
+    /// spins the long way round the wheel.
     @ViewBuilder
     func directionalBeamLayer(layout: RadialRingLayout) -> some View {
         let slot = hoveredSlot
         let geometry = slot.flatMap { beamGeometry(for: $0, layout: layout) }
         ZStack {
-            if prefs.effectiveDirectionalBeamEnabled,
-               !reduceMotion,
+            if Self.shouldRenderDirectionalBeam(
+                enabled: prefs.effectiveDirectionalBeamEnabled,
+                reduceMotion: reduceMotion,
+                reduceTransparency: isReduceTransparency
+            ),
                let slot,
                slot.app != nil,
                let geometry {
@@ -1337,6 +1489,10 @@ private struct KeyHint: View {
             reduceTransparency: effectiveRT
         )
         let emphasized = large || highContrast
+        let glowOpacity = RadialView.keyHintGlowOpacity(
+            isActive: isActive,
+            reduceTransparency: effectiveRT
+        )
         return Text(glyph)
             .font(.system(size: large ? 13 : (highContrast ? 11.5 : 10),
                           weight: emphasized ? .bold : .semibold,
@@ -1353,14 +1509,17 @@ private struct KeyHint: View {
                         .overlay(
                             Circle().strokeBorder(
                                 isActive ? accent.opacity(0.9) : chrome.keyHintEmphasizedStroke,
-                                lineWidth: highContrast ? 1.1 : 0.7
+                                lineWidth: RadialView.keyHintBorderWidth(
+                                    highContrast: highContrast,
+                                    reduceTransparency: effectiveRT
+                                )
                             )
                         )
                 }
             }
             .shadow(
-                color: isActive ? accent.opacity(0.75) : .clear,
-                radius: 5
+                color: glowOpacity > 0 ? accent.opacity(glowOpacity) : .clear,
+                radius: glowOpacity > 0 ? 5 : 0
             )
             .scaleEffect(isActive && !reduceMotion ? 1.16 : 1.0)
             .animation(Animation.Halo.snap(reduceMotion: reduceMotion), value: isActive)
@@ -1378,11 +1537,23 @@ private struct StatusDot: View {
     let runState: HaloSlot.RunState
     let highContrast: Bool
     var compact: Bool = false
+    var reduceTransparency: Bool? = nil
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var systemReduceTransparency
 
     var body: some View {
-        let chrome = WheelChrome(isDark: colorScheme == .dark, highContrast: highContrast)
+        let effectiveRT = reduceTransparency ?? systemReduceTransparency
+        let chrome = WheelChrome(
+            isDark: colorScheme == .dark,
+            highContrast: highContrast,
+            reduceTransparency: effectiveRT
+        )
+        let stroke = RadialView.statusDotStrokeStyle(
+            runState: runState,
+            highContrast: highContrast,
+            reduceTransparency: effectiveRT
+        )
         let size: CGFloat = compact
             ? (highContrast ? 7 : 6)
             : (highContrast ? 9 : 8)
@@ -1392,11 +1563,11 @@ private struct StatusDot: View {
                 .fill(Color(red: 0.11, green: 0.78, blue: 0.35))
                 .frame(width: size, height: size)
                 .overlay {
-                    Circle().stroke(Color.black.opacity(highContrast ? 0.85 : 0.55), lineWidth: highContrast ? 1.0 : 0.6)
+                    Circle().stroke(Color.black.opacity(stroke.strokeOpacity), lineWidth: stroke.lineWidth)
                 }
         case .launchable:
             Circle()
-                .strokeBorder(chrome.launchableDotStroke, lineWidth: highContrast ? 1.6 : 1.2)
+                .strokeBorder(chrome.launchableDotStroke, lineWidth: stroke.lineWidth)
                 .frame(width: size, height: size)
         case .failed:
             RoundedRectangle(cornerRadius: 1.5, style: .continuous)
@@ -1404,7 +1575,7 @@ private struct StatusDot: View {
                 .frame(width: size, height: size)
                 .overlay {
                     RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .stroke(Color.white.opacity(highContrast ? 0.9 : 0.65), lineWidth: 0.8)
+                        .stroke(Color.white.opacity(stroke.strokeOpacity), lineWidth: stroke.lineWidth)
                 }
                 .rotationEffect(.degrees(45))
         case .empty, .launching:

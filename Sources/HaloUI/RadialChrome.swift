@@ -717,7 +717,12 @@ public struct WheelChrome {
         return ink.opacity(highContrast ? 0.92 : (isDark ? 0.52 : 0.48))
     }
     var keyHintActive: Color { ink }
-    var keyHintEmphasizedStroke: Color { ink.opacity(highContrast ? 0.45 : 0.22) }
+    var keyHintEmphasizedStroke: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.58 : 0.38)
+        }
+        return ink.opacity(highContrast ? 0.45 : 0.22)
+    }
 
     // Multi-ring divider & launchable (hollow) run-state ring.
     var ringDividerStroke: Color {
@@ -726,7 +731,12 @@ public struct WheelChrome {
         }
         return ink.opacity(highContrast ? 0.24 : 0.09)
     }
-    var launchableDotStroke: Color { ink.opacity(highContrast ? 0.82 : 0.50) }
+    var launchableDotStroke: Color {
+        if reduceTransparency {
+            return ink.opacity(highContrast ? 0.94 : 0.80)
+        }
+        return ink.opacity(highContrast ? 0.82 : 0.50)
+    }
 
     // Centre-hub idle fallback glyph (`circle.dotted`).
     var hubFallback: Color { ink.opacity(highContrast ? 0.75 : (isDark ? 0.48 : 0.50)) }

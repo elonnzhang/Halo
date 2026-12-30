@@ -431,7 +431,9 @@ public struct ActionArcView: View {
         .frame(width: chipDiameter, height: chipDiameter)
         .shadow(color: chrome.dropShadow, radius: 9, x: 0, y: 4)
         .shadow(
-            color: isHovered && !gated ? accent.opacity(0.55) : .clear,
+            color: (isHovered && !gated && chrome.hoverGlowOpacity > 0)
+                ? accent.opacity(chrome.hoverGlowOpacity)
+                : .clear,
             radius: 18
         )
     }
@@ -475,12 +477,16 @@ public struct ActionArcView: View {
         Text(verbatim: "\(number)")
             .font(.system(size: 8.5, weight: .bold, design: .rounded))
             .monospacedDigit()
-            .foregroundStyle(chrome.labelIdle.opacity(chrome.highContrast ? 0.9 : 0.62))
+            .foregroundStyle(chrome.labelIdle.opacity(chrome.digitBadgeForegroundOpacity))
             .frame(width: 13, height: 13)
             .background(
                 Circle()
                     .fill(chrome.labelPlateFill)
-                    .overlay(Circle().strokeBorder(chrome.labelPlateStroke, lineWidth: 0.5))
+                    .overlay(
+                        Circle()
+                            .strokeBorder(chrome.labelPlateStroke, lineWidth: chrome.digitBadgeBorderWidth)
+                            .allowsHitTesting(false)
+                    )
             )
             .accessibilityHidden(true)
     }
@@ -781,6 +787,18 @@ struct ArcChipChrome {
 
     var idleGlyphLightAlpha: Double {
         highContrast ? 0.96 : 0.86
+    }
+
+    var hoverGlowOpacity: Double {
+        reduceTransparency ? 0.0 : 0.55
+    }
+
+    var digitBadgeForegroundOpacity: Double {
+        (highContrast || reduceTransparency) ? 0.90 : 0.62
+    }
+
+    var digitBadgeBorderWidth: CGFloat {
+        highContrast ? 1.0 : (reduceTransparency ? 0.9 : 0.5)
     }
 
     // Translucent elevated backing plate over native macOS 26+ Liquid Glass so
@@ -1283,6 +1301,13 @@ struct ArcWindowCapsule: View {
         return width
     }
 
+    nonisolated internal static func selectionGlowOpacity(
+        reduceTransparency: Bool,
+        isSelected: Bool
+    ) -> Double {
+        (!reduceTransparency && isSelected) ? 0.35 : 0.0
+    }
+
     let window: AppWindowSummary
     let chrome: ArcChipChrome
     let isSelected: Bool
@@ -1304,6 +1329,10 @@ struct ArcWindowCapsule: View {
             highContrast: chrome.highContrast,
             reduceTransparency: chrome.reduceTransparency,
             isDark: chrome.isDark,
+            isSelected: isSelected
+        )
+        let selectionGlowOpacity = Self.selectionGlowOpacity(
+            reduceTransparency: chrome.reduceTransparency,
             isSelected: isSelected
         )
         let label = HStack(spacing: 5) {
@@ -1384,7 +1413,12 @@ struct ArcWindowCapsule: View {
                 )
                 .allowsHitTesting(false)
             )
-            .shadow(color: isSelected ? Color.accentColor.opacity(0.35) : .clear, radius: 5, x: 0, y: 0)
+            .shadow(
+                color: selectionGlowOpacity > 0 ? Color.accentColor.opacity(selectionGlowOpacity) : .clear,
+                radius: 5,
+                x: 0,
+                y: 0
+            )
             .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
             .contentShape(shape)
         }

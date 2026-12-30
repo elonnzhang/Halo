@@ -367,6 +367,51 @@ public struct HoneycombGridView: View {
         )
     }
 
+    /// Inner HUD chrome tokens (running-dot glows/opacities, keycaps, clear
+    /// button, and placeholder glyph) across standard, Increase Contrast, and
+    /// Reduce Transparency modes.
+    internal struct InnerChromeStyle: Equatable, Sendable {
+        let runningDotGlowOpacity: Double
+        let selectionRunningDotGlowOpacity: Double
+        let runningDotOpacity: Double
+        let emptyRunningDotOpacity: Double
+        let runningCountForegroundOpacity: Double
+        let runningCountFillOpacity: Double
+        let clearButtonOpacity: Double
+        let returnKeycapForegroundOpacity: Double
+        let returnKeycapFillOpacity: Double
+        let shortcutKeycapForegroundOpacity: Double
+        let shortcutKeycapFillOpacity: Double
+        let placeholderIconOpacity: Double
+    }
+
+    internal static func innerChromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool,
+        isActive: Bool
+    ) -> InnerChromeStyle {
+        InnerChromeStyle(
+            runningDotGlowOpacity: reduceTransparency ? 0.0 : (isActive ? 0.85 : 0.35),
+            selectionRunningDotGlowOpacity: reduceTransparency ? 0.0 : 0.75,
+            runningDotOpacity: (isActive || highContrast || reduceTransparency) ? 1.0 : 0.75,
+            emptyRunningDotOpacity: highContrast ? 0.90 : (reduceTransparency ? 0.85 : 0.45),
+            runningCountForegroundOpacity: isActive
+                ? (highContrast ? 1.0 : (reduceTransparency ? 0.98 : 0.94))
+                : (reduceTransparency
+                    ? (highContrast ? 0.92 : 0.90)
+                    : (highContrast ? 0.86 : 0.76)),
+            runningCountFillOpacity: isActive
+                ? (highContrast ? 0.24 : (reduceTransparency ? 0.22 : 0.16))
+                : (highContrast ? 0.20 : (reduceTransparency ? 0.18 : 0.12)),
+            clearButtonOpacity: highContrast ? 0.92 : (reduceTransparency ? 0.84 : 0.55),
+            returnKeycapForegroundOpacity: highContrast ? 0.92 : (reduceTransparency ? 0.84 : 0.55),
+            returnKeycapFillOpacity: highContrast ? 0.22 : (reduceTransparency ? 0.18 : 0.10),
+            shortcutKeycapForegroundOpacity: highContrast ? 0.92 : (reduceTransparency ? 0.86 : 0.62),
+            shortcutKeycapFillOpacity: highContrast ? 0.22 : (reduceTransparency ? 0.20 : 0.12),
+            placeholderIconOpacity: highContrast ? 0.65 : (reduceTransparency ? 0.58 : 0.28)
+        )
+    }
+
     /// Combines localized Running and Pinned states for VoiceOver announcements
     /// on the ALL selection badge without introducing new localization keys.
     internal static func selectionAccessibilityValue(
@@ -611,6 +656,11 @@ public struct HoneycombGridView: View {
             isDark: dark,
             isActive: hasQuery
         )
+        let innerStyle = Self.innerChromeStyle(
+            highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
+            isActive: hasQuery
+        )
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: hasQuery ? 13 : 11, weight: .medium))
@@ -650,7 +700,7 @@ public struct HoneycombGridView: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.55))
+                        .foregroundStyle(Color.white.opacity(innerStyle.clearButtonOpacity))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("Clear search"))
@@ -761,6 +811,11 @@ public struct HoneycombGridView: View {
             isDark: dark,
             isActive: isActive
         )
+        let innerStyle = Self.innerChromeStyle(
+            highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
+            isActive: isActive
+        )
         let tooltip = NSLocalizedString(
             "Show running apps only (⌘L)",
             bundle: .main,
@@ -777,14 +832,12 @@ public struct HoneycombGridView: View {
             HStack(spacing: 6) {
                 Image(systemName: "circle.fill")
                     .font(.system(size: 6, weight: .regular))
-                    .foregroundStyle(
-                        (isActive || highContrast)
-                            ? Self.runningDotGreen
-                            : Self.runningDotGreen.opacity(0.75)
-                    )
+                    .foregroundStyle(Self.runningDotGreen.opacity(innerStyle.runningDotOpacity))
                     .shadow(
-                        color: Self.runningDotGreen.opacity(isActive ? 0.85 : 0.35),
-                        radius: isActive ? 3 : 1.5
+                        color: innerStyle.runningDotGlowOpacity > 0
+                            ? Self.runningDotGreen.opacity(innerStyle.runningDotGlowOpacity)
+                            : .clear,
+                        radius: innerStyle.runningDotGlowOpacity > 0 ? (isActive ? 3 : 1.5) : 0
                     )
 
                 Text("Running")
@@ -793,20 +846,12 @@ public struct HoneycombGridView: View {
 
                 Text(verbatim: "\(runningCount)")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(
-                        isActive
-                            ? Color.white.opacity(highContrast ? 1.0 : 0.94)
-                            : Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.76)
-                    )
+                    .foregroundStyle(Color.white.opacity(innerStyle.runningCountForegroundOpacity))
                     .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(
-                                isActive
-                                    ? Color.white.opacity(highContrast ? 0.24 : 0.16)
-                                    : Color.white.opacity(highContrast ? 0.20 : 0.12)
-                            )
+                            .fill(Color.white.opacity(innerStyle.runningCountFillOpacity))
                     )
             }
             .padding(.horizontal, 11)
@@ -859,10 +904,15 @@ public struct HoneycombGridView: View {
             isDark: dark,
             isActive: true
         )
+        let innerStyle = Self.innerChromeStyle(
+            highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
+            isActive: true
+        )
         VStack(spacing: 10) {
             Image(systemName: "circle.fill")
                 .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(Self.runningDotGreen.opacity(highContrast ? 0.90 : 0.45))
+                .foregroundStyle(Self.runningDotGreen.opacity(innerStyle.emptyRunningDotOpacity))
 
             Text("No running apps")
                 .font(.system(size: 15, weight: .medium))
@@ -881,12 +931,12 @@ public struct HoneycombGridView: View {
                         .font(.system(size: 12, weight: .medium))
                     Text(verbatim: "⌘L")
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.62))
+                        .foregroundStyle(Color.white.opacity(innerStyle.shortcutKeycapForegroundOpacity))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1.5)
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.white.opacity(highContrast ? 0.22 : 0.12))
+                                .fill(Color.white.opacity(innerStyle.shortcutKeycapFillOpacity))
                         )
                 }
                 .foregroundStyle(Color.white.opacity(highContrast ? style.primaryInkOpacity : 0.92))
@@ -1096,6 +1146,11 @@ internal struct SelectionBadgeOverlay: View {
                 isDark: isDark,
                 isActive: true
             )
+            let innerStyle = HoneycombGridView.innerChromeStyle(
+                highContrast: highContrast,
+                reduceTransparency: reduceTransparency,
+                isActive: true
+            )
             HStack(spacing: 8) {
                 if let cgIcon = AppIconResolver.cachedCGIcon(for: selected.bundleID) {
                     Image(decorative: cgIcon, scale: 1)
@@ -1105,7 +1160,7 @@ internal struct SelectionBadgeOverlay: View {
                 } else {
                     Image(systemName: "app.fill")
                         .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(Color.white.opacity(highContrast ? 0.65 : 0.28))
+                        .foregroundStyle(Color.white.opacity(innerStyle.placeholderIconOpacity))
                         .frame(width: 20, height: 20)
                         .accessibilityHidden(true)
                         .onAppear {
@@ -1136,18 +1191,23 @@ internal struct SelectionBadgeOverlay: View {
                     Circle()
                         .fill(Self.runningDotGreen)
                         .frame(width: 5.5, height: 5.5)
-                        .shadow(color: Self.runningDotGreen.opacity(0.75), radius: 2.5)
+                        .shadow(
+                            color: innerStyle.selectionRunningDotGlowOpacity > 0
+                                ? Self.runningDotGreen.opacity(innerStyle.selectionRunningDotGlowOpacity)
+                                : .clear,
+                            radius: innerStyle.selectionRunningDotGlowOpacity > 0 ? 2.5 : 0
+                        )
                         .accessibilityHidden(true)
                 }
 
                 Text("↵")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(highContrast ? style.secondaryInkOpacity : 0.55))
+                    .foregroundStyle(Color.white.opacity(innerStyle.returnKeycapForegroundOpacity))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1.5)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.white.opacity(highContrast ? 0.22 : 0.10))
+                            .fill(Color.white.opacity(innerStyle.returnKeycapFillOpacity))
                     )
                     .accessibilityHidden(true)
             }

@@ -138,6 +138,25 @@ struct StudioSectorFill: View {
         reduceTransparency && shape == .bubble
     }
 
+    nonisolated internal static func bubbleBaseGradientGeometry(
+        for sector: StudioSector,
+        in rect: CGRect
+    ) -> (center: CGPoint, startRadius: CGFloat, endRadius: CGFloat)? {
+        guard sector.shape == .bubble,
+              !rect.isNull, !rect.isInfinite,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.width.isFinite, rect.height.isFinite,
+              rect.width > 0, rect.height > 0 else {
+            return nil
+        }
+        let bubble = sector.bubbleGeometry(in: rect)
+        guard bubble.center.x.isFinite, bubble.center.y.isFinite,
+              bubble.radius.isFinite, bubble.radius > 0 else {
+            return nil
+        }
+        return (center: bubble.center, startRadius: 0, endRadius: bubble.radius)
+    }
+
     private var safeDiscDiameter: CGFloat {
         (discDiameter.isFinite && discDiameter > 0) ? discDiameter : 0
     }
@@ -216,18 +235,26 @@ struct StudioSectorFill: View {
             if Self.usesOpaqueBubbleBacking(for: sector.shape, reduceTransparency: reduceTransparency) {
                 sector.fill(color)
             }
-            sector.fill(
-                RadialGradient(
-                    stops: [
-                        .init(color: .white.opacity(0.32), location: 0.0),
-                        .init(color: color.opacity(0.62), location: 0.52),
-                        .init(color: color.opacity(0.88), location: 1.0),
-                    ],
-                    center: .center,
-                    startRadius: gradStart,
-                    endRadius: gradEnd
+            Canvas { context, size in
+                guard let grad = Self.bubbleBaseGradientGeometry(
+                    for: sector,
+                    in: CGRect(origin: .zero, size: size)
+                ) else { return }
+                context.fill(
+                    Path(CGRect(origin: .zero, size: size)),
+                    with: .radialGradient(
+                        Gradient(stops: [
+                            .init(color: .white.opacity(0.32), location: 0.0),
+                            .init(color: color.opacity(0.62), location: 0.52),
+                            .init(color: color.opacity(0.88), location: 1.0),
+                        ]),
+                        center: grad.center,
+                        startRadius: grad.startRadius,
+                        endRadius: grad.endRadius
+                    )
                 )
-            )
+            }
+            .clipShape(sector)
         } else {
             sector.fill(
                 RadialGradient(
