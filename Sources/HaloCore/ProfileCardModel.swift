@@ -6,6 +6,121 @@ public enum ProfileCardTheme: String, CaseIterable, Sendable, Hashable {
     case light
 }
 
+/// Pure sRGB RGBA color token for the Share Profile Card surface and typography,
+/// shared between `HaloCore` contrast verification and `ProfileCardSheet`.
+public struct ProfileCardRGBA: Equatable, Sendable {
+    public let r: Double
+    public let g: Double
+    public let b: Double
+    public let a: Double
+
+    public init(r: Double, g: Double, b: Double, a: Double = 1.0) {
+        self.r = r
+        self.g = g
+        self.b = b
+        self.a = a
+    }
+
+    /// Porter-Duff source-over compositing of `self` over `background` in sRGB.
+    public func composited(over background: ProfileCardRGBA) -> ProfileCardRGBA {
+        let fgA = min(1.0, max(0.0, a.isFinite ? a : 0.0))
+        let bgA = min(1.0, max(0.0, background.a.isFinite ? background.a : 0.0))
+        let outA = fgA + bgA * (1.0 - fgA)
+        guard outA > 0 else {
+            return ProfileCardRGBA(r: 0, g: 0, b: 0, a: 0)
+        }
+        let fgR = min(1.0, max(0.0, r.isFinite ? r : 0.0))
+        let fgG = min(1.0, max(0.0, g.isFinite ? g : 0.0))
+        let fgB = min(1.0, max(0.0, b.isFinite ? b : 0.0))
+        let bgR = min(1.0, max(0.0, background.r.isFinite ? background.r : 0.0))
+        let bgG = min(1.0, max(0.0, background.g.isFinite ? background.g : 0.0))
+        let bgB = min(1.0, max(0.0, background.b.isFinite ? background.b : 0.0))
+        return ProfileCardRGBA(
+            r: (fgR * fgA + bgR * bgA * (1.0 - fgA)) / outA,
+            g: (fgG * fgA + bgG * bgA * (1.0 - fgA)) / outA,
+            b: (fgB * fgA + bgB * bgA * (1.0 - fgA)) / outA,
+            a: outA
+        )
+    }
+
+    /// WCAG 2.1 contrast ratio of `self` composited over `background` against `background`.
+    public func wcagContrast(against background: ProfileCardRGBA) -> Double {
+        let fg = composited(over: background)
+        let fgLum = IdentityColor.relativeLuminance(srgbR: fg.r, srgbG: fg.g, srgbB: fg.b)
+        let bgLum = IdentityColor.relativeLuminance(srgbR: background.r, srgbG: background.g, srgbB: background.b)
+        return IdentityColor.wcagContrastRatio(fgLum, bgLum)
+    }
+}
+
+/// Unified, WCAG AA-verified surface and typography palette tokens for
+/// `ProfileCardSheet`, keeping rendered exports and unit tests in lockstep.
+public struct ProfileCardPaletteTokens: Equatable, Sendable {
+    public let bgTop: ProfileCardRGBA
+    public let bgMid: ProfileCardRGBA
+    public let bgBottom: ProfileCardRGBA
+    public let legendRowFill: ProfileCardRGBA
+    public let primaryText: ProfileCardRGBA
+    public let secondaryText: ProfileCardRGBA
+    public let eyebrowText: ProfileCardRGBA
+    public let footerText: ProfileCardRGBA
+    public let slotNumberText: ProfileCardRGBA
+
+    public var backgroundStops: [ProfileCardRGBA] {
+        [bgTop, bgMid, bgBottom]
+    }
+
+    public init(
+        bgTop: ProfileCardRGBA,
+        bgMid: ProfileCardRGBA,
+        bgBottom: ProfileCardRGBA,
+        legendRowFill: ProfileCardRGBA,
+        primaryText: ProfileCardRGBA,
+        secondaryText: ProfileCardRGBA,
+        eyebrowText: ProfileCardRGBA,
+        footerText: ProfileCardRGBA,
+        slotNumberText: ProfileCardRGBA
+    ) {
+        self.bgTop = bgTop
+        self.bgMid = bgMid
+        self.bgBottom = bgBottom
+        self.legendRowFill = legendRowFill
+        self.primaryText = primaryText
+        self.secondaryText = secondaryText
+        self.eyebrowText = eyebrowText
+        self.footerText = footerText
+        self.slotNumberText = slotNumberText
+    }
+
+    public static func resolve(for theme: ProfileCardTheme) -> ProfileCardPaletteTokens {
+        switch theme {
+        case .dark:
+            return ProfileCardPaletteTokens(
+                bgTop: ProfileCardRGBA(r: 0.055, g: 0.067, b: 0.118, a: 1.0),
+                bgMid: ProfileCardRGBA(r: 0.043, g: 0.051, b: 0.094, a: 1.0),
+                bgBottom: ProfileCardRGBA(r: 0.031, g: 0.035, b: 0.067, a: 1.0),
+                legendRowFill: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.052),
+                primaryText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.95),
+                secondaryText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.68),
+                eyebrowText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.62),
+                footerText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.48),
+                slotNumberText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.56)
+            )
+        case .light:
+            return ProfileCardPaletteTokens(
+                bgTop: ProfileCardRGBA(r: 0.976, g: 0.980, b: 0.992, a: 1.0),
+                bgMid: ProfileCardRGBA(r: 0.941, g: 0.953, b: 0.976, a: 1.0),
+                bgBottom: ProfileCardRGBA(r: 0.914, g: 0.929, b: 0.961, a: 1.0),
+                legendRowFill: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.68),
+                primaryText: ProfileCardRGBA(r: 0.09, g: 0.11, b: 0.16, a: 1.0),
+                secondaryText: ProfileCardRGBA(r: 0.28, g: 0.32, b: 0.42, a: 1.0),
+                eyebrowText: ProfileCardRGBA(r: 0.30, g: 0.34, b: 0.45, a: 1.0),
+                footerText: ProfileCardRGBA(r: 0.36, g: 0.40, b: 0.50, a: 1.0),
+                slotNumberText: ProfileCardRGBA(r: 0.35, g: 0.39, b: 0.49, a: 1.0)
+            )
+        }
+    }
+}
+
 /// Kind of export currently in flight for `ProfileCardSheet`.
 public enum ProfileCardExportKind: Equatable, Sendable {
     case clipboardCopy

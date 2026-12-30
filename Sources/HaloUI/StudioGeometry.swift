@@ -585,7 +585,7 @@ public enum StudioGeometry {
         let deltaX: Double
         if area.width.isFinite, size.width.isFinite {
             let spanX = area.width - size.width - 20
-            deltaX = spanX.isFinite ? dx / max(1, spanX) : 0
+            deltaX = (spanX.isFinite && spanX > 0) ? dx / max(1, spanX) : 0
         } else {
             deltaX = 0
         }
@@ -593,7 +593,7 @@ public enum StudioGeometry {
         let deltaY: Double
         if area.height.isFinite, size.height.isFinite {
             let spanY = area.height - size.height - 20
-            deltaY = spanY.isFinite ? dy / max(1, spanY) : 0
+            deltaY = (spanY.isFinite && spanY > 0) ? dy / max(1, spanY) : 0
         } else {
             deltaY = 0
         }

@@ -579,6 +579,11 @@ extension RadialView {
             } else {
                 let resolvedSlotSource = Self.effectiveSlotSource(practice: practice, fallback: prefs.slotSource)
                 let showsPin = Self.showsPinIndicator(for: slot, slotSource: resolvedSlotSource)
+                let theme = state.artwork.theme
+                let isLightClassicSurface = !chrome.isDark
+                    && theme.shape == .classic
+                    && style?.color == nil
+                    && state.artwork.texture == nil
                 SlotContent(
                     slot: slot,
                     isActive: isActive,
@@ -595,7 +600,15 @@ extension RadialView {
                 )
                     .frame(width: effectiveIconSize,
                            height: effectiveIconSize)
-                    .background(StudioMount(mount: style?.mount ?? .none, iconSize: effectiveIconSize))
+                    .background(
+                        StudioMount(
+                            mount: style?.mount ?? .none,
+                            iconSize: effectiveIconSize,
+                            isLightClassicSurface: isLightClassicSurface,
+                            highContrast: isHighContrast,
+                            reduceTransparency: isReduceTransparency
+                        )
+                    )
                     .scaleEffect(style?.iconScale ?? 1)
                     .offset(x: iconCenter.x, y: -iconCenter.y)
 

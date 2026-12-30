@@ -330,8 +330,7 @@ public struct ActionArcView: View {
                 // Quiet digit badge (top-left) for 1–6 direct selection. Lives
                 // in the foreground layer so Liquid Glass never frosts it.
                 if idx < digitBadgeLimit {
-                    digitBadge(idx + 1, chrome: chrome)
-                        .opacity(unavailable ? 0.45 : 1.0)
+                    digitBadge(idx + 1, dimmed: unavailable, chrome: chrome)
                         .offset(x: -chipDiameter * 0.36, y: -chipDiameter * 0.36)
                 }
 
@@ -449,7 +448,7 @@ public struct ActionArcView: View {
         let activeHover = isHovered && !dimmed
         let strokeColor = activeHover ? accent.opacity(0.75) : chrome.labelPlateStroke
         let textColor: Color = dimmed
-            ? chrome.glyphGated
+            ? chrome.labelDimmed
             : (activeHover ? chrome.labelActive : chrome.labelIdle)
         CappedWidthLayout(maxWidth: chipLabelMaxWidth) {
             Text(text)
@@ -469,15 +468,19 @@ public struct ActionArcView: View {
                         .strokeBorder(strokeColor, lineWidth: activeHover ? 1.0 : 0.75)
                 )
         )
-        .opacity(dimmed ? 0.78 : 1.0)
+        .opacity(dimmed ? chrome.labelDimmedContainerOpacity : 1.0)
         .shadow(color: Color.black.opacity(chrome.isDark ? 0.42 : 0.16), radius: 4, x: 0, y: 1.5)
     }
 
-    private func digitBadge(_ number: Int, chrome: ArcChipChrome) -> some View {
+    internal func digitBadge(_ number: Int, dimmed: Bool = false, chrome: ArcChipChrome) -> some View {
         Text(verbatim: "\(number)")
             .font(.system(size: 8.5, weight: .bold, design: .rounded))
             .monospacedDigit()
-            .foregroundStyle(chrome.labelIdle.opacity(chrome.digitBadgeForegroundOpacity))
+            .foregroundStyle(
+                chrome.labelActive.opacity(
+                    dimmed ? chrome.digitBadgeDimmedForegroundOpacity : chrome.digitBadgeForegroundOpacity
+                )
+            )
             .frame(width: 13, height: 13)
             .background(
                 Circle()
@@ -488,6 +491,7 @@ public struct ActionArcView: View {
                             .allowsHitTesting(false)
                     )
             )
+            .opacity(dimmed ? chrome.digitBadgeDimmedContainerOpacity : 1.0)
             .accessibilityHidden(true)
     }
 
@@ -801,6 +805,34 @@ struct ArcChipChrome {
         highContrast ? 1.0 : (reduceTransparency ? 0.9 : 0.5)
     }
 
+    var labelDimmedForegroundOpacity: Double {
+        if highContrast && reduceTransparency {
+            return 0.84
+        }
+        if highContrast || reduceTransparency {
+            return isDark ? 0.78 : 0.76
+        }
+        return isDark ? 0.62 : 0.60
+    }
+
+    var labelDimmedContainerOpacity: Double {
+        reduceTransparency ? 1.0 : (highContrast ? 0.94 : 0.88)
+    }
+
+    var digitBadgeDimmedForegroundOpacity: Double {
+        if reduceTransparency {
+            return highContrast ? 0.78 : 0.68
+        }
+        if highContrast {
+            return 0.72
+        }
+        return isDark ? 0.59 : 0.58
+    }
+
+    var digitBadgeDimmedContainerOpacity: Double {
+        reduceTransparency ? 1.0 : (highContrast ? 0.92 : 0.78)
+    }
+
     // Translucent elevated backing plate over native macOS 26+ Liquid Glass so
     // chips stay unmistakably readable over busy Docks and bright/dark desktops.
     var glassOverlayFill: Color {
@@ -844,6 +876,13 @@ struct ArcChipChrome {
     }
 
     var labelActive: Color { isDark ? .white : .black }
+
+    // Unavailable chip label text inside the pill backing. Preserves clear
+    // hierarchy below `labelIdle` while meeting WCAG AA (standard) and AAA
+    // (High Contrast / Reduce Transparency) against `labelPlateFill`.
+    var labelDimmed: Color {
+        (isDark ? Color.white : Color.black).opacity(labelDimmedForegroundOpacity)
+    }
 
     // Tight legibility shadow on the label text itself.
     var labelShadow: Color {

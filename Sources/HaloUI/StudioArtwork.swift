@@ -296,19 +296,170 @@ struct StudioSectorFill: View {
     }
 }
 
-struct StudioMount: View {
-    let mount: StudioTheme.Mount
-    var iconSize: CGFloat = HaloUI.Geometry.iconSize
+public struct StudioMount: View {
+    public struct RGBA: Equatable, Sendable {
+        public let r: Double
+        public let g: Double
+        public let b: Double
+        public let a: Double
 
-    var body: some View {
+        public init(r: Double, g: Double, b: Double, a: Double) {
+            self.r = r
+            self.g = g
+            self.b = b
+            self.a = a
+        }
+
+        public var color: Color {
+            Color(.sRGB, red: r, green: g, blue: b, opacity: a)
+        }
+    }
+
+    public struct ChromeStyle: Equatable, Sendable {
+        public let topFill: RGBA
+        public let bottomFill: RGBA
+        public let stroke: RGBA
+        public let strokeWidth: CGFloat
+        public let usesOpaquePlate: Bool
+
+        public init(
+            topFill: RGBA,
+            bottomFill: RGBA,
+            stroke: RGBA,
+            strokeWidth: CGFloat,
+            usesOpaquePlate: Bool
+        ) {
+            self.topFill = topFill
+            self.bottomFill = bottomFill
+            self.stroke = stroke
+            self.strokeWidth = strokeWidth
+            self.usesOpaquePlate = usesOpaquePlate
+        }
+    }
+
+    public let mount: StudioTheme.Mount
+    public var iconSize: CGFloat
+    public var isLightClassicSurface: Bool
+    public var highContrast: Bool
+    public var reduceTransparency: Bool
+
+    public init(
+        mount: StudioTheme.Mount,
+        iconSize: CGFloat = HaloUI.Geometry.iconSize,
+        isLightClassicSurface: Bool = false,
+        highContrast: Bool = false,
+        reduceTransparency: Bool = false
+    ) {
+        self.mount = mount
+        self.iconSize = iconSize
+        self.isLightClassicSurface = isLightClassicSurface
+        self.highContrast = highContrast
+        self.reduceTransparency = reduceTransparency
+    }
+
+    nonisolated public static func chromeStyle(
+        isLightClassicSurface: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> ChromeStyle {
+        if reduceTransparency {
+            if isLightClassicSurface {
+                let plate = RGBA(r: 0.937, g: 0.945, b: 0.961, a: highContrast ? 1.0 : 0.96)
+                return ChromeStyle(
+                    topFill: plate,
+                    bottomFill: plate,
+                    stroke: RGBA(r: 0, g: 0, b: 0, a: highContrast ? 0.62 : 0.36),
+                    strokeWidth: highContrast ? 1.5 : 1.0,
+                    usesOpaquePlate: true
+                )
+            } else {
+                let plate = RGBA(r: 0.122, g: 0.129, b: 0.149, a: highContrast ? 1.0 : 0.96)
+                return ChromeStyle(
+                    topFill: plate,
+                    bottomFill: plate,
+                    stroke: RGBA(r: 1, g: 1, b: 1, a: highContrast ? 0.88 : 0.62),
+                    strokeWidth: highContrast ? 1.5 : 1.0,
+                    usesOpaquePlate: true
+                )
+            }
+        }
+
+        if isLightClassicSurface {
+            if highContrast {
+                return ChromeStyle(
+                    topFill: RGBA(r: 0, g: 0, b: 0, a: 0.22),
+                    bottomFill: RGBA(r: 0, g: 0, b: 0, a: 0.10),
+                    stroke: RGBA(r: 0, g: 0, b: 0, a: 0.52),
+                    strokeWidth: 1.25,
+                    usesOpaquePlate: false
+                )
+            }
+            return ChromeStyle(
+                topFill: RGBA(r: 0, g: 0, b: 0, a: 0.14),
+                bottomFill: RGBA(r: 0, g: 0, b: 0, a: 0.05),
+                stroke: RGBA(r: 0, g: 0, b: 0, a: 0.24),
+                strokeWidth: 0.8,
+                usesOpaquePlate: false
+            )
+        }
+
+        if highContrast {
+            return ChromeStyle(
+                topFill: RGBA(r: 1, g: 1, b: 1, a: 0.50),
+                bottomFill: RGBA(r: 1, g: 1, b: 1, a: 0.16),
+                stroke: RGBA(r: 1, g: 1, b: 1, a: 0.78),
+                strokeWidth: 1.25,
+                usesOpaquePlate: false
+            )
+        }
+
+        return ChromeStyle(
+            topFill: RGBA(r: 1, g: 1, b: 1, a: 0.42),
+            bottomFill: RGBA(r: 1, g: 1, b: 1, a: 0.08),
+            stroke: RGBA(r: 1, g: 1, b: 1, a: 0.52),
+            strokeWidth: 0.7,
+            usesOpaquePlate: false
+        )
+    }
+
+    nonisolated public static func cornerRadius(for kind: StudioTheme.Mount, iconSize: CGFloat) -> CGFloat {
+        let safe: CGFloat = (iconSize.isFinite && iconSize > 0) ? iconSize : 0
+        guard safe > 0 else { return 0 }
+        switch kind {
+        case .none:
+            return 0
+        case .drop:
+            return safe / 2
+        case .tile:
+            let raw = max(5, round(safe * 0.24))
+            return raw.isFinite ? min(safe / 2, raw) : 0
+        }
+    }
+
+    public var body: some View {
         if mount != .none {
-            let safeIconSize = (iconSize.isFinite && iconSize > 0) ? iconSize : HaloUI.Geometry.iconSize
-            let rawCornerRadius = max(5, round(safeIconSize * 0.24))
-            let tileCornerRadius = rawCornerRadius.isFinite ? rawCornerRadius : 5
-            let shape = RoundedRectangle(cornerRadius: mount == .drop ? 100 : tileCornerRadius, style: .continuous)
-            shape.fill(LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.08)],
-                                      startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay(shape.strokeBorder(.white.opacity(0.52), lineWidth: 0.7))
+            let radius = Self.cornerRadius(for: mount, iconSize: iconSize)
+            let style = Self.chromeStyle(
+                isLightClassicSurface: isLightClassicSurface,
+                highContrast: highContrast,
+                reduceTransparency: reduceTransparency
+            )
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            if style.usesOpaquePlate {
+                shape
+                    .fill(style.topFill.color)
+                    .overlay(shape.strokeBorder(style.stroke.color, lineWidth: style.strokeWidth))
+            } else {
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: [style.topFill.color, style.bottomFill.color],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(shape.strokeBorder(style.stroke.color, lineWidth: style.strokeWidth))
+            }
         }
     }
 }

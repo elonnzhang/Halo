@@ -2336,22 +2336,22 @@ struct ProfileCardCanvas: View {
 private struct CardPalette {
     let theme: ProfileCardTheme
     let accent: Color
+    let tokens: ProfileCardPaletteTokens
+
+    init(theme: ProfileCardTheme, accent: Color) {
+        self.theme = theme
+        self.accent = accent
+        self.tokens = ProfileCardPaletteTokens.resolve(for: theme)
+    }
 
     var isDark: Bool { theme == .dark }
 
+    private static func color(_ rgba: ProfileCardRGBA) -> Color {
+        Color(red: rgba.r, green: rgba.g, blue: rgba.b).opacity(rgba.a)
+    }
+
     var backgroundGradient: [Color] {
-        if isDark {
-            return [
-                Color(red: 0.055, green: 0.067, blue: 0.118),
-                Color(red: 0.043, green: 0.051, blue: 0.094),
-                Color(red: 0.031, green: 0.035, blue: 0.067),
-            ]
-        }
-        return [
-            Color(red: 0.976, green: 0.980, blue: 0.992),
-            Color(red: 0.941, green: 0.953, blue: 0.976),
-            Color(red: 0.914, green: 0.929, blue: 0.961),
-        ]
+        tokens.backgroundStops.map(Self.color)
     }
 
     var secondaryGlow: Color {
@@ -2371,23 +2371,23 @@ private struct CardPalette {
     }
 
     var primaryText: Color {
-        isDark ? Color.white.opacity(0.95) : Color(red: 0.09, green: 0.11, blue: 0.16)
+        Self.color(tokens.primaryText)
     }
 
     var secondaryText: Color {
-        isDark ? Color.white.opacity(0.68) : Color(red: 0.28, green: 0.32, blue: 0.42)
+        Self.color(tokens.secondaryText)
     }
 
     var eyebrowText: Color {
-        isDark ? Color.white.opacity(0.62) : Color(red: 0.30, green: 0.34, blue: 0.45)
+        Self.color(tokens.eyebrowText)
     }
 
     var footerText: Color {
-        isDark ? Color.white.opacity(0.48) : Color(red: 0.36, green: 0.40, blue: 0.50)
+        Self.color(tokens.footerText)
     }
 
     var slotNumberText: Color {
-        isDark ? Color.white.opacity(0.36) : Color.black.opacity(0.34)
+        Self.color(tokens.slotNumberText)
     }
 
     var badgeText: Color {
@@ -2403,7 +2403,7 @@ private struct CardPalette {
     }
 
     var legendRowFill: Color {
-        isDark ? Color.white.opacity(0.052) : Color.white.opacity(0.68)
+        Self.color(tokens.legendRowFill)
     }
 
     var legendRowStroke: Color {
