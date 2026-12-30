@@ -912,7 +912,23 @@ public enum StudioCLI {
             : (components.path.isEmpty || components.path == "/")
         guard validPath else { throw StudioCLIError.nonLoopbackHost }
 
-        let port = components.port ?? 11434
+        let port: Int
+        if let explicitPort = components.port {
+            port = explicitPort
+        } else if components.rangeOfPort != nil {
+            throw StudioCLIError.nonLoopbackHost
+        } else {
+            guard let schemeSeparator = candidate.range(of: "://") else {
+                throw StudioCLIError.nonLoopbackHost
+            }
+            let afterScheme = candidate[schemeSeparator.upperBound...]
+            let authorityEnd = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
+            let authority = afterScheme[..<authorityEnd]
+            if authority.contains(":") {
+                throw StudioCLIError.nonLoopbackHost
+            }
+            port = 11434
+        }
         guard (1...65535).contains(port) else { throw StudioCLIError.nonLoopbackHost }
         return LoopbackEndpoint(port: port)
     }

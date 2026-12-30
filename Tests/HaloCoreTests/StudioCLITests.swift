@@ -750,6 +750,85 @@ final class StudioCLITests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sentinel.path))
     }
 
+    func test_validatedLoopbackOllamaEndpoint_rejectsEmptyAndOverflowingPortsAndPreservesPortlessDefaults() throws {
+        // Fail-closed: empty, out-of-range, and overflowing ports on OLLAMA_HOST must throw `.nonLoopbackHost`.
+        let rejectedOllamaHosts = [
+            "http://127.0.0.1:",
+            "localhost:",
+            "http://localhost:",
+            "http://127.0.0.1:/",
+            "http://localhost:/",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:abc",
+            "http://127.0.0.1:99999999999999999999",
+            "http://localhost:99999999999999999999",
+            "http://ｌｏｃａｌｈｏｓｔ:",
+            "http://127.0.0.１:",
+            "http://localhost\u{200B}:",
+            "http://127.0.0.1\u{00AD}:",
+            "http://[::1]",
+            "[::1]",
+            "http://[::1]:",
+            "[::1]:",
+            "http://[::1]:99999999999999999999",
+        ]
+        for badHost in rejectedOllamaHosts {
+            XCTAssertThrowsError(
+                try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["OLLAMA_HOST": badHost]),
+                "OLLAMA_HOST=\(badHost) must be rejected"
+            ) { error in
+                XCTAssertEqual(error as? StudioCLIError, .nonLoopbackHost, "OLLAMA_HOST=\(badHost)")
+            }
+        }
+
+        // Fail-closed: empty, out-of-range, and overflowing ports on CODEX_OSS_BASE_URL must throw `.nonLoopbackHost`.
+        let rejectedOSSBaseURLs = [
+            "http://127.0.0.1:",
+            "http://127.0.0.1:/",
+            "http://127.0.0.1:/v1",
+            "http://localhost:/v1",
+            "http://127.0.0.1:0/v1",
+            "http://127.0.0.1:65536/v1",
+            "http://127.0.0.1:abc/v1",
+            "http://127.0.0.1:99999999999999999999/v1",
+            "http://localhost:99999999999999999999/v1",
+            "http://ｌｏｃａｌｈｏｓｔ:/v1",
+            "http://127.0.0.１:/v1",
+            "http://localhost\u{200B}:/v1",
+            "http://127.0.0.1\u{00AD}:/v1",
+            "http://[::1]/v1",
+            "http://[::1]:/v1",
+            "http://[::1]:99999999999999999999/v1",
+        ]
+        for badOSSBase in rejectedOSSBaseURLs {
+            XCTAssertThrowsError(
+                try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["CODEX_OSS_BASE_URL": badOSSBase]),
+                "CODEX_OSS_BASE_URL=\(badOSSBase) must be rejected"
+            ) { error in
+                XCTAssertEqual(error as? StudioCLIError, .nonLoopbackHost, "CODEX_OSS_BASE_URL=\(badOSSBase)")
+            }
+        }
+
+        // Valid portless loopback endpoints continue defaulting cleanly to 11434.
+        for validOllamaHost in ["http://127.0.0.1", "127.0.0.1", "localhost", "http://localhost", "http://127.0.0.1/", "http://localhost/"] {
+            let endpoint = try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["OLLAMA_HOST": validOllamaHost])
+            XCTAssertEqual(endpoint.port, 11434, "OLLAMA_HOST=\(validOllamaHost)")
+            XCTAssertEqual(endpoint.urlString, "http://127.0.0.1:11434", "OLLAMA_HOST=\(validOllamaHost)")
+        }
+
+        for validOSSBase in ["http://127.0.0.1", "http://127.0.0.1/", "http://127.0.0.1/v1", "http://127.0.0.1/v1/", "http://localhost/v1"] {
+            let endpoint = try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["CODEX_OSS_BASE_URL": validOSSBase])
+            XCTAssertEqual(endpoint.port, 11434, "CODEX_OSS_BASE_URL=\(validOSSBase)")
+            XCTAssertEqual(endpoint.urlString, "http://127.0.0.1:11434", "CODEX_OSS_BASE_URL=\(validOSSBase)")
+        }
+
+        // Explicit valid boundary ports still succeed.
+        XCTAssertEqual(try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["OLLAMA_HOST": "http://127.0.0.1:1"]).port, 1)
+        XCTAssertEqual(try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["OLLAMA_HOST": "http://127.0.0.1:65535"]).port, 65535)
+        XCTAssertEqual(try StudioCLI.validatedLoopbackOllamaEndpoint(from: ["CODEX_OSS_BASE_URL": "http://localhost:11435/v1"]).port, 11435)
+    }
+
     func test_generate_rejectsLocalAliasMasqueradingAndNonRegularWeightsBeforeSpawningCodex() async throws {
         let localWeights = try makeDummyModelFile(name: "real-weights.blob")
         let emptyWeights = testRoot.appendingPathComponent("empty-weights.blob")

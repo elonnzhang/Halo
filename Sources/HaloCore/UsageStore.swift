@@ -418,21 +418,72 @@ public final class UsageStore: @unchecked Sendable {
         // AppRef as a JSON dictionary key needs a string projection.
         private enum CodingKeys: String, CodingKey { case entries, names }
 
+        private struct LossyDate: Decodable {
+            let value: Date?
+
+            init(from decoder: Decoder) throws {
+                if let container = try? decoder.singleValueContainer(),
+                   let decoded = try? container.decode(Date.self),
+                   decoded.timeIntervalSinceReferenceDate.isFinite {
+                    self.value = decoded
+                } else {
+                    self.value = nil
+                }
+            }
+        }
+
+        private struct LossyString: Decodable {
+            let value: String?
+
+            init(from decoder: Decoder) throws {
+                if let container = try? decoder.singleValueContainer(),
+                   let decoded = try? container.decode(String.self) {
+                    self.value = decoded
+                } else {
+                    self.value = nil
+                }
+            }
+        }
+
         private struct Entry: Codable {
             let app: AppRef
             let stamps: [Date]
+
+            private enum CodingKeys: String, CodingKey { case app, stamps }
+
+            init(app: AppRef, stamps: [Date]) {
+                self.app = app
+                self.stamps = stamps
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.app = try c.decode(AppRef.self, forKey: .app)
+                let rawStamps = try c.decode([LossyDate?].self, forKey: .stamps)
+                self.stamps = rawStamps.compactMap { $0?.value }
+            }
+        }
+
+        private struct LossyEntry: Decodable {
+            let value: Entry?
+
+            init(from decoder: Decoder) throws {
+                self.value = try? Entry(from: decoder)
+            }
         }
 
         init() {}
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            let entries = (try? c.decode([Entry].self, forKey: .entries)) ?? []
+            let rawEntries = (try? c.decode([LossyEntry?].self, forKey: .entries)) ?? []
+            let entries = rawEntries.compactMap { $0?.value }
             self.timestamps = Dictionary(
-                entries.map { ($0.app, $0.stamps.filter { $0.timeIntervalSinceReferenceDate.isFinite }) },
+                entries.map { ($0.app, $0.stamps) },
                 uniquingKeysWith: +
             )
-            self.names = (try? c.decode([String: String].self, forKey: .names)) ?? [:]
+            let rawNames = (try? c.decode([String: LossyString?].self, forKey: .names)) ?? [:]
+            self.names = rawNames.compactMapValues { $0?.value }
         }
 
         func encode(to encoder: Encoder) throws {

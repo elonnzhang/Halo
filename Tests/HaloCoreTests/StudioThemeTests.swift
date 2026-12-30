@@ -1237,4 +1237,105 @@ final class StudioThemeTests: XCTestCase {
         XCTAssertNil(result.theme.petals[padded])
         XCTAssertNoThrow(try result.theme.validated())
     }
+
+    func testLockedLayerEquivalentEchoAndEmptyPatchesDoNotReportSkipped() throws {
+        var initial = StudioTheme()
+        initial.backdrop = .pond
+        initial.backgroundColor = "#123456"
+        initial.dim = 0.25
+        initial.shape = .leaf
+        initial.color = "#22AA66"
+        initial.curve = 0.4
+        initial.shoulder = 0.5
+        initial.opacity = 0.85
+        initial.ripple = false
+        initial.clock.visible = true
+        initial.clock.x = 0.2
+        initial.clock.y = 0.3
+        initial.clock.scale = 1.1
+        initial.agents.visible = true
+        initial.agents.x = 0.7
+        initial.agents.y = 0.8
+        initial.agents.scale = 0.9
+        initial.waitingOnly = true
+        var existingPetal = StudioTheme.Petal()
+        existingPetal.color = "#EFC154"
+        existingPetal.length = 0.95
+        existingPetal.iconScale = 0.9
+        existingPetal.mount = .drop
+        initial.setPetal(existingPetal, for: app.bundleID)
+
+        let allLocked: Set<StudioTheme.Layer> = [.background, .wheel, .widgets]
+        let request = try StudioRequest(text: "Keep everything", theme: initial, locked: allLocked, apps: [app])
+
+        let echoedPatch = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"background","style":"pond","color":"#123456","dim":0.25},
+            {"layer":"wheel","shape":"leaf","color":"#22AA66","curve":0.4,"shoulder":0.5,"opacity":0.85,"ripple":false},
+            {"layer":"slot","target":"slot-0","color":"#EFC154","length":0.95,"iconScale":0.9,"mount":"drop"},
+            {"layer":"clock","visible":true,"x":0.2,"y":0.3,"scale":1.1},
+            {"layer":"agents","visible":true,"x":0.7,"y":0.8,"scale":0.9,"filter":"needsInput"}
+        ]}
+        """##.utf8)
+        let echoedResult = try request.applying(echoedPatch)
+        XCTAssertTrue(echoedResult.changed.isEmpty)
+        XCTAssertTrue(echoedResult.skipped.isEmpty)
+        XCTAssertEqual(echoedResult.theme, initial)
+
+        let emptyLayerPatch = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"background"},
+            {"layer":"wheel"},
+            {"layer":"slot","target":"slot-0"},
+            {"layer":"clock"},
+            {"layer":"agents"}
+        ]}
+        """##.utf8)
+        let emptyResult = try request.applying(emptyLayerPatch)
+        XCTAssertTrue(emptyResult.changed.isEmpty)
+        XCTAssertTrue(emptyResult.skipped.isEmpty)
+        XCTAssertEqual(emptyResult.theme, initial)
+    }
+
+    func testMixedEchoedLockedBackgroundAndChangedUnlockedWheel() throws {
+        var initial = StudioTheme()
+        initial.backdrop = .pond
+        initial.shape = .classic
+
+        let request = try StudioRequest(text: "Leaf wheel", theme: initial, locked: [.background], apps: [app])
+        let patch = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"background","style":"pond"},
+            {"layer":"wheel","shape":"leaf"}
+        ]}
+        """##.utf8)
+        let result = try request.applying(patch)
+        XCTAssertEqual(result.changed, [.wheel])
+        XCTAssertTrue(result.skipped.isEmpty)
+        XCTAssertEqual(result.theme.backdrop, .pond)
+        XCTAssertEqual(result.theme.shape, .leaf)
+    }
+
+    func testLockedBackgroundWithActualChangeReportsSkippedAndPreservesTheme() throws {
+        var initial = StudioTheme()
+        initial.backdrop = .pond
+
+        let request = try StudioRequest(text: "Night sky", theme: initial, locked: [.background], apps: [app])
+        let patch = Data(#"{"version":1,"changes":[{"layer":"background","style":"night"}]}"#.utf8)
+        let result = try request.applying(patch)
+        XCTAssertTrue(result.changed.isEmpty)
+        XCTAssertEqual(result.skipped, [.background])
+        XCTAssertEqual(result.theme, initial)
+    }
+
+    func testLockedBackgroundWithOutOfRangeValueStillThrowsInvalidTheme() throws {
+        var initial = StudioTheme()
+        initial.backdrop = .pond
+
+        let request = try StudioRequest(text: "Too dim", theme: initial, locked: [.background], apps: [app])
+        let patch = Data(#"{"version":1,"changes":[{"layer":"background","dim":2.0}]}"#.utf8)
+        XCTAssertThrowsError(try request.applying(patch)) { error in
+            XCTAssertEqual(error as? StudioError, .invalidTheme)
+        }
+    }
 }

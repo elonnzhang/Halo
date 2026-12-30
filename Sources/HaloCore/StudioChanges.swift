@@ -164,9 +164,10 @@ public struct StudioRequest: Sendable {
                 if let filter = patch.filter { candidate.waitingOnly = filter == .needsInput }
             }
             _ = try candidate.validated()
+            guard candidate != draft else { continue }
             if locked.contains(scope) {
                 skipped.insert(scope)
-            } else if candidate != draft {
+            } else {
                 draft = candidate
                 changed.insert(scope)
             }

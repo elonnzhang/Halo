@@ -1418,6 +1418,142 @@ final class ProfileTransferTests: XCTestCase {
         XCTAssertTrue(longCJK.hasPrefix(bounded))
     }
 
+    func test_sanitizedExportBasename_truncatesOnExtendedGraphemeClusterBoundaries() {
+        let maxBytes = ProfileTransfer.maxExportBasenameUTF8Bytes
+
+        // Regional indicator flag ("🇺🇸" = 8 UTF-8 bytes): 196 + 8 = 204 > 200 -> drops entire flag, never splits to "🇺".
+        let flagPrefix = String(repeating: "a", count: 196)
+        let flagResult = ProfileTransfer.sanitizedExportBasename(flagPrefix + "🇺🇸")
+        XCTAssertEqual(flagResult, flagPrefix)
+        XCTAssertLessThanOrEqual(flagResult.utf8.count, maxBytes)
+        XCTAssertFalse(flagResult.unicodeScalars.contains("\u{1F1FA}"))
+
+        // Exact-fit flag (192 + 8 = 200) is kept intact.
+        let exactFlagInput = String(repeating: "a", count: 192) + "🇺🇸"
+        let exactFlagResult = ProfileTransfer.sanitizedExportBasename(exactFlagInput)
+        XCTAssertEqual(exactFlagResult, exactFlagInput)
+        XCTAssertEqual(exactFlagResult.utf8.count, maxBytes)
+
+        // ZWJ family emoji ("👨‍👩‍👧‍👦" = 25 UTF-8 bytes): 193 + 25 = 218 > 200 -> no split or dangling ZWJ (\u{200D}).
+        let zwjPrefix = String(repeating: "a", count: 193)
+        let zwjResult = ProfileTransfer.sanitizedExportBasename(zwjPrefix + "👨‍👩‍👧‍👦")
+        XCTAssertEqual(zwjResult, zwjPrefix)
+        XCTAssertLessThanOrEqual(zwjResult.utf8.count, maxBytes)
+        XCTAssertFalse(zwjResult.unicodeScalars.contains("\u{200D}"))
+
+        // Exact-fit ZWJ family emoji (175 + 25 = 200) is preserved intact, while standalone ZWJ still falls back.
+        let exactZWJInput = String(repeating: "a", count: 175) + "👨‍👩‍👧‍👦"
+        let exactZWJResult = ProfileTransfer.sanitizedExportBasename(exactZWJInput)
+        XCTAssertEqual(exactZWJResult, exactZWJInput)
+        XCTAssertEqual(exactZWJResult.utf8.count, maxBytes)
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("\u{200D}"), "Halo-Profile")
+
+        // Skin-tone modifier ("👋🏽" = 8 UTF-8 bytes): 196 + 8 = 204 > 200 -> no stripped modifier leaving bare "👋".
+        let skinPrefix = String(repeating: "a", count: 196)
+        let skinResult = ProfileTransfer.sanitizedExportBasename(skinPrefix + "👋🏽")
+        XCTAssertEqual(skinResult, skinPrefix)
+        XCTAssertLessThanOrEqual(skinResult.utf8.count, maxBytes)
+        XCTAssertFalse(skinResult.unicodeScalars.contains("\u{1F44B}"))
+
+        // Variation selector ("❤️" = U+2764 + U+FE0F = 6 UTF-8 bytes): 196 + 6 = 202 > 200 -> no bare U+2764.
+        let vsPrefix = String(repeating: "a", count: 196)
+        let vsResult = ProfileTransfer.sanitizedExportBasename(vsPrefix + "\u{2764}\u{FE0F}")
+        XCTAssertEqual(vsResult, vsPrefix)
+        XCTAssertLessThanOrEqual(vsResult.utf8.count, maxBytes)
+        XCTAssertFalse(vsResult.unicodeScalars.contains("\u{2764}"))
+
+        // NFD combining acute ("e\u{0301}" = 3 UTF-8 bytes): 199 + 3 = 202 > 200 -> no stripped accent leaving bare "e".
+        let nfdPrefix = String(repeating: "a", count: 199)
+        let nfdResult = ProfileTransfer.sanitizedExportBasename(nfdPrefix + "e\u{0301}")
+        XCTAssertEqual(nfdResult, nfdPrefix)
+        XCTAssertLessThanOrEqual(nfdResult.utf8.count, maxBytes)
+        XCTAssertFalse(nfdResult.hasSuffix("e"))
+
+        // Single oversized grapheme cluster (> 200 UTF-8 bytes) truncates to empty and falls back cleanly.
+        let oversizedCluster = "a" + String(repeating: "\u{0301}", count: 120) // 241 UTF-8 bytes, 1 Character
+        XCTAssertEqual(oversizedCluster.count, 1)
+        XCTAssertGreaterThan(oversizedCluster.utf8.count, maxBytes)
+
+        let defaultFallback = ProfileTransfer.sanitizedExportBasename(oversizedCluster)
+        XCTAssertEqual(defaultFallback, "Halo-Profile")
+        XCTAssertLessThanOrEqual(defaultFallback.utf8.count, maxBytes)
+
+        let customFallback = ProfileTransfer.sanitizedExportBasename(oversizedCluster, fallback: "Custom-Fallback")
+        XCTAssertEqual(customFallback, "Custom-Fallback")
+        XCTAssertLessThanOrEqual(customFallback.utf8.count, maxBytes)
+
+        // Even when fallback itself is an oversized single grapheme cluster, falls back to "Halo-Profile".
+        let oversizedFallback = ProfileTransfer.sanitizedExportBasename(oversizedCluster, fallback: oversizedCluster)
+        XCTAssertEqual(oversizedFallback, "Halo-Profile")
+        XCTAssertLessThanOrEqual(oversizedFallback.utf8.count, maxBytes)
+    }
+
+    func test_sanitizedExportBasename_preservesRealCompositeZWJEmojisAndStripsAdversarialZWJAndBiDi() {
+        let maxBytes = ProfileTransfer.maxExportBasenameUTF8Bytes
+
+        // Real composite ZWJ emojis stay intact both standalone and at exact 200-byte fit,
+        // and drop cleanly as whole grapheme clusters when crossing the 200-byte boundary.
+        let realCompositeEmojis = [
+            "👨‍👩‍👧‍👦",
+            "👩‍❤️‍💋‍👨",
+            "🏳️‍🌈",
+            "👁️‍🗨️",
+            "🏴‍☠️",
+            "🧑🏻‍💻",
+            "❤️‍🔥",
+        ]
+        for emoji in realCompositeEmojis {
+            XCTAssertEqual(ProfileTransfer.sanitizedExportBasename(emoji), emoji)
+
+            let emojiBytes = emoji.utf8.count
+            let exactFit = String(repeating: "a", count: maxBytes - emojiBytes) + emoji
+            let exactResult = ProfileTransfer.sanitizedExportBasename(exactFit)
+            XCTAssertEqual(exactResult, exactFit)
+            XCTAssertEqual(exactResult.utf8.count, maxBytes)
+
+            let overflowPrefix = String(repeating: "a", count: maxBytes - emojiBytes + 1)
+            let overflowResult = ProfileTransfer.sanitizedExportBasename(overflowPrefix + emoji)
+            XCTAssertEqual(overflowResult, overflowPrefix)
+            XCTAssertLessThanOrEqual(overflowResult.utf8.count, maxBytes)
+            XCTAssertFalse(overflowResult.unicodeScalars.contains("\u{200D}"))
+        }
+
+        // Adversarial ZWJ / skin-tone / ASCII-keycap / BiDi inputs must never leak raw ZWJ or BiDi controls.
+        let zeroZWJInputs = [
+            "/\u{200D}\u{1F3FB}",
+            " \u{200D}\u{1F3FB}",
+            "a\u{200D}\u{1F3FB}",
+            "👩\u{200D}\u{1F3FB}",
+            "1\u{200D}💻",
+            "a\u{200D}b",
+            "a\u{200D}👩",
+            "👩\u{200D}a",
+            "👩\u{200D}\u{200D}👦",
+            "\u{202E}evil",
+        ]
+        for input in zeroZWJInputs {
+            let result = ProfileTransfer.sanitizedExportBasename(input)
+            XCTAssertFalse(
+                result.unicodeScalars.contains("\u{200D}"),
+                "Adversarial input \(input.debugDescription) leaked ZWJ in \(result.debugDescription)"
+            )
+            XCTAssertFalse(
+                result.unicodeScalars.contains("\u{202E}"),
+                "Adversarial input \(input.debugDescription) leaked BiDi RLO in \(result.debugDescription)"
+            )
+        }
+        XCTAssertEqual(ProfileTransfer.sanitizedExportBasename("\u{202E}evil"), "evil")
+
+        // Leading or trailing ZWJ attached to a real ZWJ emoji is stripped cleanly without corrupting the emoji.
+        let leadingZWJ = ProfileTransfer.sanitizedExportBasename("\u{200D}👨‍👩‍👧")
+        XCTAssertEqual(leadingZWJ, "👨‍👩‍👧")
+        XCTAssertNotEqual(leadingZWJ.unicodeScalars.first, "\u{200D}")
+
+        let trailingZWJ = ProfileTransfer.sanitizedExportBasename("👨‍👩‍👧\u{200D}")
+        XCTAssertEqual(trailingZWJ, "👨‍👩‍👧")
+        XCTAssertNotEqual(trailingZWJ.unicodeScalars.last, "\u{200D}")
+    }
+
     // MARK: - Wave-22: runningDockApps preview & action payload validation
 
     func test_importPreview_runningDockApps_exposesSlotSourceAndSuppressesSpatialMemoryMode() throws {

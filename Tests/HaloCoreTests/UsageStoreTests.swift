@@ -1496,4 +1496,233 @@ final class UsageStoreTests: XCTestCase {
             XCTAssertEqual(writes.value, 0)
         }
     }
+
+    // MARK: - Lossy per-entry / per-timestamp / per-name blob decoding
+
+    func test_lossyBlobDecoding_skipsCorruptEntriesWhilePreservingHealthyApps() throws {
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t1.addingTimeInterval(120)
+        let now = t1.addingTimeInterval(180)
+        let r1 = t1.timeIntervalSinceReferenceDate
+        let r2 = t2.timeIntervalSinceReferenceDate
+        let r3 = t3.timeIntervalSinceReferenceDate
+
+        let json = """
+        {
+          "entries": [
+            { "app": { "bundleID": "\(safari.bundleID)", "name": "\(safari.name)" }, "stamps": [\(r1)] },
+            { "app": { "bundleID": "com.broken.missing-name" }, "stamps": [\(r2)] },
+            { "app": { "bundleID": "com.broken.missing-stamps", "name": "Missing" } },
+            null,
+            42,
+            "not-an-entry",
+            { "app": { "bundleID": "com.broken.bad-stamps", "name": "BadStamps" }, "stamps": "not-an-array" },
+            { "app": { "bundleID": "com.broken.null-stamps", "name": "NullStamps" }, "stamps": null },
+            { "app": { "bundleID": "\(safari.bundleID)", "name": "\(safari.name)" }, "stamps": [\(r2), \(r3)] },
+            { "app": { "bundleID": "\(slack.bundleID)", "name": "\(slack.name)" }, "stamps": [\(r2)] }
+          ],
+          "names": {
+            "\(safari.bundleID)": "\(safari.name)",
+            "\(slack.bundleID)": "\(slack.name)"
+          }
+        }
+        """
+
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data(json.utf8), forKey: UsageStore.storageKey)
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        let records = store.allRecords()
+        XCTAssertEqual(records.count, 2)
+
+        let safariRec = try XCTUnwrap(records.first { $0.app.bundleID == safari.bundleID })
+        let slackRec = try XCTUnwrap(records.first { $0.app.bundleID == slack.bundleID })
+        XCTAssertEqual(safariRec.app, safari)
+        XCTAssertEqual(safariRec.activations, 3)
+        XCTAssertEqual(safariRec.lastUsed.timeIntervalSinceReferenceDate, r3, accuracy: 0.001)
+        XCTAssertEqual(slackRec.app, slack)
+        XCTAssertEqual(slackRec.activations, 1)
+        XCTAssertEqual(slackRec.lastUsed.timeIntervalSinceReferenceDate, r2, accuracy: 0.001)
+    }
+
+    func test_lossyBlobDecoding_skipsCorruptTimestampsWithinEntryWhilePreservingValidStamps() throws {
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let t2 = t1.addingTimeInterval(90)
+        let now = t1.addingTimeInterval(180)
+        let r1 = t1.timeIntervalSinceReferenceDate
+        let r2 = t2.timeIntervalSinceReferenceDate
+
+        let json = """
+        {
+          "entries": [
+            {
+              "app": { "bundleID": "\(safari.bundleID)", "name": "\(safari.name)" },
+              "stamps": [\(r1), null, "bad", { "unexpected": 123 }, [1, 2], true, \(r2)]
+            }
+          ],
+          "names": {
+            "\(safari.bundleID)": "\(safari.name)"
+          }
+        }
+        """
+
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data(json.utf8), forKey: UsageStore.storageKey)
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        let records = store.allRecords()
+        XCTAssertEqual(records.count, 1)
+        let safariRec = try XCTUnwrap(records.first)
+        XCTAssertEqual(safariRec.app, safari)
+        XCTAssertEqual(safariRec.activations, 2)
+        XCTAssertEqual(safariRec.lastUsed.timeIntervalSinceReferenceDate, r2, accuracy: 0.001)
+    }
+
+    func test_lossyBlobDecoding_skipsCorruptNamesWhilePreservingHealthyDisplayNames() throws {
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let now = t1.addingTimeInterval(60)
+        let r1 = t1.timeIntervalSinceReferenceDate
+
+        let json = """
+        {
+          "entries": [
+            {
+              "app": { "bundleID": "\(safari.bundleID)", "name": "Older Safari" },
+              "stamps": [\(r1)]
+            }
+          ],
+          "names": {
+            "\(safari.bundleID)": "Safari",
+            "com.broken.null": null,
+            "com.broken.num": 123,
+            "com.broken.obj": { "label": "nope" },
+            "com.broken.bool": true
+          }
+        }
+        """
+
+        let defaults = makeIsolatedDefaults()
+        defaults.set(Data(json.utf8), forKey: UsageStore.storageKey)
+
+        let store = UsageStore(defaults: defaults, clock: { now })
+        let records = store.allRecords()
+        XCTAssertEqual(records.count, 1)
+        let safariRec = try XCTUnwrap(records.first)
+        XCTAssertEqual(safariRec.app, safari)
+        XCTAssertEqual(safariRec.activations, 1)
+        XCTAssertEqual(safariRec.lastUsed.timeIntervalSinceReferenceDate, r1, accuracy: 0.001)
+    }
+
+    func test_lossyBlobDecoding_nonContainerTopLevelAndHealthyCompactNoOp() throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+
+        for raw in ["{corrupt-json", "[]", "\"just-a-string\"", "42", "null"] {
+            let defaults = makeIsolatedDefaults()
+            defaults.set(Data(raw.utf8), forKey: UsageStore.storageKey)
+
+            let store = UsageStore(defaults: defaults, clock: { now })
+            XCTAssertTrue(store.allRecords().isEmpty, "Expected empty records for \(raw)")
+
+            store.recordActivation(of: safari)
+            store.flush()
+
+            let reloaded = UsageStore(defaults: defaults, clock: { now })
+            let records = reloaded.allRecords()
+            XCTAssertEqual(records.count, 1)
+            XCTAssertEqual(records.first?.app, safari)
+            XCTAssertEqual(records.first?.activations, 1)
+
+            // Healthy reloaded blob stays a strict zero-write no-op on compact().
+            let writes = AtomicWriteCounter()
+            let observer = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: defaults,
+                queue: nil
+            ) { _ in
+                writes.increment()
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+
+            reloaded.compact()
+            reloaded.flush()
+            XCTAssertEqual(writes.value, 0)
+        }
+    }
+
+    func test_lossyBlobDecoding_allCorruptStampsEntryCleanedByCompactAndNonContainerNamesPreservesEntries() throws {
+        let t1 = Date(timeIntervalSince1970: 1_000_000)
+        let now = t1.addingTimeInterval(60)
+        let r1 = t1.timeIntervalSinceReferenceDate
+
+        // 1. Entry with all-corrupt stamps does not pollute allRecords(), is pruned by first compact(),
+        //    and leaves second compact() as a strict zero-write no-op.
+        do {
+            let json = """
+            {
+              "entries": [
+                { "app": { "bundleID": "\(safari.bundleID)", "name": "\(safari.name)" }, "stamps": [\(r1)] },
+                { "app": { "bundleID": "com.broken.allbad", "name": "AllBad" }, "stamps": [null, "bad"] }
+              ],
+              "names": {
+                "\(safari.bundleID)": "\(safari.name)"
+              }
+            }
+            """
+            let defaults = makeIsolatedDefaults()
+            defaults.set(Data(json.utf8), forKey: UsageStore.storageKey)
+
+            let store = UsageStore(defaults: defaults, clock: { now })
+            let records = store.allRecords()
+            XCTAssertEqual(records.count, 1)
+            XCTAssertEqual(records.first?.app, safari)
+            XCTAssertEqual(records.first?.activations, 1)
+
+            let writes = AtomicWriteCounter()
+            let observer = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: defaults,
+                queue: nil
+            ) { _ in
+                writes.increment()
+            }
+            defer { NotificationCenter.default.removeObserver(observer) }
+
+            store.compact()
+            store.flush()
+            XCTAssertGreaterThanOrEqual(writes.value, 1, "First compact() should prune empty-stamps entry")
+
+            let writesAfterFirst = writes.value
+            store.compact()
+            store.flush()
+            XCTAssertEqual(writes.value, writesAfterFirst, "Second compact() must be a strict zero-write no-op")
+
+            let reloaded = UsageStore(defaults: defaults, clock: { now })
+            XCTAssertEqual(reloaded.allRecords().map(\.app), [safari])
+            reloaded.compact()
+            reloaded.flush()
+            XCTAssertEqual(writes.value, writesAfterFirst, "Reloaded compact() must also be a zero-write no-op")
+        }
+
+        // 2. Non-container `names` ("corrupt") still preserves healthy `entries`.
+        do {
+            let json = """
+            {
+              "entries": [
+                { "app": { "bundleID": "\(safari.bundleID)", "name": "\(safari.name)" }, "stamps": [\(r1)] },
+                { "app": { "bundleID": "\(slack.bundleID)", "name": "\(slack.name)" }, "stamps": [\(r1)] }
+              ],
+              "names": "corrupt"
+            }
+            """
+            let defaults = makeIsolatedDefaults()
+            defaults.set(Data(json.utf8), forKey: UsageStore.storageKey)
+
+            let store = UsageStore(defaults: defaults, clock: { now })
+            let records = store.allRecords()
+            XCTAssertEqual(records.count, 2)
+            XCTAssertEqual(records.map(\.app), [safari, slack])
+            XCTAssertEqual(records.map(\.activations), [1, 1])
+        }
+    }
 }

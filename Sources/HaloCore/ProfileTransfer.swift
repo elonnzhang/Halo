@@ -1596,9 +1596,9 @@ public enum ProfileTransfer {
 
     /// Sanitize a profile name into a safe export filename basename (without extension).
     /// Replaces illegal filename and control characters with `-`, collapses repeated
-    /// whitespace and dashes, truncates to `maxExportBasenameUTF8Bytes` on scalar
-    /// boundaries, strips leading/trailing dots, dashes, and whitespace (so names
-    /// like `".dev"` or `"..."` never produce Finder-hidden dotfiles), and falls
+    /// whitespace and dashes, truncates to `maxExportBasenameUTF8Bytes` on extended
+    /// grapheme cluster boundaries, strips leading/trailing dots, dashes, and whitespace
+    /// (so names like `".dev"` or `"..."` never produce Finder-hidden dotfiles), and falls
     /// back cleanly to sanitized `fallback` or `"Halo-Profile"` when empty.
     public static func sanitizedExportBasename(
         _ raw: String,
@@ -1621,23 +1621,40 @@ public enum ProfileTransfer {
         var lastWasDash = false
         var lastWasSpace = false
 
-        for scalar in input.unicodeScalars {
-            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                if !lastWasSpace {
-                    out.append(" ")
-                    lastWasSpace = true
+        for character in input {
+            let scalars = Array(character.unicodeScalars)
+            var clusterReplacedScalar = false
+            for (index, scalar) in scalars.enumerated() {
+                let isInteriorEmojiZWJ = scalar == "\u{200D}"
+                    && index > 0
+                    && index < scalars.count - 1
+                    && !clusterReplacedScalar
+                    && !scalars[0].isASCII
+                    && scalars[0].properties.isEmoji
+                    && !scalars[0].properties.isEmojiModifier
+                    && !illegal.contains(scalars[0])
+                    && !scalars[index + 1].isASCII
+                    && scalars[index + 1].properties.isEmoji
+                    && !scalars[index + 1].properties.isEmojiModifier
+                if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                    clusterReplacedScalar = true
+                    if !lastWasSpace {
+                        out.append(" ")
+                        lastWasSpace = true
+                        lastWasDash = false
+                    }
+                } else if (!isInteriorEmojiZWJ && illegal.contains(scalar)) || scalar == "-" {
+                    clusterReplacedScalar = true
+                    if !lastWasDash {
+                        out.append("-")
+                        lastWasDash = true
+                        lastWasSpace = false
+                    }
+                } else {
+                    out.unicodeScalars.append(scalar)
                     lastWasDash = false
-                }
-            } else if illegal.contains(scalar) || scalar == "-" {
-                if !lastWasDash {
-                    out.append("-")
-                    lastWasDash = true
                     lastWasSpace = false
                 }
-            } else {
-                out.unicodeScalars.append(scalar)
-                lastWasDash = false
-                lastWasSpace = false
             }
         }
 
@@ -1645,11 +1662,11 @@ public enum ProfileTransfer {
         if trimmed.utf8.count > maxUTF8Bytes {
             var truncated = ""
             var usedBytes = 0
-            for scalar in trimmed.unicodeScalars {
-                let scalarBytes = scalar.utf8.count
-                if usedBytes + scalarBytes > maxUTF8Bytes { break }
-                truncated.unicodeScalars.append(scalar)
-                usedBytes += scalarBytes
+            for character in trimmed {
+                let characterBytes = character.utf8.count
+                if usedBytes + characterBytes > maxUTF8Bytes { break }
+                truncated.append(character)
+                usedBytes += characterBytes
             }
             trimmed = truncated.trimmingCharacters(in: edgeTrim)
         }
