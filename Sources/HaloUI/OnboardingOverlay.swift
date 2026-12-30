@@ -497,15 +497,34 @@ public final class OnboardingOverlay {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.displaySeconds, execute: workItem)
     }
 
+    private static func isFiniteRect(_ rect: NSRect) -> Bool {
+        !rect.isNull
+            && !rect.isInfinite
+            && rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.size.width.isFinite
+            && rect.size.height.isFinite
+            && rect.minX.isFinite
+            && rect.minY.isFinite
+            && rect.midX.isFinite
+            && rect.midY.isFinite
+            && rect.maxX.isFinite
+            && rect.maxY.isFinite
+    }
+
     /// Position the chip `18pt` below Halo by default, centered horizontally on
-    /// `haloFrame.midX`; flip `18pt` above when Halo is near the bottom of the
-    /// screen, and clamp both axes into `screenFrame` (with `8pt` inset) so the
-    /// chip never overflows horizontally or past the top edge. Math is done in
-    /// *chip* coordinates and converted to panel coordinates at the end so the
-    /// chip's visible centre sits at the same place regardless of how much
-    /// padding the panel carries for its shadow. When `screenFrame` is empty
-    /// (`screen == nil`), skip screen clamping so coordinates stay anchored
-    /// cleanly below `haloFrame`.
+    /// `haloFrame.midX`; flip `18pt` above only when there isn't enough room
+    /// below AND there is strictly more vertical space above `haloFrame` than
+    /// below it (ties stay at the default below position so clamping does not
+    /// push the chip on top of the wheel). Clamps both axes into `screenFrame`
+    /// (with `8pt` inset) so the chip never overflows horizontally or
+    /// vertically. Math is done in *chip* coordinates and converted to panel
+    /// coordinates at the end so the chip's visible centre sits at the same
+    /// place regardless of how much padding the panel carries for its shadow.
+    /// Non-finite inputs are sanitized so the returned `NSRect` is always
+    /// finite. When `screenFrame` is empty (`screen == nil`) or non-finite,
+    /// screen clamping is skipped so coordinates stay anchored cleanly below
+    /// `haloFrame`.
     internal static func chipFrame(
         forHalo haloFrame: NSRect,
         in screenFrame: NSRect,
@@ -515,28 +534,61 @@ public final class OnboardingOverlay {
         let gap: CGFloat = 18
         let edgeInset: CGFloat = 8
 
-        // Where the chip's centre should land.
-        var chipCenterX = haloFrame.midX
-        var chipCenterY = haloFrame.minY - chipSize.height / 2 - gap
+        let safeChipSize = NSSize(
+            width: (chipSize.width.isFinite && chipSize.width >= 0) ? chipSize.width : Self.chipSize.width,
+            height: (chipSize.height.isFinite && chipSize.height >= 0) ? chipSize.height : Self.chipSize.height
+        )
+        let safePanelSize = NSSize(
+            width: (panelSize.width.isFinite && panelSize.width >= 0) ? panelSize.width : Self.panelSize.width,
+            height: (panelSize.height.isFinite && panelSize.height >= 0) ? panelSize.height : Self.panelSize.height
+        )
 
-        if screenFrame.width > 0 && screenFrame.height > 0 {
-            // Flip above if the chip wouldn't fit below.
-            if chipCenterY - chipSize.height / 2 < screenFrame.minY + edgeInset {
-                chipCenterY = haloFrame.maxY + chipSize.height / 2 + gap
+        let hasValidScreen = isFiniteRect(screenFrame) && screenFrame.size.width > 0 && screenFrame.size.height > 0
+        let hasValidHalo = isFiniteRect(haloFrame)
+
+        // Where the chip's centre should land.
+        var chipCenterX: CGFloat
+        var chipCenterY: CGFloat
+
+        if hasValidHalo {
+            chipCenterX = haloFrame.midX
+            let rawBelowY = haloFrame.minY - safeChipSize.height / 2 - gap
+            chipCenterY = rawBelowY.isFinite ? rawBelowY : (hasValidScreen ? screenFrame.midY : 0)
+        } else if hasValidScreen {
+            chipCenterX = screenFrame.midX
+            chipCenterY = screenFrame.midY
+        } else {
+            chipCenterX = 0
+            chipCenterY = 0
+        }
+
+        if hasValidScreen {
+            if hasValidHalo {
+                let belowSpace = haloFrame.minY - (screenFrame.minY + edgeInset)
+                let aboveSpace = (screenFrame.maxY - edgeInset) - haloFrame.maxY
+                let needed = safeChipSize.height + gap
+                // Flip above only when below cannot fit chip + gap AND there is
+                // strictly more room above than below; ties stay below.
+                if belowSpace < needed && aboveSpace > belowSpace {
+                    let rawAboveY = haloFrame.maxY + safeChipSize.height / 2 + gap
+                    if rawAboveY.isFinite {
+                        chipCenterY = rawAboveY
+                    }
+                }
             }
             // Clamp the chip horizontally to the visible screen.
-            let minCenterX = screenFrame.minX + chipSize.width / 2 + edgeInset
-            let maxCenterX = screenFrame.maxX - chipSize.width / 2 - edgeInset
-            if minCenterX <= maxCenterX {
+            let minCenterX = screenFrame.minX + safeChipSize.width / 2 + edgeInset
+            let maxCenterX = screenFrame.maxX - safeChipSize.width / 2 - edgeInset
+            if minCenterX.isFinite && maxCenterX.isFinite && minCenterX <= maxCenterX {
                 chipCenterX = max(minCenterX, min(maxCenterX, chipCenterX))
             } else {
                 chipCenterX = screenFrame.midX
             }
-            // Clamp vertically too so flipping above a high halo never
-            // overflows past the top of the visible screen.
-            let minCenterY = screenFrame.minY + chipSize.height / 2 + edgeInset
-            let maxCenterY = screenFrame.maxY - chipSize.height / 2 - edgeInset
-            if minCenterY <= maxCenterY {
+            // Clamp vertically too so neither below nor above placement
+            // overflows past the visible screen edges.
+            let minCenterY = screenFrame.minY + safeChipSize.height / 2 + edgeInset
+            let maxCenterY = screenFrame.maxY - safeChipSize.height / 2 - edgeInset
+            if minCenterY.isFinite && maxCenterY.isFinite && minCenterY <= maxCenterY {
                 chipCenterY = max(minCenterY, min(maxCenterY, chipCenterY))
             } else {
                 chipCenterY = screenFrame.midY
@@ -544,11 +596,13 @@ public final class OnboardingOverlay {
         }
 
         // Convert centre to panel origin (chip is centred inside the panel).
+        let rawOriginX = chipCenterX - safePanelSize.width / 2
+        let rawOriginY = chipCenterY - safePanelSize.height / 2
         let panelOrigin = NSPoint(
-            x: chipCenterX - panelSize.width / 2,
-            y: chipCenterY - panelSize.height / 2
+            x: rawOriginX.isFinite ? rawOriginX : 0,
+            y: rawOriginY.isFinite ? rawOriginY : 0
         )
-        return NSRect(origin: panelOrigin, size: panelSize)
+        return NSRect(origin: panelOrigin, size: safePanelSize)
     }
 }
 

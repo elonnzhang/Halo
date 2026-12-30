@@ -908,7 +908,12 @@ public struct StudioWidgets: View {
                 guard disabled else { return }
                 focus = nil
                 if isDragInvalidated {
-                    clearDragSession(markInvalidated: false)
+                    let shouldInvalidate = StudioWidgetDragPolicy.shouldInvalidateActiveGesture(
+                        isDragging: dragging != nil,
+                        hasActiveGesture: activeDrag != nil,
+                        wasInvalidated: isDragInvalidated
+                    )
+                    clearDragSession(markInvalidated: shouldInvalidate)
                     return
                 }
                 settleInterruptedDrag(
@@ -916,7 +921,8 @@ public struct StudioWidgets: View {
                     clockSize: clockSize,
                     clockBlocked: clockBlocked,
                     agentSize: agentSize,
-                    agentBlocked: agentBlocked
+                    agentBlocked: agentBlocked,
+                    markInvalidated: activeDrag != nil
                 )
             }
             .onDisappear {
@@ -937,15 +943,21 @@ public struct StudioWidgets: View {
         .foregroundStyle(.white)
         .coordinateSpace(name: "studio-widgets")
         .compatOnChange(of: dragInvalidationToken) { _ in
-            let hasActiveSession = StudioWidgetDragPolicy.shouldInvalidateActiveGesture(
+            let shouldInvalidate = StudioWidgetDragPolicy.shouldInvalidateActiveGesture(
                 isDragging: dragging != nil,
-                hasActiveGesture: activeDrag != nil
+                hasActiveGesture: activeDrag != nil,
+                wasInvalidated: isDragInvalidated
             )
-            clearDragSession(markInvalidated: hasActiveSession)
+            clearDragSession(markInvalidated: shouldInvalidate)
         }
         .compatOnChange(of: profileID) { _ in
             focus = nil
-            clearDragSession(markInvalidated: false)
+            let shouldInvalidate = StudioWidgetDragPolicy.shouldInvalidateActiveGesture(
+                isDragging: dragging != nil,
+                hasActiveGesture: activeDrag != nil,
+                wasInvalidated: isDragInvalidated
+            )
+            clearDragSession(markInvalidated: shouldInvalidate)
         }
         .compatOnChange(of: focusReset) { _ in focus = nil }
         .compatOnChange(of: clockActive) { active in
@@ -969,7 +981,8 @@ public struct StudioWidgets: View {
         clockSize: CGSize,
         clockBlocked: [CGRect],
         agentSize: CGSize,
-        agentBlocked: [CGRect]
+        agentBlocked: [CGRect],
+        markInvalidated: Bool = false
     ) {
         guard let cancelled = dragging,
               let sessionToken = dragSessionToken,
@@ -979,11 +992,11 @@ public struct StudioWidgets: View {
                   currentToken: dragInvalidationToken
               )
         else {
-            clearDragSession(markInvalidated: false)
+            clearDragSession(markInvalidated: markInvalidated)
             return
         }
         guard let commit = activeMoveCallback ?? onMove, draggingProfileID == profileID else {
-            clearDragSession(markInvalidated: false)
+            clearDragSession(markInvalidated: markInvalidated)
             return
         }
         let cancelledItem = cancelled == .clock ? theme.clock : theme.agents
@@ -995,7 +1008,7 @@ public struct StudioWidgets: View {
             in: area,
             avoiding: cancelledBlocked
         )
-        clearDragSession(markInvalidated: false)
+        clearDragSession(markInvalidated: markInvalidated)
         commit(MoveEvent(
             kind: cancelled,
             value: settled,
@@ -1459,13 +1472,17 @@ public enum StudioWidgetDragPolicy {
         sessionToken == currentToken
     }
 
-    /// Whether bumping `dragInvalidationToken` should suppress further frames
-    /// from the current physical drag gesture until it finishes.
+    /// Whether bumping `dragInvalidationToken` or switching profiles should
+    /// suppress further frames from the current physical drag gesture until it
+    /// finishes. Preserves an existing invalidation latch (`wasInvalidated`) so
+    /// subsequent token bumps or profile changes cannot clear suppression
+    /// mid-gesture.
     nonisolated public static func shouldInvalidateActiveGesture(
         isDragging: Bool,
-        hasActiveGesture: Bool
+        hasActiveGesture: Bool,
+        wasInvalidated: Bool = false
     ) -> Bool {
-        isDragging || hasActiveGesture
+        isDragging || hasActiveGesture || wasInvalidated
     }
 
     /// Whether keyboard arrow nudging (`.onMoveCommand`) may move a widget.

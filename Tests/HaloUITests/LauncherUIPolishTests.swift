@@ -348,10 +348,10 @@ final class LauncherUIPolishTests: XCTestCase {
     }
 
     func test_onboardingOverlay_chipFrame_clampsVerticallyAtTopEdge() {
-        // Short visible screen where a tall halo sits close to both bottom and top:
-        // below overflows bottom -> flips above -> would overflow top -> must clamp to top - 8.
+        // Short visible screen where a tall halo sits closer to the bottom than top:
+        // below overflows bottom with more room above -> flips above -> would overflow top -> must clamp to top - 8.
         let screen = NSRect(x: 0, y: 0, width: 1440, height: 420)
-        let halo = NSRect(x: 560, y: 40, width: 320, height: 350)
+        let halo = NSRect(x: 560, y: 30, width: 320, height: 350)
         let chipSize = NSSize(width: 368, height: 86)
         let panelSize = NSSize(width: 468, height: 186)
 

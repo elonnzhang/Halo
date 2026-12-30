@@ -199,16 +199,34 @@ public struct ActionExecutor: Sendable {
     /// and blocks dangerous schemes (`file`, `javascript`, `data`, `vbscript`,
     /// `blob`, `about`, `applescript`) so bare hosts (`example.com`), `https://`
     /// alone, and unsafe schemes are rejected while web links and app deep links
-    /// remain allowed.
+    /// remain allowed. For `http` and `https` URLs, strictly requires an
+    /// authority (`//`), a non-empty whitespace-free host, and an optional port
+    /// within `1...65535`.
     public static func linkURL(from payload: String) -> URL? {
         let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !containsASCIIControlCharacters(trimmed),
               let url = URL(string: trimmed),
-              let scheme = url.scheme, !scheme.isEmpty,
-              !Self.blockedURLSchemes.contains(scheme.lowercased())
+              let scheme = url.scheme, !scheme.isEmpty
         else { return nil }
-        let remainder = trimmed.dropFirst(scheme.count + 1).drop { $0 == "/" }
+        let lowerScheme = scheme.lowercased()
+        guard !Self.blockedURLSchemes.contains(lowerScheme) else { return nil }
+        let afterScheme = trimmed.dropFirst(scheme.count + 1)
+        if lowerScheme == "http" || lowerScheme == "https" {
+            guard afterScheme.hasPrefix("//"),
+                  let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  let host = components.host,
+                  !host.isEmpty,
+                  !host.contains(where: \.isWhitespace)
+            else { return nil }
+            if let port = components.port {
+                guard (1...65535).contains(port) else { return nil }
+            } else if components.rangeOfPort != nil {
+                return nil
+            }
+            return url
+        }
+        let remainder = afterScheme.drop { $0 == "/" }
         return remainder.isEmpty ? nil : url
     }
 

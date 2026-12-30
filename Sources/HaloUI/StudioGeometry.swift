@@ -278,33 +278,74 @@ public struct StudioHandleGeometry {
         center = CGPoint(x: safeWidth / 2, y: safeHeight - 6)
     }
 
+    private static func fraction(for handle: Handle) -> Double {
+        handle == .edge ? -1.0 : 0.78
+    }
+
+    private static func rayAngle(for handle: Handle) -> Double {
+        (.pi / 5 - 0.008) * fraction(for: handle)
+    }
+
+    private func radius(for handle: Handle, theme: StudioTheme) -> CGFloat {
+        let fraction = Self.fraction(for: handle)
+        return CGFloat(StudioSector(index: 0, count: 5, theme: theme).outerFraction(at: fraction)) * diameter / 2
+    }
+
     public func point(_ handle: Handle, theme: StudioTheme) -> CGPoint {
-        let fraction = handle == .edge ? -1.0 : 0.78
-        let angle = (.pi / 5 - 0.008) * fraction
-        let radius = StudioSector(index: 0, count: 5, theme: theme).outerFraction(at: fraction) * diameter / 2
-        return CGPoint(x: center.x + sin(angle) * radius, y: center.y - cos(angle) * radius)
+        let angle = Self.rayAngle(for: handle)
+        let r = radius(for: handle, theme: theme)
+        return CGPoint(x: center.x + sin(angle) * r, y: center.y - cos(angle) * r)
     }
 
     public func update(_ handle: Handle, location: CGPoint, theme: StudioTheme) -> StudioTheme {
-        guard diameter > 0, diameter.isFinite,
+        guard theme.shape.isBotanical,
+              diameter > 0, diameter.isFinite,
               center.x.isFinite, center.y.isFinite,
               location.x.isFinite, location.y.isFinite else {
             return theme
         }
-        let distance = hypot(location.x - center.x, location.y - center.y)
-        guard distance.isFinite else { return theme }
+        let angle = Self.rayAngle(for: handle)
+        let projected = (location.x - center.x) * CGFloat(sin(angle))
+            - (location.y - center.y) * CGFloat(cos(angle))
+        guard projected.isFinite else { return theme }
+
         var next = theme
         let key: WritableKeyPath<StudioTheme, Double> = handle == .edge ? \.curve : \.shoulder
+
+        func radius(at value: Double) -> CGFloat {
+            var probe = theme
+            probe[keyPath: key] = value
+            return self.radius(for: handle, theme: probe)
+        }
+
+        let rAt0 = radius(at: 0.0)
+        let rAt1 = radius(at: 1.0)
+        guard rAt0.isFinite, rAt1.isFinite, rAt0 != rAt1 else {
+            return theme
+        }
+
+        let ascending = rAt1 > rAt0
+        if projected <= min(rAt0, rAt1) {
+            next[keyPath: key] = ascending ? 0.0 : 1.0
+            return next
+        }
+        if projected >= max(rAt0, rAt1) {
+            next[keyPath: key] = ascending ? 1.0 : 0.0
+            return next
+        }
+
         var low = 0.0
         var high = 1.0
         // Invert the exact rim function, keeping both handles on their rays.
-        for _ in 0..<10 {
+        for _ in 0..<16 {
             let middle = (low + high) / 2
-            next[keyPath: key] = middle
-            let point = point(handle, theme: next)
-            let shorter = hypot(point.x - center.x, point.y - center.y) < distance
-            if shorter == (handle == .shoulder) { low = middle } else { high = middle }
+            if (radius(at: middle) < projected) == ascending {
+                low = middle
+            } else {
+                high = middle
+            }
         }
+        next[keyPath: key] = (low + high) / 2
         return next
     }
 }
