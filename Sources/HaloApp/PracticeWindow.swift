@@ -2398,6 +2398,8 @@ private struct PracticeArenaView: View {
     @ObservedObject var model: PracticeArenaModel
     @ObservedObject var prefs: AppPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         GeometryReader { outer in
@@ -2550,9 +2552,17 @@ private struct PracticeArenaView: View {
                     .accessibilityLabel(Text("Practiced profile"))
                     .accessibilityValue(Text(verbatim: summaryText))
                 } else {
+                    let isIncreasedContrast = colorSchemeContrast == .increased
+                    let sparklineStyle = PracticeChromeStyle.sparkline(
+                        highContrast: isIncreasedContrast,
+                        reduceTransparency: reduceTransparency
+                    )
+                    let subtitleInk: HierarchicalShapeStyle = isIncreasedContrast
+                        ? .primary
+                        : (sparklineStyle.usesSecondaryMetadataInk ? .secondary : .tertiary)
                     Text(verbatim: summaryText)
                         .font(HaloFont.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(subtitleInk)
                 }
             }
             if model.hasStatsRecord {
@@ -2835,8 +2845,20 @@ private extension PracticeMode {
 
 private struct PracticeTargetCard: View {
     @ObservedObject var model: PracticeArenaModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var badgeStyle: PracticeBadgeChromeStyle {
+        PracticeChromeStyle.badge(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
 
     var body: some View {
+        let style = badgeStyle
         HStack(spacing: 14) {
             badge
                 .frame(width: 44, height: 44)
@@ -2857,7 +2879,10 @@ private struct PracticeTargetCard: View {
         .overlay {
             if let feedbackColor {
                 RoundedRectangle(cornerRadius: SettingsRadius.secondaryCard, style: .continuous)
-                    .strokeBorder(feedbackColor.opacity(0.55), lineWidth: 1.25)
+                    .strokeBorder(
+                        feedbackColor.opacity(style.feedbackBorderOpacity),
+                        lineWidth: style.feedbackBorderWidth
+                    )
                     .allowsHitTesting(false)
             }
         }
@@ -2873,10 +2898,25 @@ private struct PracticeTargetCard: View {
 
     @ViewBuilder
     private var badge: some View {
+        let style = badgeStyle
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let isStandardTranslucent = !style.usesOpaqueBase && !isIncreasedContrast
         switch model.mode {
         case .guided:
             ZStack {
-                Circle().fill(Color.accentColor.opacity(0.16))
+                if style.usesOpaqueBase {
+                    Circle()
+                        .fill(Color(.sRGB, white: style.opaqueBaseWhite, opacity: style.opaqueBaseOpacity))
+                }
+                Circle()
+                    .fill(Color.accentColor.opacity(isStandardTranslucent ? 0.16 : style.tintFillOpacity))
+                if style.usesOpaqueBase || isIncreasedContrast {
+                    Circle()
+                        .strokeBorder(
+                            Color.accentColor.opacity(style.borderOpacity),
+                            lineWidth: style.borderWidth
+                        )
+                }
                 Image(systemName: "location.north.fill")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
@@ -2887,16 +2927,46 @@ private struct PracticeTargetCard: View {
                 Image(nsImage: icon).resizable().interpolation(.high).scaledToFit()
             } else {
                 ZStack {
-                    Circle().fill(Color.primary.opacity(0.08))
+                    if style.usesOpaqueBase {
+                        Circle()
+                            .fill(Color(.sRGB, white: style.opaqueBaseWhite, opacity: style.opaqueBaseOpacity))
+                    }
+                    Circle()
+                        .fill(Color.primary.opacity(style.neutralFillOpacity))
+                    if style.usesOpaqueBase || isIncreasedContrast {
+                        Circle()
+                            .strokeBorder(
+                                Color.primary.opacity(style.borderOpacity),
+                                lineWidth: style.borderWidth
+                            )
+                    }
                     Text(verbatim: visual?.directionLabel ?? "")
                         .font(.system(size: 14, weight: .bold, design: .rounded))
                 }
             }
         case .colorMemory:
-            Circle()
-                .fill(target?.color?.swiftUIColor ?? Color.primary.opacity(0.15))
-                .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.8))
-                .shadow(color: (target?.color?.swiftUIColor ?? .clear).opacity(0.6), radius: 8)
+            ZStack {
+                if style.usesOpaqueBase && target?.color == nil {
+                    Circle()
+                        .fill(Color(.sRGB, white: style.opaqueBaseWhite, opacity: style.opaqueBaseOpacity))
+                }
+                Circle()
+                    .fill(
+                        target?.color?.swiftUIColor
+                            ?? Color.primary.opacity(isStandardTranslucent ? 0.15 : style.neutralFillOpacity)
+                    )
+            }
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        Color.primary.opacity(style.swatchStrokeOpacity),
+                        lineWidth: style.swatchStrokeWidth
+                    )
+            )
+            .shadow(
+                color: (target?.color?.swiftUIColor ?? .clear).opacity(style.usesOpaqueBase ? 0.35 : 0.6),
+                radius: style.usesOpaqueBase ? 4 : 8
+            )
         }
     }
 
@@ -3162,9 +3232,19 @@ private struct PracticeBestStrip: View {
 /// least one new personal best. Freezes in place under Reduce Motion.
 private struct PracticeNewBestBadge: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var appeared = false
 
     var body: some View {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let style = PracticeChromeStyle.badge(
+            isDark: colorScheme == .dark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        let isStandardTranslucent = !style.usesOpaqueBase && !isIncreasedContrast
         HStack(spacing: 6) {
             Image(systemName: "trophy.fill")
                 .font(.system(size: 11, weight: .semibold))
@@ -3175,8 +3255,23 @@ private struct PracticeNewBestBadge: View {
         .foregroundStyle(PracticePalette.record)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
-        .background(Capsule().fill(PracticePalette.record.opacity(0.13)))
-        .overlay(Capsule().strokeBorder(PracticePalette.record.opacity(0.34), lineWidth: 0.75))
+        .background {
+            ZStack {
+                if style.usesOpaqueBase {
+                    Capsule()
+                        .fill(Color(.sRGB, white: style.opaqueBaseWhite, opacity: style.opaqueBaseOpacity))
+                }
+                Capsule()
+                    .fill(PracticePalette.record.opacity(isStandardTranslucent ? 0.13 : style.tintFillOpacity))
+            }
+        }
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    PracticePalette.record.opacity(isStandardTranslucent ? 0.34 : style.borderOpacity),
+                    lineWidth: style.borderWidth
+                )
+        )
         .scaleEffect(appeared ? 1 : 0.94)
         .opacity(appeared ? 1 : 0)
         .onAppear {
@@ -3188,20 +3283,51 @@ private struct PracticeNewBestBadge: View {
                 }
             }
         }
+        .compatOnChange(of: reduceMotion) { reduced in
+            if reduced {
+                appeared = true
+            }
+        }
         .accessibilityElement(children: .combine)
     }
 }
 
 /// Small inline "New" tag used beside a record row the run just broke.
 private struct PracticeNewTag: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let style = PracticeChromeStyle.badge(
+            isDark: colorScheme == .dark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        let isStandardTranslucent = !style.usesOpaqueBase && !isIncreasedContrast
         Text("New record")
             .font(HaloFont.microSemibold)
             .foregroundStyle(PracticePalette.record)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Capsule().fill(PracticePalette.record.opacity(0.14)))
-            .overlay(Capsule().strokeBorder(PracticePalette.record.opacity(0.3), lineWidth: 0.75))
+            .background {
+                ZStack {
+                    if style.usesOpaqueBase {
+                        Capsule()
+                            .fill(Color(.sRGB, white: style.opaqueBaseWhite, opacity: style.opaqueBaseOpacity))
+                    }
+                    Capsule()
+                        .fill(PracticePalette.record.opacity(style.tintFillOpacity))
+                }
+            }
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        PracticePalette.record.opacity(isStandardTranslucent ? 0.30 : style.borderOpacity),
+                        lineWidth: style.borderWidth
+                    )
+            )
     }
 }
 
@@ -3344,6 +3470,8 @@ private struct PracticeReactionSparkline: View {
     let trendDeltaMs: Int?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var drawProgress: CGFloat = 0
 
     private var isImproving: Bool { (trendDeltaMs ?? 0) < 0 }
@@ -3422,6 +3550,14 @@ private struct PracticeReactionSparkline: View {
     }
 
     var body: some View {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let chromeStyle = PracticeChromeStyle.sparkline(
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        let metadataInk: HierarchicalShapeStyle = isIncreasedContrast
+            ? .primary
+            : (chromeStyle.usesSecondaryMetadataInk ? .secondary : .tertiary)
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
                 Text(verbatim: headerCaption)
@@ -3429,7 +3565,7 @@ private struct PracticeReactionSparkline: View {
                     .foregroundStyle(.secondary)
                 Text(verbatim: "·")
                     .font(HaloFont.micro)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(metadataInk)
                 Text(verbatim: progressionCaption)
                     .font(HaloFont.microSemibold)
                     .foregroundStyle(isImproving ? PracticePalette.speedGain : .secondary)
@@ -3437,7 +3573,7 @@ private struct PracticeReactionSparkline: View {
                 Spacer(minLength: 8)
                 Text(verbatim: rangeCaption)
                     .font(HaloFont.micro)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(metadataInk)
                     .monospacedDigit()
             }
 
@@ -3455,37 +3591,41 @@ private struct PracticeReactionSparkline: View {
                         path.addLine(to: CGPoint(x: rect.width, y: bottomY))
                     }
                     .stroke(
-                        Color.primary.opacity(0.06),
-                        style: StrokeStyle(lineWidth: 0.5, dash: [2, 3])
+                        Color.primary.opacity(chromeStyle.gridlineOpacity),
+                        style: StrokeStyle(lineWidth: chromeStyle.gridlineWidth, dash: [2, 3])
                     )
 
-                    PracticeSparklineAreaShape(samples: samples)
-                        .fill(
-                            LinearGradient(
-                                colors: [accentColor.opacity(0.20), accentColor.opacity(0.01)],
-                                startPoint: .top,
-                                endPoint: .bottom
+                    if chromeStyle.areaTopOpacity > 0 {
+                        PracticeSparklineAreaShape(samples: samples)
+                            .fill(
+                                LinearGradient(
+                                    colors: [accentColor.opacity(chromeStyle.areaTopOpacity), accentColor.opacity(0.01)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
                             )
-                        )
-                        .opacity(Double(drawProgress))
+                            .opacity(Double(drawProgress))
+                    }
 
                     PracticeSparklineLineShape(samples: samples)
                         .trim(from: 0, to: drawProgress)
                         .stroke(
                             LinearGradient(
-                                colors: [accentColor.opacity(0.45), accentColor],
+                                colors: [accentColor.opacity(chromeStyle.lineStartOpacity), accentColor],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             ),
-                            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+                            style: StrokeStyle(lineWidth: chromeStyle.lineWidth, lineCap: .round, lineJoin: .round)
                         )
 
                     if let latest = points.last {
-                        Circle()
-                            .fill(accentColor.opacity(0.24))
-                            .frame(width: 11, height: 11)
-                            .position(latest)
-                            .opacity(Double(drawProgress))
+                        if !reduceTransparency {
+                            Circle()
+                                .fill(accentColor.opacity(0.24))
+                                .frame(width: 11, height: 11)
+                                .position(latest)
+                                .opacity(Double(drawProgress))
+                        }
 
                         Circle()
                             .fill(accentColor)
@@ -3493,8 +3633,8 @@ private struct PracticeReactionSparkline: View {
                             .overlay(
                                 Circle()
                                     .strokeBorder(
-                                        Color(nsColor: .windowBackgroundColor).opacity(0.85),
-                                        lineWidth: 1
+                                        Color(nsColor: .windowBackgroundColor).opacity(reduceTransparency ? 1.0 : 0.85),
+                                        lineWidth: isIncreasedContrast ? 1.5 : 1
                                     )
                             )
                             .position(latest)
@@ -3542,8 +3682,16 @@ private struct ShakeEffect: GeometryEffect {
 /// milliseconds off the previous personal-best median reaction time.
 private struct PracticeSpeedDeltaBadge: View {
     let improvementMs: Int
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let style = PracticeChromeStyle.badge(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
         HStack(spacing: 3) {
             Image(systemName: "arrow.down.right")
                 .font(.system(size: 9, weight: .bold))
@@ -3561,8 +3709,23 @@ private struct PracticeSpeedDeltaBadge: View {
         .foregroundStyle(PracticePalette.speedGain)
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
-        .background(Capsule().fill(PracticePalette.speedGain.opacity(0.14)))
-        .overlay(Capsule().strokeBorder(PracticePalette.speedGain.opacity(0.32), lineWidth: 0.75))
+        .background {
+            ZStack {
+                if style.usesOpaqueBase {
+                    Capsule()
+                        .fill(Color(.sRGB, white: style.opaqueBaseWhite, opacity: style.opaqueBaseOpacity))
+                }
+                Capsule()
+                    .fill(PracticePalette.speedGain.opacity(style.tintFillOpacity))
+            }
+        }
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    PracticePalette.speedGain.opacity(style.borderOpacity),
+                    lineWidth: style.borderWidth
+                )
+        )
         .accessibilityElement(children: .combine)
     }
 }

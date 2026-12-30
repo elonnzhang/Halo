@@ -145,6 +145,125 @@ public struct SettingsSidebarSurfaceStyle: Equatable, Sendable {
     }
 }
 
+/// Adaptive surface tokens for `SettingsCardSurface` (`SettingsGroupedCard`
+/// and `.settingsCardSurface`) across translucent standard/High Contrast cards
+/// and Reduce Transparency opaque cards.
+public struct SettingsCardSurfaceStyle: Equatable, Sendable {
+    public let usesOpaqueBase: Bool
+    public let opaqueFillWhite: Double
+    public let opaqueFillOpacity: Double
+    public let tintOverlayOpacity: Double
+    public let borderWidth: CGFloat
+    public let borderOpacity: Double
+    public let tintBorderOpacity: Double
+
+    public init(
+        usesOpaqueBase: Bool,
+        opaqueFillWhite: Double,
+        opaqueFillOpacity: Double,
+        tintOverlayOpacity: Double,
+        borderWidth: CGFloat,
+        borderOpacity: Double,
+        tintBorderOpacity: Double
+    ) {
+        self.usesOpaqueBase = usesOpaqueBase
+        self.opaqueFillWhite = opaqueFillWhite
+        self.opaqueFillOpacity = opaqueFillOpacity
+        self.tintOverlayOpacity = tintOverlayOpacity
+        self.borderWidth = borderWidth
+        self.borderOpacity = borderOpacity
+        self.tintBorderOpacity = tintBorderOpacity
+    }
+
+    public static func resolve(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool,
+        hasTint: Bool
+    ) -> SettingsCardSurfaceStyle {
+        let opaqueFillWhite = isDark ? (highContrast ? 0.13 : 0.16) : 1.0
+        if !reduceTransparency {
+            return SettingsCardSurfaceStyle(
+                usesOpaqueBase: false,
+                opaqueFillWhite: opaqueFillWhite,
+                opaqueFillOpacity: 0.0,
+                tintOverlayOpacity: hasTint ? 0.09 : 0.0,
+                borderWidth: highContrast ? 1.25 : (hasTint ? 1.0 : 0.75),
+                borderOpacity: isDark
+                    ? (highContrast ? 0.48 : 0.12)
+                    : (highContrast ? 0.42 : 0.085),
+                tintBorderOpacity: highContrast ? 0.55 : 0.22
+            )
+        }
+        return SettingsCardSurfaceStyle(
+            usesOpaqueBase: true,
+            opaqueFillWhite: opaqueFillWhite,
+            opaqueFillOpacity: 1.0,
+            tintOverlayOpacity: hasTint
+                ? (isDark ? (highContrast ? 0.20 : 0.14) : (highContrast ? 0.14 : 0.10))
+                : 0.0,
+            borderWidth: highContrast ? 1.5 : 1.0,
+            borderOpacity: isDark
+                ? (highContrast ? 0.56 : 0.24)
+                : (highContrast ? 0.48 : 0.18),
+            tintBorderOpacity: highContrast ? 0.75 : 0.42
+        )
+    }
+}
+
+/// Adaptive surface tokens for static shortcut keycaps (`KeyboardShortcutsSheet`)
+/// so non-live rows match `KeyCapChip` under Reduce Transparency while keeping
+/// translucent standard & Increase Contrast visuals unchanged.
+public struct SettingsStaticKeycapStyle: Equatable, Sendable {
+    public let usesOpaqueBase: Bool
+    public let opaqueFillWhite: Double
+    public let opaqueFillOpacity: Double
+    public let borderWidth: CGFloat
+    public let borderOpacity: Double
+
+    public init(
+        usesOpaqueBase: Bool,
+        opaqueFillWhite: Double,
+        opaqueFillOpacity: Double,
+        borderWidth: CGFloat,
+        borderOpacity: Double
+    ) {
+        self.usesOpaqueBase = usesOpaqueBase
+        self.opaqueFillWhite = opaqueFillWhite
+        self.opaqueFillOpacity = opaqueFillOpacity
+        self.borderWidth = borderWidth
+        self.borderOpacity = borderOpacity
+    }
+
+    public static func resolve(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> SettingsStaticKeycapStyle {
+        let opaqueFillWhite = isDark ? (highContrast ? 0.12 : 0.18) : 1.0
+        if !reduceTransparency {
+            return SettingsStaticKeycapStyle(
+                usesOpaqueBase: false,
+                opaqueFillWhite: opaqueFillWhite,
+                opaqueFillOpacity: 0.0,
+                borderWidth: highContrast ? 1.25 : 0.75,
+                borderOpacity: isDark
+                    ? (highContrast ? 0.60 : 0.12)
+                    : (highContrast ? 0.48 : 0.085)
+            )
+        }
+        return SettingsStaticKeycapStyle(
+            usesOpaqueBase: true,
+            opaqueFillWhite: opaqueFillWhite,
+            opaqueFillOpacity: highContrast ? 1.0 : (isDark ? 0.96 : 0.98),
+            borderWidth: highContrast ? 1.5 : 1.0,
+            borderOpacity: isDark
+                ? (highContrast ? 0.68 : 0.30)
+                : (highContrast ? 0.55 : 0.22)
+        )
+    }
+}
+
 private struct CompatGlassEffectContainerModifier: ViewModifier {
     let spacing: CGFloat?
     let reduceTransparencyOverride: Bool?

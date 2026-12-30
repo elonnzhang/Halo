@@ -8,6 +8,7 @@ import HaloUI
 struct OnboardingRootView: View {
     @ObservedObject var model: OnboardingModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var appear = false
@@ -94,7 +95,35 @@ struct OnboardingRootView: View {
     }
 
     private var topBar: some View {
-        HStack {
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let escSurface = OnboardingGeometry.onboardingSubSurfaceStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency,
+            isEmphasized: false
+        )
+        let demoChrome = OnboardingGeometry.onboardingDemoChromeStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        let escFill: Color = {
+            if escSurface.usesOpaqueBase {
+                return Color(.sRGB, white: escSurface.baseWhite, opacity: escSurface.baseOpacity)
+            }
+            if isIncreasedContrast {
+                return (isDark ? Color.black : Color.white).opacity(isDark ? 0.72 : 0.90)
+            }
+            return SettingsLayout.controlFill
+        }()
+        let escStrokeColor: Color = (escSurface.usesOpaqueBase || isIncreasedContrast)
+            ? (isDark ? Color.white : Color.black).opacity(escSurface.borderOpacity)
+            : SettingsLayout.groupStroke
+        let escStrokeWidth: CGFloat = (escSurface.usesOpaqueBase || isIncreasedContrast)
+            ? escSurface.borderWidth
+            : 0.5
+
+        return HStack {
             StepDots(
                 count: model.flow.stepCount,
                 index: model.flow.index,
@@ -109,11 +138,11 @@ struct OnboardingRootView: View {
                         Text(verbatim: "ESC")
                             .font(HaloFont.microSemibold)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule(style: .circular).fill(SettingsLayout.controlFill))
-                            .overlay(Capsule(style: .circular).strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+                            .background(Capsule(style: .circular).fill(escFill))
+                            .overlay(Capsule(style: .circular).strokeBorder(escStrokeColor, lineWidth: escStrokeWidth))
                     }
                     .font(HaloFont.captionMedium)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(demoChrome.elevatesSecondaryInkToPrimary ? Color.primary : Color.secondary)
                 }
                 .buttonStyle(.plain)
                 .disabled(!model.canHandleUserAction)
@@ -1027,7 +1056,11 @@ private struct SummonStep: View {
                 beat("2", active: demoPress >= 3)
                 Text("hold")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .foregroundStyle(demoPress >= 3 ? tint : Color.secondary)
+                    .foregroundStyle(
+                        demoPress >= 3
+                            ? (colorSchemeContrast == .increased && colorScheme != .dark ? Color.primary : tint)
+                            : (colorSchemeContrast == .increased ? Color.primary : Color.secondary)
+                    )
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: demoPress)
@@ -1040,17 +1073,29 @@ private struct SummonStep: View {
     private func beat(_ label: String, active: Bool) -> some View {
         let isIncreasedContrast = colorSchemeContrast == .increased
         let isDark = colorScheme == .dark
+        let demoChrome = OnboardingGeometry.onboardingDemoChromeStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
         let activeForeground: Color = onboardingPrefersLightForeground(
             for: tint,
             colorScheme: colorScheme,
             contrast: colorSchemeContrast
         ) ? .white : .black
-        let inactiveFill: Color = isIncreasedContrast
-            ? (isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.12))
-            : Color.primary.opacity(0.10)
-        let hcBorder: Color = active
-            ? (isDark ? Color.white.opacity(0.76) : Color.black.opacity(0.58))
-            : (isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.48))
+        let inactiveFill: Color = demoChrome.usesOpaqueDisc
+            ? Color(.sRGB, white: demoChrome.inactiveBeatFillWhite, opacity: demoChrome.inactiveBeatFillOpacity)
+            : (isIncreasedContrast
+                ? (isDark ? Color.white.opacity(demoChrome.inactiveBeatFillOpacity) : Color.black.opacity(demoChrome.inactiveBeatFillOpacity))
+                : Color.primary.opacity(demoChrome.inactiveBeatFillOpacity))
+        let strokeColor: Color = {
+            if active {
+                return isDark
+                    ? Color.white.opacity(isIncreasedContrast ? 0.76 : 0.45)
+                    : Color.black.opacity(isIncreasedContrast ? 0.58 : 0.30)
+            }
+            return (isDark ? Color.white : Color.black).opacity(demoChrome.inactiveBeatBorderOpacity)
+        }()
         return Text(verbatim: label)
             .font(.system(size: 11, weight: .bold, design: .rounded))
             .frame(width: 22, height: 22)
@@ -1060,13 +1105,17 @@ private struct SummonStep: View {
                     .allowsHitTesting(false)
             )
             .overlay {
-                if isIncreasedContrast {
+                if demoChrome.inactiveBeatBorderWidth > 0 {
                     Circle()
-                        .strokeBorder(hcBorder, lineWidth: 1.25)
+                        .strokeBorder(strokeColor, lineWidth: demoChrome.inactiveBeatBorderWidth)
                         .allowsHitTesting(false)
                 }
             }
-            .foregroundStyle(active ? activeForeground : (isIncreasedContrast ? Color.primary : Color.secondary))
+            .foregroundStyle(
+                active
+                    ? activeForeground
+                    : (demoChrome.elevatesSecondaryInkToPrimary ? Color.primary : Color.secondary)
+            )
     }
 
     private var statusPill: some View {

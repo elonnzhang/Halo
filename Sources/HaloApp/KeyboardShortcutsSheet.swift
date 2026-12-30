@@ -9,6 +9,7 @@ struct KeyboardShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private struct ShortcutSection: Identifiable {
         let id: String
@@ -315,9 +316,14 @@ struct KeyboardShortcutsSheet: View {
         } else {
             let isIncreasedContrast = colorSchemeContrast == .increased
             let isDark = colorScheme == .dark
+            let style = SettingsStaticKeycapStyle.resolve(
+                isDark: isDark,
+                highContrast: isIncreasedContrast,
+                reduceTransparency: reduceTransparency
+            )
             let shape = RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
-            let borderColor: Color = isIncreasedContrast
-                ? (isDark ? Color.white.opacity(0.60) : Color.black.opacity(0.48))
+            let borderColor: Color = (style.usesOpaqueBase || isIncreasedContrast)
+                ? (isDark ? Color.white.opacity(style.borderOpacity) : Color.black.opacity(style.borderOpacity))
                 : SettingsLayout.groupStroke
             Text(verbatim: label)
                 .font(HaloFont.monoCaption)
@@ -326,7 +332,11 @@ struct KeyboardShortcutsSheet: View {
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
                 .background {
-                    if isIncreasedContrast {
+                    if style.usesOpaqueBase {
+                        shape
+                            .fill(Color(.sRGB, white: style.opaqueFillWhite, opacity: style.opaqueFillOpacity))
+                            .allowsHitTesting(false)
+                    } else if isIncreasedContrast {
                         shape.fill(isDark ? Color.black.opacity(0.76) : Color.white.opacity(0.94))
                     } else {
                         shape.fill(SettingsLayout.controlFill)
@@ -334,7 +344,7 @@ struct KeyboardShortcutsSheet: View {
                 }
                 .overlay(
                     shape
-                        .strokeBorder(borderColor, lineWidth: isIncreasedContrast ? 1.25 : 0.75)
+                        .strokeBorder(borderColor, lineWidth: style.borderWidth)
                         .allowsHitTesting(false)
                 )
                 .shadow(color: SettingsLayout.cardShadow, radius: 1, y: 0.5)

@@ -1,8 +1,925 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 import HaloCore
 import HaloUI
+
+// MARK: - Window-Scoped Profile Card Export Coordinator
+
+private struct ProfileCardExportSnapshot {
+    let profile: BindingProfile
+    let model: ProfileCardModel
+    let bundleIDsBySlot: [Int: String]
+    let cachedIcons: [Int: NSImage]
+    let theme: ProfileCardTheme
+    let capturedRunningDockIDs: [String]?
+    let capturedRunningDockRevision: Int?
+    let needsRunningDockScan: Bool
+    let hadMissingColors: Bool
+    let capturedMissingColorCount: Int
+    let hadMissingNames: Bool
+    let capturedMissingNameCount: Int
+    let fallbackExtractedColors: [String: IdentityColor?]
+    let fallbackResolvedNames: [String: String]
+}
+
+private struct ProfileCardExportSyncUpdate {
+    let profile: BindingProfile
+    let scannedRunningDockIDs: [String]?
+    let scannedRunningDockRevision: Int?
+    let newlyExtractedColors: [String: IdentityColor?]
+    let newlyResolvedNames: [String: String]
+    let rebuiltModel: ProfileCardModel?
+    let rebuiltBundleIDsBySlot: [Int: String]?
+    let rebuiltIconsBySlot: [Int: NSImage]?
+}
+
+/// Shared window-scoped coordinator for `ProfileCardSheet` clipboard copies
+/// and Retina PNG saves so:
+/// 1. In-flight busy state survives sheet dismissal and reopen (preventing
+///    overlapping PNG disk writes or `NSPasteboard` races).
+/// 2. Minimizing Settings or locking/suspending the system cancels active
+///    slow-path clipboard copies even after the sheet has been dismissed,
+///    while allowing confirmed PNG saves to finish cleanly while Settings
+///    remains open.
+/// 3. Closing the Settings window cancels any active export (`.clipboardCopy`
+///    or `.savePNG`) and synchronously resets coordinator state.
+/// 4. Completion and error feedback inspect live mounted-sheet and Settings
+///    window state rather than destroyed SwiftUI view `@State`.
+@MainActor
+private final class ProfileCardExportCoordinator: ObservableObject {
+    static let shared = ProfileCardExportCoordinator()
+
+    struct ConfirmationEvent: Equatable {
+        let nonce: UInt64
+        let kind: ProfileCardExportKind
+        let sheetID: UUID
+    }
+
+    @Published private(set) var activeKind: ProfileCardExportKind?
+    @Published private(set) var isPresentingSavePanel = false
+    @Published private(set) var confirmationEvent: ConfirmationEvent?
+
+    private var exportTask: Task<Void, Never>?
+    private var activeTaskID = UUID()
+    private var mountedSheetIDs: Set<UUID> = []
+    private var confirmationNonce: UInt64 = 0
+    private var cancellables: Set<AnyCancellable> = []
+
+    private init() {
+        let toast = SettingsToastCenter.shared
+        Publishers.CombineLatest(toast.$isHostMiniaturized, toast.$isHostSystemSuspended)
+            .dropFirst()
+            .sink { [weak self] isMiniaturized, isSystemSuspended in
+                self?.handleHostPauseChange(
+                    isMiniaturized: isMiniaturized,
+                    isSystemSuspended: isSystemSuspended
+                )
+            }
+            .store(in: &cancellables)
+    }
+
+    var isExportBusy: Bool {
+        activeKind != nil
+    }
+
+    var isAnySheetVisible: Bool {
+        !mountedSheetIDs.isEmpty
+    }
+
+    func isSheetMounted(_ sheetID: UUID) -> Bool {
+        mountedSheetIDs.contains(sheetID)
+    }
+
+    func sheetDidAppear(id: UUID) {
+        mountedSheetIDs.insert(id)
+    }
+
+    func sheetDidDisappear(id: UUID) {
+        mountedSheetIDs.remove(id)
+    }
+
+    func handleHostPauseChange(isMiniaturized: Bool, isSystemSuspended: Bool) {
+        guard ProfileCardExportLifecyclePolicy.shouldCancelActiveExportOnPause(
+            activeKind: activeKind,
+            isMiniaturized: isMiniaturized,
+            isSystemSuspended: isSystemSuspended
+        ) else { return }
+        cancelActiveExport()
+    }
+
+    func cancelActiveExport() {
+        SettingsToastCenter.shared.unregisterWindowScopedTask(id: activeTaskID)
+        exportTask?.cancel()
+        exportTask = nil
+        activeTaskID = UUID()
+        activeKind = nil
+    }
+
+    // MARK: - Pure Data & Off-Main Helpers
+
+    static func buildCardData(
+        for source: BindingProfile,
+        runningDockIDs: [String]?,
+        fallbackExtractedColors: [String: IdentityColor?],
+        fallbackResolvedNames: [String: String]
+    ) -> (model: ProfileCardModel, bundleIDsBySlot: [Int: String], iconsBySlot: [Int: NSImage]) {
+        let tagline = NSLocalizedString("Halo · Radial Launcher for macOS", comment: "")
+
+        if let delegate = NSApp.delegate as? AppDelegate {
+            let snapshot = delegate.wheelSnapshot(
+                profile: source,
+                runningDockBundleIDs: source.slotSource == .runningDockApps ? (runningDockIDs ?? []) : nil,
+                cachedColorsOnly: true
+            )
+            var iconsBySlot: [Int: NSImage] = [:]
+            var bundleIDsBySlot: [Int: String] = [:]
+            for (position, slot) in snapshot.slots.enumerated() {
+                guard let bundleID = slot.app?.bundleID else { continue }
+                bundleIDsBySlot[position] = bundleID
+                if let icon = AppIconResolver.cachedIcon(for: bundleID) {
+                    iconsBySlot[position] = icon
+                }
+            }
+            let built = ProfileCardModel.build(
+                profile: source,
+                snapshot: snapshot,
+                footerTagline: tagline
+            )
+            return (built, bundleIDsBySlot, iconsBySlot)
+        }
+
+        var iconsBySlot: [Int: NSImage] = [:]
+        var bundleIDsBySlot: [Int: String] = [:]
+
+        let clampedCount = max(4, min(12, source.slotCount))
+        for index in 0..<clampedCount {
+            guard index < source.pinnedBundleIDs.count,
+                  let raw = source.pinnedBundleIDs[index]
+            else { continue }
+            let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            bundleIDsBySlot[index] = bundleID
+            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
+                iconsBySlot[index] = icon
+            }
+        }
+
+        let built = ProfileCardModel.build(
+            profile: source,
+            displayNameForBundleID: { bundleID in
+                fallbackResolvedNames[bundleID] ?? bundleID
+            },
+            extractedColorForBundleID: { bundleID in
+                fallbackExtractedColors[bundleID] ?? nil
+            },
+            footerTagline: tagline
+        )
+
+        return (built, bundleIDsBySlot, iconsBySlot)
+    }
+
+    static func missingColorBundleIDs(
+        for bundleIDsBySlot: [Int: String],
+        profile: BindingProfile,
+        fallbackExtractedColors: [String: IdentityColor?]
+    ) -> [String] {
+        let delegate = NSApp.delegate as? AppDelegate
+        var seen = Set<String>()
+        var missing: [String] = []
+        for (_, bundleID) in bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
+            guard profile.identityOverrides[bundleID] == nil,
+                  fallbackExtractedColors[bundleID] == nil,
+                  delegate?.hasCachedIdentityColor(for: bundleID) != true,
+                  seen.insert(bundleID).inserted
+            else { continue }
+            missing.append(bundleID)
+        }
+        return missing
+    }
+
+    static func missingNameBundleIDs(
+        for bundleIDsBySlot: [Int: String],
+        fallbackResolvedNames: [String: String]
+    ) -> [String] {
+        let delegate = NSApp.delegate as? AppDelegate
+        var seen = Set<String>()
+        var missing: [String] = []
+        for (_, rawBundleID) in bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
+            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !bundleID.isEmpty else { continue }
+            if let delegate {
+                guard !delegate.hasCachedName(for: bundleID) else { continue }
+            } else {
+                guard fallbackResolvedNames[bundleID] == nil else { continue }
+            }
+            guard seen.insert(bundleID).inserted else { continue }
+            missing.append(bundleID)
+        }
+        return missing
+    }
+
+    static func coldBundleIDs(for snapshot: ProfileCardExportSnapshot) -> [String] {
+        var seen = Set<String>()
+        var cold: [String] = []
+        for (position, bundleID) in snapshot.bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
+            if snapshot.cachedIcons[position] == nil,
+               AppIconResolver.cachedIcon(for: bundleID) == nil,
+               seen.insert(bundleID).inserted {
+                cold.append(bundleID)
+            }
+        }
+        return cold
+    }
+
+    static func scanRunningDockBundleIDsOffMain() async -> [String] {
+        let worker = Task.detached(priority: .userInitiated) { () -> [String] in
+            guard !Task.isCancelled else { return [] }
+            return AppDelegate.orderedRunningDockBundleIDs()
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    static func warmupIconsColorsAndNamesOffMain(
+        coldIconBundleIDs: [String],
+        missingColorBundleIDs: [String],
+        missingNameBundleIDs: [String]
+    ) async -> (colors: [String: IdentityColor?], names: [String: String]) {
+        guard !coldIconBundleIDs.isEmpty
+            || !missingColorBundleIDs.isEmpty
+            || !missingNameBundleIDs.isEmpty
+        else { return ([:], [:]) }
+        let worker = Task.detached(priority: .userInitiated) { () -> (colors: [String: IdentityColor?], names: [String: String]) in
+            var extracted: [String: IdentityColor?] = [:]
+            if !missingColorBundleIDs.isEmpty {
+                let extractor = DominantColorExtractor()
+                extracted.reserveCapacity(missingColorBundleIDs.count)
+                for bundleID in missingColorBundleIDs {
+                    if Task.isCancelled { return (extracted, [:]) }
+                    guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
+                        ?? AppIconResolver.cgIcon(for: bundleID)
+                    else { continue }
+                    extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
+                }
+            }
+            var resolvedNames: [String: String] = [:]
+            if !missingNameBundleIDs.isEmpty {
+                resolvedNames.reserveCapacity(missingNameBundleIDs.count)
+                for bundleID in missingNameBundleIDs {
+                    if Task.isCancelled { return (extracted, resolvedNames) }
+                    guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
+                    let localizedName = AppIconResolver.localizedAppName(for: url)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !localizedName.isEmpty {
+                        resolvedNames[bundleID] = localizedName
+                    }
+                }
+            }
+            for bundleID in coldIconBundleIDs {
+                if Task.isCancelled { return (extracted, resolvedNames) }
+                // `cgIcon` already populated the `NSImage` cache on a cold miss;
+                // only prefetch entries still missing from `cachedIcon` (e.g.,
+                // slots with warm `cgCache` or explicit colour overrides).
+                if AppIconResolver.cachedIcon(for: bundleID) == nil {
+                    AppIconResolver.prefetchIcon(bundleID: bundleID)
+                }
+            }
+            return (extracted, resolvedNames)
+        }
+        return await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    static func renderRetinaCard(using snapshot: ProfileCardExportSnapshot) -> (image: NSImage, pngData: Data)? {
+        var resolvedIcons = snapshot.cachedIcons
+        for (position, bundleID) in snapshot.bundleIDsBySlot where resolvedIcons[position] == nil {
+            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
+                resolvedIcons[position] = icon
+            }
+        }
+        let canvas = ProfileCardCanvas(
+            model: snapshot.model,
+            slotIcons: resolvedIcons,
+            theme: snapshot.theme
+        )
+        let renderer = ImageRenderer(content: canvas)
+        renderer.proposedSize = ProposedViewSize(ProfileCardCanvas.cardSize)
+        renderer.scale = 2.0
+
+        guard let cgImage = renderer.cgImage else { return nil }
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        bitmap.size = ProfileCardCanvas.cardSize
+        guard let pngData = bitmap.representation(using: .png, properties: [:]) else {
+            return nil
+        }
+        let image = NSImage(size: ProfileCardCanvas.cardSize)
+        image.addRepresentation(bitmap)
+        return (image, pngData)
+    }
+
+    static func writeRenderedCardToPasteboard(_ rendered: (image: NSImage, pngData: Data)) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        let item = NSPasteboardItem()
+        item.setData(rendered.pngData, forType: .png)
+        if let tiffData = rendered.image.tiffRepresentation {
+            item.setData(tiffData, forType: .tiff)
+        }
+        pasteboard.writeObjects([item])
+        HaloLog.settings.info("Copied profile card image to clipboard (\(rendered.pngData.count) bytes)")
+    }
+
+    // MARK: - Coordinated Export Flows
+
+    func copyCardToClipboard(
+        originSheetID: UUID,
+        snapshot: ProfileCardExportSnapshot,
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        onWarmupSync: (@MainActor (ProfileCardExportSyncUpdate) -> Void)?
+    ) {
+        let toast = SettingsToastCenter.shared
+        let effectiveWindowOpen = isWindowOpen && toast.isHostVisible
+        let effectiveMiniaturized = isMiniaturized || toast.isHostMiniaturized
+        let effectiveSuspended = isSystemSuspended || toast.isHostSystemSuspended
+
+        guard ProfileCardExportLifecyclePolicy.canStartExport(
+            activeKind: activeKind,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isWindowOpen: effectiveWindowOpen,
+            isSheetVisible: isSheetMounted(originSheetID),
+            isMiniaturized: effectiveMiniaturized,
+            isSystemSuspended: effectiveSuspended,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else { return }
+
+        let cold = Self.coldBundleIDs(for: snapshot)
+        let missingColors = Self.missingColorBundleIDs(
+            for: snapshot.bundleIDsBySlot,
+            profile: snapshot.profile,
+            fallbackExtractedColors: snapshot.fallbackExtractedColors
+        )
+        let missingNames = Self.missingNameBundleIDs(
+            for: snapshot.bundleIDsBySlot,
+            fallbackResolvedNames: snapshot.fallbackResolvedNames
+        )
+
+        // Fast path: all slot icons, running apps, OKLCH colors, and display
+        // names are warm — render and copy synchronously so rapid ⌘C → Esc
+        // never drops the clipboard write.
+        if !snapshot.needsRunningDockScan && cold.isEmpty && missingColors.isEmpty && missingNames.isEmpty {
+            guard let rendered = Self.renderRetinaCard(using: snapshot) else {
+                HaloLog.settings.error("Failed to render profile card image for clipboard")
+                deliverFeedback(
+                    kind: .clipboardCopy,
+                    isError: true,
+                    originSheetID: originSheetID,
+                    errorTitle: NSLocalizedString("Could not export profile card", comment: ""),
+                    errorMessage: NSLocalizedString("Could not render the profile card image.", comment: "")
+                )
+                return
+            }
+            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
+                isTaskCancelled: false,
+                isMatchingTaskID: true,
+                isWindowOpen: toast.isHostVisible,
+                isMiniaturized: toast.isHostMiniaturized,
+                isSystemSuspended: toast.isHostSystemSuspended
+            ) else { return }
+            Self.writeRenderedCardToPasteboard(rendered)
+            deliverFeedback(
+                kind: .clipboardCopy,
+                isError: false,
+                originSheetID: originSheetID
+            )
+            return
+        }
+
+        // Slow path: warm running Dock apps, cold icons, and missing OKLCH
+        // colors off-main, then complete the user-initiated copy onto
+        // NSPasteboard while Settings remains open and active, or cancel
+        // cleanly if Settings closes, minimizes, or the session suspends
+        // (even after the sheet has been dismissed).
+        let startEpoch = toast.hostSessionEpoch
+        toast.unregisterWindowScopedTask(id: activeTaskID)
+        exportTask?.cancel()
+        let taskID = UUID()
+        activeTaskID = taskID
+        activeKind = .clipboardCopy
+
+        let task = Task { @MainActor [weak self] in
+            defer {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
+                if let self, self.activeTaskID == taskID {
+                    self.activeKind = nil
+                    self.exportTask = nil
+                }
+            }
+            guard let self,
+                  self.canContinueClipboardCopy(taskID: taskID, startEpoch: startEpoch)
+            else { return }
+
+            let resolvedSnapshot = await self.resolveExportSnapshotOffMain(
+                snapshot,
+                originSheetID: originSheetID,
+                onWarmupSync: onWarmupSync
+            )
+            guard self.canContinueClipboardCopy(taskID: taskID, startEpoch: startEpoch) else { return }
+
+            guard let rendered = Self.renderRetinaCard(using: resolvedSnapshot) else {
+                guard self.canContinueClipboardCopy(taskID: taskID, startEpoch: startEpoch) else { return }
+                HaloLog.settings.error("Failed to render profile card image for clipboard")
+                self.deliverFeedback(
+                    kind: .clipboardCopy,
+                    isError: true,
+                    originSheetID: originSheetID,
+                    errorTitle: NSLocalizedString("Could not export profile card", comment: ""),
+                    errorMessage: NSLocalizedString("Could not render the profile card image.", comment: "")
+                )
+                return
+            }
+
+            guard self.canContinueClipboardCopy(taskID: taskID, startEpoch: startEpoch) else { return }
+            Self.writeRenderedCardToPasteboard(rendered)
+            self.deliverFeedback(
+                kind: .clipboardCopy,
+                isError: false,
+                originSheetID: originSheetID
+            )
+        }
+        exportTask = task
+        toast.registerWindowScopedTask(id: taskID) { [weak self] in
+            task.cancel()
+            if let self, self.activeTaskID == taskID {
+                self.activeKind = nil
+                self.exportTask = nil
+                self.activeTaskID = UUID()
+            }
+        }
+    }
+
+    func saveCardAsPNG(
+        originSheetID: UUID,
+        profileName: String,
+        isWindowOpen: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        makeSnapshot: @MainActor () -> ProfileCardExportSnapshot,
+        onWarmupSync: (@MainActor (ProfileCardExportSyncUpdate) -> Void)?
+    ) {
+        let toast = SettingsToastCenter.shared
+        let effectiveWindowOpen = isWindowOpen && toast.isHostVisible
+        let effectiveMiniaturized = isMiniaturized || toast.isHostMiniaturized
+        let effectiveSuspended = isSystemSuspended || toast.isHostSystemSuspended
+
+        guard ProfileCardExportLifecyclePolicy.canStartExport(
+            activeKind: activeKind,
+            isPresentingSavePanel: isPresentingSavePanel,
+            isWindowOpen: effectiveWindowOpen,
+            isSheetVisible: isSheetMounted(originSheetID),
+            isMiniaturized: effectiveMiniaturized,
+            isSystemSuspended: effectiveSuspended,
+            hasActiveModalWindow: NSApp?.modalWindow != nil
+        ) else { return }
+
+        activeKind = .savePNG
+        let startEpoch = toast.hostSessionEpoch
+
+        let panel = NSSavePanel()
+        panel.title = NSLocalizedString("Save Profile Card", comment: "")
+        panel.allowedContentTypes = [.png]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "\(ProfileTransfer.sanitizedExportBasename(profileName))-halo-card.png"
+
+        let modalResponse: NSApplication.ModalResponse = {
+            isPresentingSavePanel = true
+            defer { isPresentingSavePanel = false }
+            return panel.runModal()
+        }()
+        guard modalResponse == .OK, let url = panel.url else {
+            if exportTask == nil && activeKind == .savePNG {
+                activeKind = nil
+            }
+            return
+        }
+        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: toast.isHostVisible,
+            isTaskCancelled: false,
+            startEpoch: startEpoch,
+            currentEpoch: toast.hostSessionEpoch
+        ) else {
+            if exportTask == nil && activeKind == .savePNG {
+                activeKind = nil
+            }
+            return
+        }
+
+        // Capture an immutable snapshot up front so mid-warmup profile/theme
+        // changes never produce mismatched theme or monogram placeholders.
+        let snapshot = makeSnapshot()
+
+        // Once the user confirms NSSavePanel, let warmup + render + atomic PNG
+        // write finish cleanly while Settings remains open, or cancel cleanly
+        // if Settings closes.
+        toast.unregisterWindowScopedTask(id: activeTaskID)
+        exportTask?.cancel()
+        let taskID = UUID()
+        activeTaskID = taskID
+        activeKind = .savePNG
+
+        let task = Task { @MainActor [weak self] in
+            defer {
+                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
+                if let self, self.activeTaskID == taskID {
+                    self.activeKind = nil
+                    self.exportTask = nil
+                }
+            }
+            guard let self,
+                  self.canContinueSavePNG(taskID: taskID, startEpoch: startEpoch)
+            else { return }
+
+            let resolvedSnapshot = await self.resolveExportSnapshotOffMain(
+                snapshot,
+                originSheetID: originSheetID,
+                onWarmupSync: onWarmupSync
+            )
+            guard self.canContinueSavePNG(taskID: taskID, startEpoch: startEpoch) else { return }
+
+            guard let rendered = Self.renderRetinaCard(using: resolvedSnapshot) else {
+                guard self.canContinueSavePNG(taskID: taskID, startEpoch: startEpoch) else { return }
+                HaloLog.settings.error("Failed to render profile card PNG")
+                self.deliverFeedback(
+                    kind: .savePNG,
+                    isError: true,
+                    originSheetID: originSheetID,
+                    errorTitle: NSLocalizedString("Could not export profile card", comment: ""),
+                    errorMessage: NSLocalizedString("Could not render the profile card image.", comment: "")
+                )
+                return
+            }
+
+            guard self.canContinueSavePNG(taskID: taskID, startEpoch: startEpoch) else { return }
+
+            let pngData = rendered.pngData
+            let worker = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                try pngData.write(to: url, options: .atomic)
+            }
+
+            do {
+                try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                HaloLog.settings.info("Saved profile card PNG")
+                let currentToast = SettingsToastCenter.shared
+                guard ProfileCardModel.shouldApplyExportSideEffect(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: self.activeTaskID == taskID,
+                    isWindowOpen: currentToast.isHostVisible
+                ),
+                SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: self.activeTaskID == taskID,
+                    isWindowOpen: currentToast.isHostVisible,
+                    startEpoch: startEpoch,
+                    currentEpoch: currentToast.hostSessionEpoch
+                ) else { return }
+                self.deliverFeedback(
+                    kind: .savePNG,
+                    isError: false,
+                    originSheetID: originSheetID,
+                    exportedFileName: url.lastPathComponent
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                let currentToast = SettingsToastCenter.shared
+                guard ProfileCardModel.shouldApplyExportSideEffect(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: self.activeTaskID == taskID,
+                    isWindowOpen: currentToast.isHostVisible
+                ),
+                SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
+                    isTaskCancelled: Task.isCancelled,
+                    isMatchingTaskID: self.activeTaskID == taskID,
+                    isWindowOpen: currentToast.isHostVisible,
+                    startEpoch: startEpoch,
+                    currentEpoch: currentToast.hostSessionEpoch
+                ) else { return }
+                let nsError = error as NSError
+                HaloLog.settings.error(
+                    "Failed to save profile card PNG (domain=\(nsError.domain) code=\(nsError.code))"
+                )
+                self.deliverFeedback(
+                    kind: .savePNG,
+                    isError: true,
+                    originSheetID: originSheetID,
+                    errorTitle: NSLocalizedString("Could not export profile card", comment: ""),
+                    errorMessage: error.localizedDescription
+                )
+            }
+        }
+        exportTask = task
+        toast.registerWindowScopedTask(id: taskID) { [weak self] in
+            task.cancel()
+            if let self, self.activeTaskID == taskID {
+                self.activeKind = nil
+                self.exportTask = nil
+                self.activeTaskID = UUID()
+            }
+        }
+    }
+
+    private func canContinueClipboardCopy(taskID: UUID, startEpoch: UInt64) -> Bool {
+        let toast = SettingsToastCenter.shared
+        return ProfileCardModel.shouldApplyClipboardCopySideEffect(
+            isTaskCancelled: Task.isCancelled,
+            isMatchingTaskID: activeTaskID == taskID,
+            isWindowOpen: toast.isHostVisible,
+            isMiniaturized: toast.isHostMiniaturized,
+            isSystemSuspended: toast.isHostSystemSuspended
+        )
+        && SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: toast.isHostVisible,
+            isTaskCancelled: Task.isCancelled,
+            isMatchingTaskID: activeTaskID == taskID,
+            startEpoch: startEpoch,
+            currentEpoch: toast.hostSessionEpoch
+        )
+    }
+
+    private func canContinueSavePNG(taskID: UUID, startEpoch: UInt64) -> Bool {
+        let toast = SettingsToastCenter.shared
+        return ProfileCardModel.shouldApplyExportSideEffect(
+            isTaskCancelled: Task.isCancelled,
+            isMatchingTaskID: activeTaskID == taskID,
+            isWindowOpen: toast.isHostVisible
+        )
+        && SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
+            isWindowOpen: toast.isHostVisible,
+            isTaskCancelled: Task.isCancelled,
+            isMatchingTaskID: activeTaskID == taskID,
+            startEpoch: startEpoch,
+            currentEpoch: toast.hostSessionEpoch
+        )
+    }
+
+    private func resolveExportSnapshotOffMain(
+        _ snapshot: ProfileCardExportSnapshot,
+        originSheetID: UUID,
+        onWarmupSync: (@MainActor (ProfileCardExportSyncUpdate) -> Void)?
+    ) async -> ProfileCardExportSnapshot {
+        var workingSnapshot = snapshot
+        var localExtractedColors = snapshot.fallbackExtractedColors
+        var localResolvedNames = snapshot.fallbackResolvedNames
+        guard !Task.isCancelled else { return workingSnapshot }
+
+        var resolvedRunningDockIDs: [String]? = (workingSnapshot.profile.slotSource == .runningDockApps)
+            ? workingSnapshot.capturedRunningDockIDs
+            : nil
+        let resolvedRunningDockRevision: Int? = (workingSnapshot.profile.slotSource == .runningDockApps)
+            ? workingSnapshot.capturedRunningDockRevision
+            : nil
+
+        if workingSnapshot.profile.slotSource == .runningDockApps,
+           workingSnapshot.needsRunningDockScan || resolvedRunningDockIDs == nil {
+            let scanned = await Self.scanRunningDockBundleIDsOffMain()
+            guard !Task.isCancelled else { return workingSnapshot }
+            resolvedRunningDockIDs = scanned
+            let rebuilt = Self.buildCardData(
+                for: workingSnapshot.profile,
+                runningDockIDs: scanned,
+                fallbackExtractedColors: localExtractedColors,
+                fallbackResolvedNames: localResolvedNames
+            )
+            let rebuiltMissingColorCount = Self.missingColorBundleIDs(
+                for: rebuilt.bundleIDsBySlot,
+                profile: workingSnapshot.profile,
+                fallbackExtractedColors: localExtractedColors
+            ).count
+            let rebuiltMissingNameCount = Self.missingNameBundleIDs(
+                for: rebuilt.bundleIDsBySlot,
+                fallbackResolvedNames: localResolvedNames
+            ).count
+            workingSnapshot = ProfileCardExportSnapshot(
+                profile: workingSnapshot.profile,
+                model: rebuilt.model,
+                bundleIDsBySlot: rebuilt.bundleIDsBySlot,
+                cachedIcons: rebuilt.iconsBySlot,
+                theme: workingSnapshot.theme,
+                capturedRunningDockIDs: scanned,
+                capturedRunningDockRevision: resolvedRunningDockRevision,
+                needsRunningDockScan: false,
+                hadMissingColors: rebuiltMissingColorCount > 0,
+                capturedMissingColorCount: rebuiltMissingColorCount,
+                hadMissingNames: rebuiltMissingNameCount > 0,
+                capturedMissingNameCount: rebuiltMissingNameCount,
+                fallbackExtractedColors: localExtractedColors,
+                fallbackResolvedNames: localResolvedNames
+            )
+            if isSheetMounted(originSheetID) {
+                onWarmupSync?(ProfileCardExportSyncUpdate(
+                    profile: workingSnapshot.profile,
+                    scannedRunningDockIDs: scanned,
+                    scannedRunningDockRevision: resolvedRunningDockRevision,
+                    newlyExtractedColors: [:],
+                    newlyResolvedNames: [:],
+                    rebuiltModel: rebuilt.model,
+                    rebuiltBundleIDsBySlot: rebuilt.bundleIDsBySlot,
+                    rebuiltIconsBySlot: rebuilt.iconsBySlot
+                ))
+            }
+        }
+
+        guard !Task.isCancelled else { return workingSnapshot }
+        let coldIcons = Self.coldBundleIDs(for: workingSnapshot)
+        let missingColors = Self.missingColorBundleIDs(
+            for: workingSnapshot.bundleIDsBySlot,
+            profile: workingSnapshot.profile,
+            fallbackExtractedColors: localExtractedColors
+        )
+        let missingNames = Self.missingNameBundleIDs(
+            for: workingSnapshot.bundleIDsBySlot,
+            fallbackResolvedNames: localResolvedNames
+        )
+        let newlyExtracted: [String: IdentityColor?]
+        let newlyResolvedNames: [String: String]
+        if !coldIcons.isEmpty || !missingColors.isEmpty || !missingNames.isEmpty {
+            let warmed = await Self.warmupIconsColorsAndNamesOffMain(
+                coldIconBundleIDs: coldIcons,
+                missingColorBundleIDs: missingColors,
+                missingNameBundleIDs: missingNames
+            )
+            guard !Task.isCancelled else { return workingSnapshot }
+            newlyExtracted = warmed.colors
+            newlyResolvedNames = warmed.names
+            if !newlyExtracted.isEmpty {
+                for (bundleID, color) in newlyExtracted {
+                    localExtractedColors.updateValue(color, forKey: bundleID)
+                }
+                if let delegate = NSApp.delegate as? AppDelegate {
+                    delegate.seedIdentityColorCache(newlyExtracted)
+                }
+            }
+            if !newlyResolvedNames.isEmpty {
+                if let delegate = NSApp.delegate as? AppDelegate {
+                    delegate.seedNameCache(newlyResolvedNames)
+                } else {
+                    for (rawBundleID, rawName) in newlyResolvedNames {
+                        let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !bundleID.isEmpty, !name.isEmpty, localResolvedNames[bundleID] == nil else { continue }
+                        localResolvedNames[bundleID] = name
+                    }
+                }
+            }
+        } else {
+            newlyExtracted = [:]
+            newlyResolvedNames = [:]
+        }
+
+        guard !Task.isCancelled else { return workingSnapshot }
+        let remainingMissingColors = Self.missingColorBundleIDs(
+            for: workingSnapshot.bundleIDsBySlot,
+            profile: workingSnapshot.profile,
+            fallbackExtractedColors: localExtractedColors
+        )
+        let remainingMissingNames = Self.missingNameBundleIDs(
+            for: workingSnapshot.bundleIDsBySlot,
+            fallbackResolvedNames: localResolvedNames
+        )
+        let colorsWarmedConcurrently = workingSnapshot.hadMissingColors
+            && remainingMissingColors.count < workingSnapshot.capturedMissingColorCount
+        let namesWarmedConcurrently = workingSnapshot.hadMissingNames
+            && remainingMissingNames.count < workingSnapshot.capturedMissingNameCount
+        if !newlyExtracted.isEmpty
+            || !newlyResolvedNames.isEmpty
+            || colorsWarmedConcurrently
+            || namesWarmedConcurrently {
+            let rebuilt = Self.buildCardData(
+                for: workingSnapshot.profile,
+                runningDockIDs: resolvedRunningDockIDs,
+                fallbackExtractedColors: localExtractedColors,
+                fallbackResolvedNames: localResolvedNames
+            )
+            workingSnapshot = ProfileCardExportSnapshot(
+                profile: workingSnapshot.profile,
+                model: rebuilt.model,
+                bundleIDsBySlot: rebuilt.bundleIDsBySlot,
+                cachedIcons: rebuilt.iconsBySlot,
+                theme: workingSnapshot.theme,
+                capturedRunningDockIDs: resolvedRunningDockIDs,
+                capturedRunningDockRevision: resolvedRunningDockRevision,
+                needsRunningDockScan: false,
+                hadMissingColors: !remainingMissingColors.isEmpty,
+                capturedMissingColorCount: remainingMissingColors.count,
+                hadMissingNames: !remainingMissingNames.isEmpty,
+                capturedMissingNameCount: remainingMissingNames.count,
+                fallbackExtractedColors: localExtractedColors,
+                fallbackResolvedNames: localResolvedNames
+            )
+            if isSheetMounted(originSheetID) {
+                onWarmupSync?(ProfileCardExportSyncUpdate(
+                    profile: workingSnapshot.profile,
+                    scannedRunningDockIDs: nil,
+                    scannedRunningDockRevision: nil,
+                    newlyExtractedColors: newlyExtracted,
+                    newlyResolvedNames: newlyResolvedNames,
+                    rebuiltModel: rebuilt.model,
+                    rebuiltBundleIDsBySlot: rebuilt.bundleIDsBySlot,
+                    rebuiltIconsBySlot: rebuilt.iconsBySlot
+                ))
+            }
+        }
+        return workingSnapshot
+    }
+
+    private func deliverFeedback(
+        kind: ProfileCardExportKind,
+        isError: Bool,
+        originSheetID: UUID,
+        exportedFileName: String? = nil,
+        errorTitle: String? = nil,
+        errorMessage: String? = nil
+    ) {
+        let toast = SettingsToastCenter.shared
+        let route = ProfileCardExportLifecyclePolicy.feedbackDelivery(
+            isError: isError,
+            isOriginSheetStillMounted: isSheetMounted(originSheetID),
+            isAnySheetVisible: isAnySheetVisible,
+            isWindowOpen: toast.isHostVisible,
+            isPresentingSavePanel: isPresentingSavePanel,
+            hasActiveModalWindow: NSApp?.modalWindow != nil,
+            isMiniaturized: toast.isHostMiniaturized,
+            isSystemSuspended: toast.isHostSystemSuspended
+        )
+        switch route {
+        case .drop:
+            return
+        case .inSheetConfirmation:
+            confirmationNonce &+= 1
+            confirmationEvent = ConfirmationEvent(
+                nonce: confirmationNonce,
+                kind: kind,
+                sheetID: originSheetID
+            )
+        case .settingsToast:
+            if isError {
+                let title = errorTitle ?? ""
+                let message = errorMessage ?? ""
+                toast.show(
+                    title.isEmpty ? message : title,
+                    systemImage: "exclamationmark.triangle.fill",
+                    tone: .warning,
+                    duration: 3.5
+                )
+            } else {
+                let message: String
+                switch kind {
+                case .clipboardCopy:
+                    message = NSLocalizedString("Copied", comment: "")
+                case .savePNG:
+                    if let exportedFileName {
+                        message = String(
+                            format: NSLocalizedString(
+                                "Exported “%@”.",
+                                comment: "Toast shown after exporting a .haloprofile file"
+                            ),
+                            exportedFileName
+                        )
+                    } else {
+                        message = NSLocalizedString("Saved", comment: "")
+                    }
+                }
+                toast.show(
+                    message,
+                    systemImage: "checkmark.circle.fill",
+                    tone: .success,
+                    duration: 3.5
+                )
+            }
+        case .modalAlert:
+            let alert = NSAlert()
+            alert.messageText = errorTitle ?? NSLocalizedString("Could not export profile card", comment: "")
+            alert.informativeText = errorMessage ?? ""
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+            alert.runModal()
+        }
+    }
+}
 
 // MARK: - Shareable Profile Card Sheet
 
@@ -14,6 +931,7 @@ struct ProfileCardSheet: View {
     var isWindowOpen: Bool = true
     var isWindowMiniaturized: Bool = false
     var isSystemSuspended: Bool = false
+    @ObservedObject private var exportCoordinator = ProfileCardExportCoordinator.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -25,20 +943,7 @@ struct ProfileCardSheet: View {
         let isPaused: Bool
     }
 
-    private struct ExportSnapshot {
-        let profile: BindingProfile
-        let model: ProfileCardModel
-        let bundleIDsBySlot: [Int: String]
-        let cachedIcons: [Int: NSImage]
-        let theme: ProfileCardTheme
-        let capturedRunningDockIDs: [String]?
-        let capturedRunningDockRevision: Int?
-        let hadMissingColors: Bool
-        let capturedMissingColorCount: Int
-        let hadMissingNames: Bool
-        let capturedMissingNameCount: Int
-    }
-
+    @State private var sheetID = UUID()
     @State private var theme: ProfileCardTheme
     @State private var cardModel: ProfileCardModel?
     @State private var slotBundleIDs: [Int: String] = [:]
@@ -50,21 +955,12 @@ struct ProfileCardSheet: View {
     @State private var scannedRunningDockRevision: Int? = nil
     @State private var copiedFeedback = false
     @State private var copiedResetTask: Task<Void, Never>?
-    @State private var isCopying = false
-    @State private var copyTask: Task<Void, Never>?
-    @State private var copyTaskID = UUID()
     @State private var savedFeedback = false
     @State private var savedResetTask: Task<Void, Never>?
-    @State private var isSaving = false
-    @State private var saveTask: Task<Void, Never>?
-    @State private var saveTaskID = UUID()
-    @State private var isPresentingSavePanel = false
     @State private var isSheetVisible = true
     @State private var isHostWindowOpen = true
     @State private var needsSnapshotRefreshOnResume = false
     @State private var inFlightWarmupCount = 0
-
-    private var isExportBusy: Bool { isCopying || isSaving }
 
     private var isWindowCurrentlyOpen: Bool {
         isWindowOpen && isHostWindowOpen && SettingsToastCenter.shared.isHostVisible
@@ -82,29 +978,35 @@ struct ProfileCardSheet: View {
         isWindowMiniaturized || isSystemSuspended
     }
 
-    private var canDismissProfileCardSheet: Bool {
-        ProfileCardModel.canDismissSheet(isPresentingSavePanel: isPresentingSavePanel)
+    private var canDismissSheet: Bool {
+        ProfileCardModel.canDismissSheet(isPresentingSavePanel: exportCoordinator.isPresentingSavePanel)
+    }
+
+    private var canSwitchStyle: Bool {
+        ProfileCardModel.canMutatePreviewOptions(isPresentingSavePanel: exportCoordinator.isPresentingSavePanel)
     }
 
     private var canInitiateCopyForUI: Bool {
-        ProfileCardModel.canInitiateClipboardCopy(
+        ProfileCardExportLifecyclePolicy.canStartExport(
+            activeKind: exportCoordinator.activeKind,
+            isPresentingSavePanel: exportCoordinator.isPresentingSavePanel,
             isWindowOpen: isWindowOpen,
             isSheetVisible: isSheetVisible,
             isMiniaturized: isWindowMiniaturized,
             isSystemSuspended: isSystemSuspended,
-            isExportBusy: isExportBusy || isPresentingSavePanel
+            hasActiveModalWindow: false
         )
     }
 
     private var canInitiateSaveForUI: Bool {
-        ProfileCardModel.canInitiateSavePNG(
+        ProfileCardExportLifecyclePolicy.canStartExport(
+            activeKind: exportCoordinator.activeKind,
+            isPresentingSavePanel: exportCoordinator.isPresentingSavePanel,
             isWindowOpen: isWindowOpen,
             isSheetVisible: isSheetVisible,
             isMiniaturized: isWindowMiniaturized,
             isSystemSuspended: isSystemSuspended,
-            hasActiveModalWindow: false,
-            isPresentingSavePanel: isPresentingSavePanel,
-            isExportBusy: isExportBusy
+            hasActiveModalWindow: false
         )
     }
 
@@ -183,7 +1085,7 @@ struct ProfileCardSheet: View {
                 .labelsHidden()
                 .pickerStyle(.segmented)
                 .frame(width: 148)
-                .disabled(!ProfileCardModel.canMutatePreviewOptions(isPresentingSavePanel: isPresentingSavePanel))
+                .disabled(!canSwitchStyle)
             }
 
             Divider()
@@ -200,12 +1102,12 @@ struct ProfileCardSheet: View {
             } trailing: {
                 HStack(spacing: 8) {
                     Button("Done") {
-                        guard canDismissProfileCardSheet else { return }
+                        guard canDismissSheet else { return }
                         dismiss()
                     }
                     .compatGlassButtonStyle()
-                    .disabled(!canDismissProfileCardSheet)
-                    .keyboardShortcut(canDismissProfileCardSheet ? .cancelAction : nil)
+                    .disabled(!canDismissSheet)
+                    .keyboardShortcut(canDismissSheet ? .cancelAction : nil)
 
                     Button {
                         copyCardToClipboard()
@@ -243,14 +1145,24 @@ struct ProfileCardSheet: View {
             }
         }
         .frame(width: previewWidth + 36)
-        .interactiveDismissDisabled(!canDismissProfileCardSheet)
+        .interactiveDismissDisabled(!canDismissSheet)
         .onAppear {
             isSheetVisible = true
             isHostWindowOpen = isWindowOpen
+            exportCoordinator.sheetDidAppear(id: sheetID)
             if isWindowOpen && !isWindowPaused {
                 rebuildCardSnapshot()
             } else if isWindowOpen && isWindowPaused {
                 needsSnapshotRefreshOnResume = true
+            }
+        }
+        .compatOnChange(of: exportCoordinator.confirmationEvent) { event in
+            guard let event, event.sheetID == sheetID else { return }
+            switch event.kind {
+            case .clipboardCopy:
+                showCopiedConfirmation()
+            case .savePNG:
+                showSavedConfirmation()
             }
         }
         .compatOnChange(of: isWindowOpen) { open in
@@ -260,12 +1172,19 @@ struct ProfileCardSheet: View {
                 isWindowOpen: open
             ) {
                 needsSnapshotRefreshOnResume = false
-                cancelInFlightExports()
+                exportCoordinator.cancelActiveExport()
+                copiedResetTask?.cancel()
+                copiedResetTask = nil
+                savedResetTask?.cancel()
+                savedResetTask = nil
             }
         }
         .compatOnChange(of: isWindowPaused) { paused in
             if paused {
-                cancelInFlightClipboardCopy()
+                exportCoordinator.handleHostPauseChange(
+                    isMiniaturized: isWindowCurrentlyMiniaturized,
+                    isSystemSuspended: isWindowCurrentlySystemSuspended
+                )
                 if isSheetVisible && isWindowOpen && inFlightWarmupCount > 0 {
                     needsSnapshotRefreshOnResume = true
                 }
@@ -326,6 +1245,7 @@ struct ProfileCardSheet: View {
         }
         .onDisappear {
             isSheetVisible = false
+            exportCoordinator.sheetDidDisappear(id: sheetID)
             needsSnapshotRefreshOnResume = false
             inFlightWarmupCount = 0
             isHostWindowOpen = SettingsToastCenter.shared.isHostVisible
@@ -336,7 +1256,7 @@ struct ProfileCardSheet: View {
             if SettingsWindowVisibilityPolicy.shouldCancelExportOnSheetDisappear(
                 isWindowOpen: isWindowCurrentlyOpen
             ) {
-                cancelInFlightExports()
+                exportCoordinator.cancelActiveExport()
             }
         }
     }
@@ -369,71 +1289,15 @@ struct ProfileCardSheet: View {
         .accessibilityLabel(Text("Profile Card Preview"))
     }
 
-    // MARK: - Snapshot & Export
-
-    private func buildCardData(
-        for source: BindingProfile,
-        runningDockIDs: [String]?
-    ) -> (model: ProfileCardModel, bundleIDsBySlot: [Int: String], iconsBySlot: [Int: NSImage]) {
-        let tagline = NSLocalizedString("Halo · Radial Launcher for macOS", comment: "")
-
-        if let delegate = NSApp.delegate as? AppDelegate {
-            let snapshot = delegate.wheelSnapshot(
-                profile: source,
-                runningDockBundleIDs: source.slotSource == .runningDockApps ? (runningDockIDs ?? []) : nil,
-                cachedColorsOnly: true
-            )
-            var iconsBySlot: [Int: NSImage] = [:]
-            var bundleIDsBySlot: [Int: String] = [:]
-            for (position, slot) in snapshot.slots.enumerated() {
-                guard let bundleID = slot.app?.bundleID else { continue }
-                bundleIDsBySlot[position] = bundleID
-                if let icon = AppIconResolver.cachedIcon(for: bundleID) {
-                    iconsBySlot[position] = icon
-                }
-            }
-            let built = ProfileCardModel.build(
-                profile: source,
-                snapshot: snapshot,
-                footerTagline: tagline
-            )
-            return (built, bundleIDsBySlot, iconsBySlot)
-        }
-
-        var iconsBySlot: [Int: NSImage] = [:]
-        var bundleIDsBySlot: [Int: String] = [:]
-
-        let clampedCount = max(4, min(12, source.slotCount))
-        for index in 0..<clampedCount {
-            guard index < source.pinnedBundleIDs.count,
-                  let raw = source.pinnedBundleIDs[index]
-            else { continue }
-            let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty else { continue }
-            bundleIDsBySlot[index] = bundleID
-            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
-                iconsBySlot[index] = icon
-            }
-        }
-
-        let localColors = extractedColors
-        let localNames = fallbackResolvedNames
-        let built = ProfileCardModel.build(
-            profile: source,
-            displayNameForBundleID: { bundleID in
-                localNames[bundleID] ?? bundleID
-            },
-            extractedColorForBundleID: { bundleID in
-                localColors[bundleID] ?? nil
-            },
-            footerTagline: tagline
-        )
-
-        return (built, bundleIDsBySlot, iconsBySlot)
-    }
+    // MARK: - Snapshot & Warmup
 
     private func rebuildCardSnapshot() {
-        let built = buildCardData(for: currentProfile, runningDockIDs: cachedRunningDockIDs)
+        let built = ProfileCardExportCoordinator.buildCardData(
+            for: currentProfile,
+            runningDockIDs: cachedRunningDockIDs,
+            fallbackExtractedColors: extractedColors,
+            fallbackResolvedNames: fallbackResolvedNames
+        )
         slotBundleIDs = built.bundleIDsBySlot
         slotIcons = built.iconsBySlot
         cardModel = built.model
@@ -463,106 +1327,35 @@ struct ProfileCardSheet: View {
         }
     }
 
-    private func missingColorBundleIDs(
-        for bundleIDsBySlot: [Int: String],
-        profile: BindingProfile
-    ) -> [String] {
-        let delegate = NSApp.delegate as? AppDelegate
-        var seen = Set<String>()
-        var missing: [String] = []
-        for (_, bundleID) in bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
-            guard profile.identityOverrides[bundleID] == nil,
-                  extractedColors[bundleID] == nil,
-                  delegate?.hasCachedIdentityColor(for: bundleID) != true,
-                  seen.insert(bundleID).inserted
-            else { continue }
-            missing.append(bundleID)
-        }
-        return missing
-    }
-
-    private func missingNameBundleIDs(
-        for bundleIDsBySlot: [Int: String]
-    ) -> [String] {
-        let delegate = NSApp.delegate as? AppDelegate
-        var seen = Set<String>()
-        var missing: [String] = []
-        for (_, rawBundleID) in bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
-            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty else { continue }
-            if let delegate {
-                guard !delegate.hasCachedName(for: bundleID) else { continue }
-            } else {
-                guard fallbackResolvedNames[bundleID] == nil else { continue }
+    private func applyExportSyncUpdate(_ update: ProfileCardExportSyncUpdate) {
+        guard isSheetVisible else { return }
+        if !update.newlyExtractedColors.isEmpty {
+            for (bundleID, color) in update.newlyExtractedColors {
+                extractedColors.updateValue(color, forKey: bundleID)
             }
-            guard seen.insert(bundleID).inserted else { continue }
-            missing.append(bundleID)
         }
-        return missing
-    }
-
-    private static func scanRunningDockBundleIDsOffMain() async -> [String] {
-        let worker = Task.detached(priority: .userInitiated) { () -> [String] in
-            guard !Task.isCancelled else { return [] }
-            return AppDelegate.orderedRunningDockBundleIDs()
-        }
-        return await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
-    }
-
-    private static func warmupIconsColorsAndNamesOffMain(
-        coldIconBundleIDs: [String],
-        missingColorBundleIDs: [String],
-        missingNameBundleIDs: [String]
-    ) async -> (colors: [String: IdentityColor?], names: [String: String]) {
-        guard !coldIconBundleIDs.isEmpty
-            || !missingColorBundleIDs.isEmpty
-            || !missingNameBundleIDs.isEmpty
-        else { return ([:], [:]) }
-        let worker = Task.detached(priority: .userInitiated) { () -> (colors: [String: IdentityColor?], names: [String: String]) in
-            var extracted: [String: IdentityColor?] = [:]
-            if !missingColorBundleIDs.isEmpty {
-                let extractor = DominantColorExtractor()
-                extracted.reserveCapacity(missingColorBundleIDs.count)
-                for bundleID in missingColorBundleIDs {
-                    if Task.isCancelled { return (extracted, [:]) }
-                    guard let cg = AppIconResolver.cachedCGIcon(for: bundleID)
-                        ?? AppIconResolver.cgIcon(for: bundleID)
-                    else { continue }
-                    extracted.updateValue(extractor.extract(from: cg), forKey: bundleID)
-                }
+        if !update.newlyResolvedNames.isEmpty {
+            for (rawBundleID, rawName) in update.newlyResolvedNames {
+                let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !bundleID.isEmpty, !name.isEmpty, fallbackResolvedNames[bundleID] == nil else { continue }
+                fallbackResolvedNames[bundleID] = name
             }
-            var resolvedNames: [String: String] = [:]
-            if !missingNameBundleIDs.isEmpty {
-                resolvedNames.reserveCapacity(missingNameBundleIDs.count)
-                for bundleID in missingNameBundleIDs {
-                    if Task.isCancelled { return (extracted, resolvedNames) }
-                    guard let url = AppIconResolver.applicationURL(for: bundleID) else { continue }
-                    let localizedName = AppIconResolver.localizedAppName(for: url)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !localizedName.isEmpty {
-                        resolvedNames[bundleID] = localizedName
-                    }
-                }
-            }
-            for bundleID in coldIconBundleIDs {
-                if Task.isCancelled { return (extracted, resolvedNames) }
-                // `cgIcon` already populated the `NSImage` cache on a cold miss;
-                // only prefetch entries still missing from `cachedIcon` (e.g.,
-                // slots with warm `cgCache` or explicit colour overrides).
-                if AppIconResolver.cachedIcon(for: bundleID) == nil {
-                    AppIconResolver.prefetchIcon(bundleID: bundleID)
-                }
-            }
-            return (extracted, resolvedNames)
         }
-        return await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
+        if let scanned = update.scannedRunningDockIDs,
+           currentProfile.id == update.profile.id,
+           currentProfile.slotSource == .runningDockApps,
+           update.scannedRunningDockRevision == nil || update.scannedRunningDockRevision == runningDockRevision {
+            cachedRunningDockIDs = scanned
+            scannedRunningDockRevision = runningDockRevision
+        }
+        if currentProfile == update.profile,
+           let rebuiltModel = update.rebuiltModel,
+           let rebuiltBundleIDs = update.rebuiltBundleIDsBySlot,
+           let rebuiltIcons = update.rebuiltIconsBySlot {
+            slotBundleIDs = rebuiltBundleIDs
+            slotIcons = rebuiltIcons
+            cardModel = rebuiltModel
         }
     }
 
@@ -570,7 +1363,7 @@ struct ProfileCardSheet: View {
         guard isSheetVisible && isWindowOpen && !isWindowPaused else { return }
         if needsRunningDockScan {
             let targetRevision = runningDockRevision
-            let scanned = await Self.scanRunningDockBundleIDsOffMain()
+            let scanned = await ProfileCardExportCoordinator.scanRunningDockBundleIDsOffMain()
             guard !Task.isCancelled, isSheetVisible, isWindowOpen, !isWindowPaused else { return }
             guard runningDockRevision == targetRevision,
                   currentProfile.slotSource == .runningDockApps
@@ -591,14 +1384,18 @@ struct ProfileCardSheet: View {
                 coldBundleIDs.append(bundleID)
             }
         }
-        let missingColors = missingColorBundleIDs(
+        let missingColors = ProfileCardExportCoordinator.missingColorBundleIDs(
             for: bundleIDsBySlot,
-            profile: currentProfile
+            profile: currentProfile,
+            fallbackExtractedColors: extractedColors
         )
-        let missingNames = missingNameBundleIDs(for: bundleIDsBySlot)
+        let missingNames = ProfileCardExportCoordinator.missingNameBundleIDs(
+            for: bundleIDsBySlot,
+            fallbackResolvedNames: fallbackResolvedNames
+        )
         guard !coldBundleIDs.isEmpty || !missingColors.isEmpty || !missingNames.isEmpty else { return }
 
-        let warmed = await Self.warmupIconsColorsAndNamesOffMain(
+        let warmed = await ProfileCardExportCoordinator.warmupIconsColorsAndNamesOffMain(
             coldIconBundleIDs: coldBundleIDs,
             missingColorBundleIDs: missingColors,
             missingNameBundleIDs: missingNames
@@ -638,7 +1435,7 @@ struct ProfileCardSheet: View {
         )
     }
 
-    private func makeExportSnapshot() -> ExportSnapshot {
+    private func makeExportSnapshot() -> ProfileCardExportSnapshot {
         if cardModel == nil {
             rebuildCardSnapshot()
         }
@@ -656,14 +1453,18 @@ struct ProfileCardSheet: View {
             ? cachedRunningDockIDs
             : nil
         let capturedRunningDockRevision = currentProfile.slotSource == .runningDockApps
-            ? scannedRunningDockRevision
+            ? runningDockRevision
             : nil
-        let missingColorCount = missingColorBundleIDs(
+        let missingColorCount = ProfileCardExportCoordinator.missingColorBundleIDs(
             for: slotBundleIDs,
-            profile: currentProfile
+            profile: currentProfile,
+            fallbackExtractedColors: extractedColors
         ).count
-        let missingNameCount = missingNameBundleIDs(for: slotBundleIDs).count
-        return ExportSnapshot(
+        let missingNameCount = ProfileCardExportCoordinator.missingNameBundleIDs(
+            for: slotBundleIDs,
+            fallbackResolvedNames: fallbackResolvedNames
+        ).count
+        return ProfileCardExportSnapshot(
             profile: currentProfile,
             model: model,
             bundleIDsBySlot: slotBundleIDs,
@@ -671,372 +1472,44 @@ struct ProfileCardSheet: View {
             theme: theme,
             capturedRunningDockIDs: capturedRunningDockIDs,
             capturedRunningDockRevision: capturedRunningDockRevision,
+            needsRunningDockScan: needsRunningDockScan,
             hadMissingColors: missingColorCount > 0,
             capturedMissingColorCount: missingColorCount,
             hadMissingNames: missingNameCount > 0,
-            capturedMissingNameCount: missingNameCount
+            capturedMissingNameCount: missingNameCount,
+            fallbackExtractedColors: extractedColors,
+            fallbackResolvedNames: fallbackResolvedNames
         )
     }
 
-    private func coldBundleIDs(for snapshot: ExportSnapshot) -> [String] {
-        var seen = Set<String>()
-        var cold: [String] = []
-        for (position, bundleID) in snapshot.bundleIDsBySlot.sorted(by: { $0.key < $1.key }) {
-            if snapshot.cachedIcons[position] == nil,
-               AppIconResolver.cachedIcon(for: bundleID) == nil,
-               seen.insert(bundleID).inserted {
-                cold.append(bundleID)
-            }
-        }
-        return cold
-    }
-
-    private func cancelInFlightClipboardCopy() {
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: copyTaskID)
-        copyTask?.cancel()
-        copyTask = nil
-        copyTaskID = UUID()
-        isCopying = false
-    }
-
-    private func cancelInFlightExports() {
-        cancelInFlightClipboardCopy()
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: saveTaskID)
-        saveTask?.cancel()
-        saveTask = nil
-        saveTaskID = UUID()
-        isSaving = false
-        copiedResetTask?.cancel()
-        copiedResetTask = nil
-        savedResetTask?.cancel()
-        savedResetTask = nil
-    }
-
-    private func resolveExportSnapshotOffMain(_ snapshot: ExportSnapshot) async -> ExportSnapshot {
-        var workingSnapshot = snapshot
-        guard !Task.isCancelled else { return workingSnapshot }
-        var resolvedRunningDockIDs: [String]? = (workingSnapshot.profile.slotSource == .runningDockApps)
-            ? cachedRunningDockIDs
-            : nil
-        var resolvedRunningDockRevision: Int? = (workingSnapshot.profile.slotSource == .runningDockApps)
-            ? scannedRunningDockRevision
-            : nil
-        if workingSnapshot.profile.slotSource == .runningDockApps {
-            if resolvedRunningDockIDs == nil || resolvedRunningDockRevision != runningDockRevision {
-                let targetRevision = runningDockRevision
-                let scanned = await Self.scanRunningDockBundleIDsOffMain()
-                guard !Task.isCancelled else { return workingSnapshot }
-                resolvedRunningDockIDs = scanned
-                resolvedRunningDockRevision = targetRevision
-                let rebuilt = buildCardData(for: workingSnapshot.profile, runningDockIDs: scanned)
-                let rebuiltMissingColorCount = missingColorBundleIDs(
-                    for: rebuilt.bundleIDsBySlot,
-                    profile: workingSnapshot.profile
-                ).count
-                let rebuiltMissingNameCount = missingNameBundleIDs(for: rebuilt.bundleIDsBySlot).count
-                workingSnapshot = ExportSnapshot(
-                    profile: workingSnapshot.profile,
-                    model: rebuilt.model,
-                    bundleIDsBySlot: rebuilt.bundleIDsBySlot,
-                    cachedIcons: rebuilt.iconsBySlot,
-                    theme: workingSnapshot.theme,
-                    capturedRunningDockIDs: scanned,
-                    capturedRunningDockRevision: targetRevision,
-                    hadMissingColors: rebuiltMissingColorCount > 0,
-                    capturedMissingColorCount: rebuiltMissingColorCount,
-                    hadMissingNames: rebuiltMissingNameCount > 0,
-                    capturedMissingNameCount: rebuiltMissingNameCount
-                )
-                if runningDockRevision == targetRevision,
-                   currentProfile.id == workingSnapshot.profile.id,
-                   currentProfile.slotSource == .runningDockApps {
-                    cachedRunningDockIDs = scanned
-                    scannedRunningDockRevision = targetRevision
-                    if isSheetVisible, currentProfile == workingSnapshot.profile {
-                        slotBundleIDs = rebuilt.bundleIDsBySlot
-                        slotIcons = rebuilt.iconsBySlot
-                        cardModel = rebuilt.model
-                    }
-                }
-            } else if resolvedRunningDockIDs != workingSnapshot.capturedRunningDockIDs
-                || resolvedRunningDockRevision != workingSnapshot.capturedRunningDockRevision {
-                // `.task` finished scanning running Dock apps between `makeExportSnapshot()`
-                // and `resolveExportSnapshotOffMain(_:)`; rebuild `workingSnapshot` from the
-                // fresh cache so the exported card includes all live Dock apps.
-                let rebuilt = buildCardData(
-                    for: workingSnapshot.profile,
-                    runningDockIDs: resolvedRunningDockIDs
-                )
-                let rebuiltMissingColorCount = missingColorBundleIDs(
-                    for: rebuilt.bundleIDsBySlot,
-                    profile: workingSnapshot.profile
-                ).count
-                let rebuiltMissingNameCount = missingNameBundleIDs(for: rebuilt.bundleIDsBySlot).count
-                workingSnapshot = ExportSnapshot(
-                    profile: workingSnapshot.profile,
-                    model: rebuilt.model,
-                    bundleIDsBySlot: rebuilt.bundleIDsBySlot,
-                    cachedIcons: rebuilt.iconsBySlot,
-                    theme: workingSnapshot.theme,
-                    capturedRunningDockIDs: resolvedRunningDockIDs,
-                    capturedRunningDockRevision: resolvedRunningDockRevision,
-                    hadMissingColors: rebuiltMissingColorCount > 0,
-                    capturedMissingColorCount: rebuiltMissingColorCount,
-                    hadMissingNames: rebuiltMissingNameCount > 0,
-                    capturedMissingNameCount: rebuiltMissingNameCount
-                )
-            }
-        }
-
-        guard !Task.isCancelled else { return workingSnapshot }
-        let coldIcons = coldBundleIDs(for: workingSnapshot)
-        let missingColors = missingColorBundleIDs(
-            for: workingSnapshot.bundleIDsBySlot,
-            profile: workingSnapshot.profile
-        )
-        let missingNames = missingNameBundleIDs(for: workingSnapshot.bundleIDsBySlot)
-        let newlyExtracted: [String: IdentityColor?]
-        let newlyResolvedNames: [String: String]
-        if !coldIcons.isEmpty || !missingColors.isEmpty || !missingNames.isEmpty {
-            let warmed = await Self.warmupIconsColorsAndNamesOffMain(
-                coldIconBundleIDs: coldIcons,
-                missingColorBundleIDs: missingColors,
-                missingNameBundleIDs: missingNames
-            )
-            guard !Task.isCancelled else { return workingSnapshot }
-            newlyExtracted = warmed.colors
-            newlyResolvedNames = warmed.names
-            if !newlyExtracted.isEmpty {
-                applyExtractedColors(newlyExtracted)
-            }
-            if !newlyResolvedNames.isEmpty {
-                applyResolvedNames(newlyResolvedNames)
-            }
-        } else {
-            newlyExtracted = [:]
-            newlyResolvedNames = [:]
-        }
-
-        guard !Task.isCancelled else { return workingSnapshot }
-        let remainingMissingColors = missingColorBundleIDs(
-            for: workingSnapshot.bundleIDsBySlot,
-            profile: workingSnapshot.profile
-        )
-        let remainingMissingNames = missingNameBundleIDs(for: workingSnapshot.bundleIDsBySlot)
-        let colorsWarmedConcurrently = workingSnapshot.hadMissingColors
-            && remainingMissingColors.count < workingSnapshot.capturedMissingColorCount
-        let namesWarmedConcurrently = workingSnapshot.hadMissingNames
-            && remainingMissingNames.count < workingSnapshot.capturedMissingNameCount
-        if !newlyExtracted.isEmpty
-            || !newlyResolvedNames.isEmpty
-            || colorsWarmedConcurrently
-            || namesWarmedConcurrently {
-            let rebuilt = buildCardData(
-                for: workingSnapshot.profile,
-                runningDockIDs: resolvedRunningDockIDs
-            )
-            workingSnapshot = ExportSnapshot(
-                profile: workingSnapshot.profile,
-                model: rebuilt.model,
-                bundleIDsBySlot: rebuilt.bundleIDsBySlot,
-                cachedIcons: rebuilt.iconsBySlot,
-                theme: workingSnapshot.theme,
-                capturedRunningDockIDs: resolvedRunningDockIDs,
-                capturedRunningDockRevision: resolvedRunningDockRevision,
-                hadMissingColors: !remainingMissingColors.isEmpty,
-                capturedMissingColorCount: remainingMissingColors.count,
-                hadMissingNames: !remainingMissingNames.isEmpty,
-                capturedMissingNameCount: remainingMissingNames.count
-            )
-            if isSheetVisible,
-               currentProfile == workingSnapshot.profile,
-               !needsRunningDockScan {
-                slotBundleIDs = rebuilt.bundleIDsBySlot
-                slotIcons = rebuilt.iconsBySlot
-                cardModel = rebuilt.model
-            }
-        }
-        return workingSnapshot
-    }
-
-    private func renderRetinaCard(using snapshot: ExportSnapshot) -> (image: NSImage, pngData: Data)? {
-        var resolvedIcons = snapshot.cachedIcons
-        for (position, bundleID) in snapshot.bundleIDsBySlot where resolvedIcons[position] == nil {
-            if let icon = AppIconResolver.cachedIcon(for: bundleID) {
-                resolvedIcons[position] = icon
-            }
-        }
-        if isSheetVisible,
-           slotBundleIDs == snapshot.bundleIDsBySlot,
-           resolvedIcons.count > slotIcons.count {
-            slotIcons = resolvedIcons
-        }
-        let canvas = ProfileCardCanvas(
-            model: snapshot.model,
-            slotIcons: resolvedIcons,
-            theme: snapshot.theme
-        )
-        let renderer = ImageRenderer(content: canvas)
-        renderer.proposedSize = ProposedViewSize(ProfileCardCanvas.cardSize)
-        renderer.scale = 2.0
-
-        guard let cgImage = renderer.cgImage else { return nil }
-        let bitmap = NSBitmapImageRep(cgImage: cgImage)
-        bitmap.size = ProfileCardCanvas.cardSize
-        guard let pngData = bitmap.representation(using: .png, properties: [:]) else {
-            return nil
-        }
-        let image = NSImage(size: ProfileCardCanvas.cardSize)
-        image.addRepresentation(bitmap)
-        return (image, pngData)
-    }
-
-    private func writeRenderedCardToPasteboard(_ rendered: (image: NSImage, pngData: Data)) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        let item = NSPasteboardItem()
-        item.setData(rendered.pngData, forType: .png)
-        if let tiffData = rendered.image.tiffRepresentation {
-            item.setData(tiffData, forType: .tiff)
-        }
-        pasteboard.writeObjects([item])
-        HaloLog.settings.info("Copied profile card image to clipboard (\(rendered.pngData.count) bytes)")
-    }
+    // MARK: - Coordinated Export Actions
 
     private func copyCardToClipboard() {
-        guard ProfileCardModel.canInitiateClipboardCopy(
-            isWindowOpen: isWindowCurrentlyOpen,
-            isSheetVisible: isSheetVisible,
-            isMiniaturized: isWindowCurrentlyMiniaturized,
-            isSystemSuspended: isWindowCurrentlySystemSuspended,
-            isExportBusy: isExportBusy || isPresentingSavePanel
-        ) else { return }
         let snapshot = makeExportSnapshot()
-        let needsRunningScan = needsRunningDockScan
-        let cold = coldBundleIDs(for: snapshot)
-        let missingColors = missingColorBundleIDs(
-            for: snapshot.bundleIDsBySlot,
-            profile: snapshot.profile
+        exportCoordinator.copyCardToClipboard(
+            originSheetID: sheetID,
+            snapshot: snapshot,
+            isWindowOpen: isWindowOpen && isHostWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            onWarmupSync: { update in
+                applyExportSyncUpdate(update)
+            }
         )
-        let missingNames = missingNameBundleIDs(for: snapshot.bundleIDsBySlot)
+    }
 
-        // Fast path: all slot icons, running apps, OKLCH colors, and display
-        // names are warm — render and copy synchronously so rapid ⌘C → Esc
-        // never drops the clipboard write.
-        if !needsRunningScan && cold.isEmpty && missingColors.isEmpty && missingNames.isEmpty {
-            guard let rendered = renderRetinaCard(using: snapshot) else {
-                HaloLog.settings.error("Failed to render profile card image for clipboard")
-                presentErrorAlert(
-                    title: NSLocalizedString("Could not export profile card", comment: ""),
-                    message: NSLocalizedString("Could not render the profile card image.", comment: "")
-                )
-                return
+    private func saveCardAsPNG() {
+        exportCoordinator.saveCardAsPNG(
+            originSheetID: sheetID,
+            profileName: currentProfile.name,
+            isWindowOpen: isWindowOpen && isHostWindowOpen,
+            isMiniaturized: isWindowMiniaturized,
+            isSystemSuspended: isSystemSuspended,
+            makeSnapshot: { makeExportSnapshot() },
+            onWarmupSync: { update in
+                applyExportSyncUpdate(update)
             }
-            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
-                isTaskCancelled: false,
-                isMatchingTaskID: true,
-                isWindowOpen: isWindowCurrentlyOpen,
-                isMiniaturized: isWindowCurrentlyMiniaturized,
-                isSystemSuspended: isWindowCurrentlySystemSuspended
-            ) else { return }
-            writeRenderedCardToPasteboard(rendered)
-            if isWindowCurrentlyOpen && isSheetVisible {
-                showCopiedConfirmation()
-            }
-            return
-        }
-
-        // Slow path: warm running Dock apps, cold icons, and missing OKLCH
-        // colors off-main, then complete the user-initiated copy onto
-        // NSPasteboard while Settings remains open and active, or cancel
-        // cleanly if Settings closes, minimizes, or the session suspends.
-        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: copyTaskID)
-        copyTask?.cancel()
-        let taskID = UUID()
-        copyTaskID = taskID
-        isCopying = true
-        let task = Task { @MainActor in
-            defer {
-                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
-                if copyTaskID == taskID {
-                    isCopying = false
-                    copyTask = nil
-                }
-            }
-            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: copyTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen,
-                isMiniaturized: isWindowCurrentlyMiniaturized,
-                isSystemSuspended: isWindowCurrentlySystemSuspended
-            ),
-            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-
-            let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
-            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: copyTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen,
-                isMiniaturized: isWindowCurrentlyMiniaturized,
-                isSystemSuspended: isWindowCurrentlySystemSuspended
-            ),
-            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-
-            guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
-                guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
-                    isTaskCancelled: Task.isCancelled,
-                    isMatchingTaskID: copyTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen,
-                    isMiniaturized: isWindowCurrentlyMiniaturized,
-                    isSystemSuspended: isWindowCurrentlySystemSuspended
-                ),
-                SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                    isWindowOpen: isWindowCurrentlyOpen,
-                    isTaskCancelled: Task.isCancelled,
-                    startEpoch: startEpoch,
-                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-                ) else { return }
-                HaloLog.settings.error("Failed to render profile card image for clipboard")
-                presentErrorAlert(
-                    title: NSLocalizedString("Could not export profile card", comment: ""),
-                    message: NSLocalizedString("Could not render the profile card image.", comment: "")
-                )
-                return
-            }
-
-            guard ProfileCardModel.shouldApplyClipboardCopySideEffect(
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: copyTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen,
-                isMiniaturized: isWindowCurrentlyMiniaturized,
-                isSystemSuspended: isWindowCurrentlySystemSuspended
-            ),
-            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-            writeRenderedCardToPasteboard(rendered)
-            if isSheetVisible {
-                showCopiedConfirmation()
-            }
-        }
-        copyTask = task
-        SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
-            task.cancel()
-        }
+        )
     }
 
     private func showCopiedConfirmation() {
@@ -1062,193 +1535,6 @@ struct ProfileCardSheet: View {
         }
     }
 
-    private func saveCardAsPNG() {
-        guard ProfileCardModel.canInitiateSavePNG(
-            isWindowOpen: isWindowCurrentlyOpen,
-            isSheetVisible: isSheetVisible,
-            isMiniaturized: isWindowCurrentlyMiniaturized,
-            isSystemSuspended: isWindowCurrentlySystemSuspended,
-            hasActiveModalWindow: NSApp?.modalWindow != nil,
-            isPresentingSavePanel: isPresentingSavePanel,
-            isExportBusy: isExportBusy
-        ) else { return }
-        isSaving = true
-        let startEpoch = SettingsToastCenter.shared.hostSessionEpoch
-
-        let panel = NSSavePanel()
-        panel.title = NSLocalizedString("Save Profile Card", comment: "")
-        panel.allowedContentTypes = [.png]
-        panel.canCreateDirectories = true
-        panel.nameFieldStringValue = "\(sanitizedFilename(currentProfile.name))-halo-card.png"
-
-        let modalResponse: NSApplication.ModalResponse = {
-            isPresentingSavePanel = true
-            defer { isPresentingSavePanel = false }
-            return panel.runModal()
-        }()
-        guard modalResponse == .OK, let url = panel.url else {
-            isSaving = false
-            return
-        }
-        guard SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-            isWindowOpen: isWindowCurrentlyOpen,
-            isTaskCancelled: false,
-            startEpoch: startEpoch,
-            currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-        ) else {
-            isSaving = false
-            return
-        }
-
-        // Capture an immutable snapshot up front so mid-warmup profile/theme
-        // changes never produce mismatched theme or monogram placeholders.
-        let snapshot = makeExportSnapshot()
-
-        // Once the user confirms NSSavePanel, let warmup + render + atomic PNG
-        // write finish cleanly while Settings remains open, or cancel cleanly
-        // if Settings closes; gate in-sheet UI updates with `isSheetVisible`.
-        SettingsToastCenter.shared.unregisterWindowScopedTask(id: saveTaskID)
-        saveTask?.cancel()
-        let taskID = UUID()
-        saveTaskID = taskID
-        let task = Task { @MainActor in
-            defer {
-                SettingsToastCenter.shared.unregisterWindowScopedTask(id: taskID)
-                if saveTaskID == taskID {
-                    isSaving = false
-                    saveTask = nil
-                }
-            }
-            guard ProfileCardModel.shouldApplyExportSideEffect(
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: saveTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen
-            ),
-            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-
-            let resolvedSnapshot = await resolveExportSnapshotOffMain(snapshot)
-            guard ProfileCardModel.shouldApplyExportSideEffect(
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: saveTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen
-            ),
-            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-
-            guard let rendered = renderRetinaCard(using: resolvedSnapshot) else {
-                guard ProfileCardModel.shouldApplyExportSideEffect(
-                    isTaskCancelled: Task.isCancelled,
-                    isMatchingTaskID: saveTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen
-                ),
-                SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                    isWindowOpen: isWindowCurrentlyOpen,
-                    isTaskCancelled: Task.isCancelled,
-                    startEpoch: startEpoch,
-                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-                ) else { return }
-                HaloLog.settings.error("Failed to render profile card PNG")
-                presentErrorAlert(
-                    title: NSLocalizedString("Could not export profile card", comment: ""),
-                    message: NSLocalizedString("Could not render the profile card image.", comment: "")
-                )
-                return
-            }
-
-            guard ProfileCardModel.shouldApplyExportSideEffect(
-                isTaskCancelled: Task.isCancelled,
-                isMatchingTaskID: saveTaskID == taskID,
-                isWindowOpen: isWindowCurrentlyOpen
-            ),
-            SettingsWindowVisibilityPolicy.shouldApplyWindowScopedSideEffect(
-                isWindowOpen: isWindowCurrentlyOpen,
-                isTaskCancelled: Task.isCancelled,
-                startEpoch: startEpoch,
-                currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-            ) else { return }
-
-            let pngData = rendered.pngData
-            let worker = Task.detached(priority: .userInitiated) {
-                try Task.checkCancellation()
-                try pngData.write(to: url, options: .atomic)
-            }
-
-            do {
-                try await withTaskCancellationHandler {
-                    try await worker.value
-                } onCancel: {
-                    worker.cancel()
-                }
-                HaloLog.settings.info("Saved profile card PNG")
-                guard ProfileCardModel.shouldApplyExportSideEffect(
-                    isTaskCancelled: Task.isCancelled,
-                    isMatchingTaskID: saveTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen
-                ),
-                SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
-                    isTaskCancelled: Task.isCancelled,
-                    isMatchingTaskID: saveTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen,
-                    startEpoch: startEpoch,
-                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-                ) else { return }
-                if isSheetVisible {
-                    showSavedConfirmation()
-                } else {
-                    let message = String(
-                        format: NSLocalizedString(
-                            "Exported “%@”.",
-                            comment: "Toast shown after exporting a .haloprofile file"
-                        ),
-                        url.lastPathComponent
-                    )
-                    SettingsToastCenter.shared.show(
-                        message,
-                        systemImage: "checkmark.circle.fill",
-                        tone: .success,
-                        duration: 3.5
-                    )
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                guard ProfileCardModel.shouldApplyExportSideEffect(
-                    isTaskCancelled: Task.isCancelled,
-                    isMatchingTaskID: saveTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen
-                ),
-                SettingsWindowVisibilityPolicy.shouldDeliverExportFeedback(
-                    isTaskCancelled: Task.isCancelled,
-                    isMatchingTaskID: saveTaskID == taskID,
-                    isWindowOpen: isWindowCurrentlyOpen,
-                    startEpoch: startEpoch,
-                    currentEpoch: SettingsToastCenter.shared.hostSessionEpoch
-                ) else { return }
-                let nsError = error as NSError
-                HaloLog.settings.error(
-                    "Failed to save profile card PNG (domain=\(nsError.domain) code=\(nsError.code))"
-                )
-                presentErrorAlert(
-                    title: NSLocalizedString("Could not export profile card", comment: ""),
-                    message: error.localizedDescription
-                )
-            }
-        }
-        saveTask = task
-        SettingsToastCenter.shared.registerWindowScopedTask(id: taskID) {
-            task.cancel()
-        }
-    }
-
     private func showSavedConfirmation() {
         guard isWindowCurrentlyOpen && isSheetVisible else { return }
         savedResetTask?.cancel()
@@ -1270,36 +1556,6 @@ struct ProfileCardSheet: View {
                 }
             }
         }
-    }
-
-    private func sanitizedFilename(_ raw: String) -> String {
-        ProfileTransfer.sanitizedExportBasename(raw)
-    }
-
-    private func presentErrorAlert(title: String, message: String) {
-        guard ModalAlertPresentationPolicy.shouldPresentModalAlert(
-            isSheetVisible: isSheetVisible && isWindowCurrentlyOpen,
-            isPresentingSavePanel: isPresentingSavePanel,
-            hasActiveModalWindow: NSApp?.modalWindow != nil,
-            isMiniaturized: SettingsToastCenter.shared.isHostMiniaturized,
-            isSystemSuspended: SettingsToastCenter.shared.isHostSystemSuspended
-        ) else {
-            if isWindowCurrentlyOpen {
-                SettingsToastCenter.shared.show(
-                    title.isEmpty ? message : title,
-                    systemImage: "exclamationmark.triangle.fill",
-                    tone: .warning,
-                    duration: 3.5
-                )
-            }
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
-        alert.runModal()
     }
 }
 

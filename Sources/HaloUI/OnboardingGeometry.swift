@@ -314,6 +314,176 @@ public enum OnboardingGeometry {
         )
     }
 
+    /// Surface and rim chrome policy for the Welcome Guide's `Keycap` control.
+    /// Under Reduce Transparency, switches to a fully opaque cap face (`1.0`)
+    /// with crisp borders and zero halo shadow so the dark skirt never bleeds
+    /// through; preserves existing translucent and High Contrast visuals when
+    /// Reduce Transparency is off.
+    public struct OnboardingKeycapChromeStyle: Equatable, Sendable {
+        public let usesOpaqueSurface: Bool
+        public let topWhite: Double
+        public let bottomWhite: Double
+        public let surfaceOpacity: Double
+        public let borderWidth: CGFloat
+        public let borderOpacity: Double
+        public let foregroundOpacity: Double
+        public let shadowRadius: CGFloat
+        public let skirtOpacity: Double
+
+        public init(
+            usesOpaqueSurface: Bool,
+            topWhite: Double,
+            bottomWhite: Double,
+            surfaceOpacity: Double,
+            borderWidth: CGFloat,
+            borderOpacity: Double,
+            foregroundOpacity: Double,
+            shadowRadius: CGFloat,
+            skirtOpacity: Double
+        ) {
+            self.usesOpaqueSurface = usesOpaqueSurface
+            self.topWhite = topWhite
+            self.bottomWhite = bottomWhite
+            self.surfaceOpacity = surfaceOpacity
+            self.borderWidth = borderWidth
+            self.borderOpacity = borderOpacity
+            self.foregroundOpacity = foregroundOpacity
+            self.shadowRadius = shadowRadius
+            self.skirtOpacity = skirtOpacity
+        }
+    }
+
+    public static func onboardingKeycapChromeStyle(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool,
+        lit: Bool
+    ) -> OnboardingKeycapChromeStyle {
+        if reduceTransparency {
+            let skirtOpacity: Double = isDark
+                ? (highContrast ? 0.72 : 0.56)
+                : (highContrast ? 0.52 : 0.36)
+            if lit {
+                return OnboardingKeycapChromeStyle(
+                    usesOpaqueSurface: true,
+                    topWhite: isDark ? 1.0 : 0.0,
+                    bottomWhite: isDark ? 1.0 : 0.0,
+                    surfaceOpacity: 1.0,
+                    borderWidth: highContrast ? 1.5 : 1.25,
+                    borderOpacity: highContrast ? 0.90 : 0.45,
+                    foregroundOpacity: 1.0,
+                    shadowRadius: 0,
+                    skirtOpacity: skirtOpacity
+                )
+            }
+            return OnboardingKeycapChromeStyle(
+                usesOpaqueSurface: true,
+                topWhite: isDark ? (highContrast ? 0.14 : 0.20) : (highContrast ? 1.0 : 0.96),
+                bottomWhite: isDark ? (highContrast ? 0.10 : 0.15) : (highContrast ? 0.92 : 0.90),
+                surfaceOpacity: 1.0,
+                borderWidth: highContrast ? 1.5 : 1.0,
+                borderOpacity: isDark ? (highContrast ? 0.72 : 0.34) : (highContrast ? 0.62 : 0.26),
+                foregroundOpacity: highContrast ? 1.0 : 0.94,
+                shadowRadius: 0,
+                skirtOpacity: skirtOpacity
+            )
+        }
+        return OnboardingKeycapChromeStyle(
+            usesOpaqueSurface: false,
+            topWhite: highContrast ? (isDark ? 0.16 : 1.0) : (isDark ? 1.0 : 0.0),
+            bottomWhite: highContrast ? (isDark ? 0.10 : 1.0) : (isDark ? 1.0 : 0.0),
+            surfaceOpacity: lit ? 1.0 : (highContrast ? (isDark ? 1.0 : 0.96) : 0.22),
+            borderWidth: highContrast ? 1.5 : 0.8,
+            borderOpacity: highContrast
+                ? (lit ? (isDark ? 0.76 : 0.62) : (isDark ? 0.62 : 0.52))
+                : 0.35,
+            foregroundOpacity: lit ? 1.0 : (highContrast ? 1.0 : 0.88),
+            shadowRadius: lit ? 12 : 0,
+            skirtOpacity: highContrast ? 0.48 : 0.35
+        )
+    }
+
+    /// Chrome policy for Welcome Guide demo discs (`AllGridDemo`,
+    /// `ActionArcDemo`), `SummonStep.beat` indicators, and secondary labels
+    /// (`topBar` skip affordance). Replaces translucent discs and blurred
+    /// center halos with opaque adaptive surfaces and crisp strokes under
+    /// Reduce Transparency while elevating secondary ink under Increase
+    /// Contrast.
+    public struct OnboardingDemoChromeStyle: Equatable, Sendable {
+        public let usesOpaqueDisc: Bool
+        public let discFillWhite: Double
+        public let discFillOpacity: Double
+        public let discStrokeOpacity: Double
+        public let discStrokeWidth: CGFloat
+        public let allowsCenterHaloBlur: Bool
+        public let inactiveBeatFillWhite: Double
+        public let inactiveBeatFillOpacity: Double
+        public let inactiveBeatBorderWidth: CGFloat
+        public let inactiveBeatBorderOpacity: Double
+        public let elevatesSecondaryInkToPrimary: Bool
+
+        public init(
+            usesOpaqueDisc: Bool,
+            discFillWhite: Double,
+            discFillOpacity: Double,
+            discStrokeOpacity: Double,
+            discStrokeWidth: CGFloat,
+            allowsCenterHaloBlur: Bool,
+            inactiveBeatFillWhite: Double,
+            inactiveBeatFillOpacity: Double,
+            inactiveBeatBorderWidth: CGFloat,
+            inactiveBeatBorderOpacity: Double,
+            elevatesSecondaryInkToPrimary: Bool
+        ) {
+            self.usesOpaqueDisc = usesOpaqueDisc
+            self.discFillWhite = discFillWhite
+            self.discFillOpacity = discFillOpacity
+            self.discStrokeOpacity = discStrokeOpacity
+            self.discStrokeWidth = discStrokeWidth
+            self.allowsCenterHaloBlur = allowsCenterHaloBlur
+            self.inactiveBeatFillWhite = inactiveBeatFillWhite
+            self.inactiveBeatFillOpacity = inactiveBeatFillOpacity
+            self.inactiveBeatBorderWidth = inactiveBeatBorderWidth
+            self.inactiveBeatBorderOpacity = inactiveBeatBorderOpacity
+            self.elevatesSecondaryInkToPrimary = elevatesSecondaryInkToPrimary
+        }
+    }
+
+    public static func onboardingDemoChromeStyle(
+        isDark: Bool,
+        highContrast: Bool,
+        reduceTransparency: Bool
+    ) -> OnboardingDemoChromeStyle {
+        if reduceTransparency {
+            return OnboardingDemoChromeStyle(
+                usesOpaqueDisc: true,
+                discFillWhite: isDark ? (highContrast ? 0.12 : 0.18) : (highContrast ? 1.0 : 0.95),
+                discFillOpacity: highContrast ? 1.0 : (isDark ? 0.96 : 0.98),
+                discStrokeOpacity: isDark ? (highContrast ? 0.72 : 0.32) : (highContrast ? 0.62 : 0.24),
+                discStrokeWidth: highContrast ? 1.5 : 1.0,
+                allowsCenterHaloBlur: false,
+                inactiveBeatFillWhite: isDark ? (highContrast ? 0.14 : 0.22) : (highContrast ? 1.0 : 0.92),
+                inactiveBeatFillOpacity: highContrast ? 1.0 : (isDark ? 0.96 : 0.98),
+                inactiveBeatBorderWidth: highContrast ? 1.5 : 1.0,
+                inactiveBeatBorderOpacity: isDark ? (highContrast ? 0.70 : 0.34) : (highContrast ? 0.58 : 0.26),
+                elevatesSecondaryInkToPrimary: highContrast
+            )
+        }
+        return OnboardingDemoChromeStyle(
+            usesOpaqueDisc: false,
+            discFillWhite: isDark ? 1.0 : 0.0,
+            discFillOpacity: highContrast ? (isDark ? 0.16 : 0.10) : 0.08,
+            discStrokeOpacity: highContrast ? (isDark ? 0.58 : 0.48) : 0.22,
+            discStrokeWidth: highContrast ? 1.25 : 0.8,
+            allowsCenterHaloBlur: true,
+            inactiveBeatFillWhite: isDark ? 1.0 : 0.0,
+            inactiveBeatFillOpacity: highContrast ? (isDark ? 0.20 : 0.12) : 0.10,
+            inactiveBeatBorderWidth: highContrast ? 1.25 : 0.0,
+            inactiveBeatBorderOpacity: highContrast ? (isDark ? 0.58 : 0.48) : 0.0,
+            elevatesSecondaryInkToPrimary: highContrast
+        )
+    }
+
     private static func axialToOffset(q: Int, r: Int, spacing: CGFloat) -> CGPoint {
         let x = Double(spacing) * (Double(q) + Double(r) / 2)
         let y = Double(spacing) * (3.0.squareRoot() / 2) * Double(r)

@@ -6,6 +6,101 @@ public enum ProfileCardTheme: String, CaseIterable, Sendable, Hashable {
     case light
 }
 
+/// Kind of export currently in flight for `ProfileCardSheet`.
+public enum ProfileCardExportKind: Equatable, Sendable {
+    case clipboardCopy
+    case savePNG
+}
+
+/// Routing destination for completion or error feedback when a Profile Card
+/// export finishes.
+public enum ProfileCardExportFeedbackRoute: Equatable, Sendable {
+    case inSheetConfirmation
+    case settingsToast
+    case modalAlert
+    case drop
+}
+
+/// Pure, window-scoped lifecycle policy governing `ProfileCardExportCoordinator`.
+public enum ProfileCardExportLifecyclePolicy {
+    /// Whether a new Profile Card export (clipboard copy or PNG save) may start.
+    public static func canStartExport(
+        activeKind: ProfileCardExportKind?,
+        isPresentingSavePanel: Bool,
+        isWindowOpen: Bool,
+        isSheetVisible: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool,
+        hasActiveModalWindow: Bool
+    ) -> Bool {
+        activeKind == nil
+            && !isPresentingSavePanel
+            && isWindowOpen
+            && isSheetVisible
+            && !isMiniaturized
+            && !isSystemSuspended
+            && !hasActiveModalWindow
+    }
+
+    /// Whether an active Profile Card export should be cancelled immediately
+    /// when the Settings host window is miniaturized or the system suspends.
+    ///
+    /// Slow-path clipboard copies abort on pause so icon/color warmup never
+    /// continues in the background or silently overwrites the clipboard on
+    /// resume. Confirmed PNG file saves are allowed to finish cleanly while
+    /// Settings remains open (closing Settings still cancels both).
+    public static func shouldCancelActiveExportOnPause(
+        activeKind: ProfileCardExportKind?,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> Bool {
+        activeKind == .clipboardCopy && (isMiniaturized || isSystemSuspended)
+    }
+
+    /// Determines where completion or error feedback should be delivered when a
+    /// Profile Card export finishes.
+    ///
+    /// Matches Halo's Settings window feedback contract:
+    /// - Closed Settings (`!isWindowOpen`) drops all feedback.
+    /// - Errors present a modal alert only when a sheet is visible, no save
+    ///   panel or other modal window is active, and Settings is neither
+    ///   miniaturized nor system-suspended; otherwise they fall back to a
+    ///   non-blocking Settings toast while Settings remains open.
+    /// - Successes animate the in-sheet confirmation badge only when the
+    ///   originating sheet instance is still mounted and visible on an active
+    ///   Settings window; otherwise they fall back to a non-blocking Settings
+    ///   toast while Settings remains open.
+    public static func feedbackDelivery(
+        isError: Bool,
+        isOriginSheetStillMounted: Bool,
+        isAnySheetVisible: Bool,
+        isWindowOpen: Bool,
+        isPresentingSavePanel: Bool,
+        hasActiveModalWindow: Bool,
+        isMiniaturized: Bool,
+        isSystemSuspended: Bool
+    ) -> ProfileCardExportFeedbackRoute {
+        guard isWindowOpen else { return .drop }
+        if isError {
+            if isAnySheetVisible
+                && !isPresentingSavePanel
+                && !hasActiveModalWindow
+                && !isMiniaturized
+                && !isSystemSuspended {
+                return .modalAlert
+            }
+            return .settingsToast
+        }
+        if isOriginSheetStillMounted
+            && isAnySheetVisible
+            && !isMiniaturized
+            && !isSystemSuspended {
+            return .inSheetConfirmation
+        }
+        return .settingsToast
+    }
+}
+
 /// Privacy-clean description of a single radial wheel slot on a profile card.
 /// Deliberately carries no bundle IDs, file paths, or usage metrics.
 public struct ProfileCardSlot: Identifiable, Equatable, Sendable {

@@ -179,19 +179,72 @@ enum SettingsLayout {
 private struct SettingsCardSurface: ViewModifier {
     let cornerRadius: CGFloat
     let tint: Color?
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = colorScheme == .dark
         let isIncreasedContrast = colorSchemeContrast == .increased
-        if let tint {
+        let style = SettingsCardSurfaceStyle.resolve(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency,
+            hasTint: tint != nil
+        )
+        if style.usesOpaqueBase {
+            let opaqueBase = Color(.sRGB, white: style.opaqueFillWhite, opacity: style.opaqueFillOpacity)
+            if let tint {
+                content
+                    .background {
+                        ZStack {
+                            shape.fill(opaqueBase).allowsHitTesting(false)
+                            shape
+                                .fill(
+                                    LinearGradient(
+                                        gradient: Gradient(colors: [
+                                            tint.opacity(style.tintOverlayOpacity),
+                                            Color.clear,
+                                        ]),
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .overlay(
+                        shape.strokeBorder(
+                            tint.opacity(style.tintBorderOpacity),
+                            lineWidth: style.borderWidth
+                        )
+                        .allowsHitTesting(false)
+                    )
+                    .shadow(color: SettingsLayout.cardShadow, radius: 5, y: 1)
+            } else {
+                let borderColor = isDark
+                    ? Color.white.opacity(style.borderOpacity)
+                    : Color.black.opacity(style.borderOpacity)
+                content
+                    .background(shape.fill(opaqueBase).allowsHitTesting(false))
+                    .overlay(
+                        shape.strokeBorder(
+                            borderColor,
+                            lineWidth: style.borderWidth
+                        )
+                        .allowsHitTesting(false)
+                    )
+                    .shadow(color: SettingsLayout.cardShadow, radius: 4, y: 1)
+            }
+        } else if let tint {
             content
                 .background(
                     shape
                         .fill(
                             LinearGradient(
                                 gradient: Gradient(colors: [
-                                    tint.opacity(0.09),
+                                    tint.opacity(style.tintOverlayOpacity),
                                     Color.clear,
                                 ]),
                                 startPoint: .top,
@@ -202,8 +255,8 @@ private struct SettingsCardSurface: ViewModifier {
                 )
                 .overlay(
                     shape.strokeBorder(
-                        tint.opacity(isIncreasedContrast ? 0.55 : 0.22),
-                        lineWidth: isIncreasedContrast ? 1.25 : 1
+                        tint.opacity(style.tintBorderOpacity),
+                        lineWidth: style.borderWidth
                     )
                     .allowsHitTesting(false)
                 )
@@ -214,7 +267,7 @@ private struct SettingsCardSurface: ViewModifier {
                 .overlay(
                     shape.strokeBorder(
                         SettingsLayout.groupStroke,
-                        lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                        lineWidth: style.borderWidth
                     )
                     .allowsHitTesting(false)
                 )

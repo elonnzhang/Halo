@@ -354,18 +354,34 @@ struct Keycap: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
         let pressOffset: CGFloat = (pressed && !reduceMotion) ? 2.5 : 0
         let isIncreasedContrast = colorSchemeContrast == .increased
         let isDark = colorScheme == .dark
+        let chrome = OnboardingGeometry.onboardingKeycapChromeStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency,
+            lit: lit
+        )
         let litForeground: Color = onboardingPrefersLightForeground(
             for: tint,
             colorScheme: colorScheme,
             contrast: colorSchemeContrast
         ) ? .white : .black
         let fillColors: [Color] = {
+            if chrome.usesOpaqueSurface {
+                if lit {
+                    return [tint]
+                }
+                return [
+                    Color(.sRGB, white: chrome.topWhite, opacity: chrome.surfaceOpacity),
+                    Color(.sRGB, white: chrome.bottomWhite, opacity: chrome.surfaceOpacity),
+                ]
+            }
             if lit {
                 return [tint, tint.opacity(0.92)]
             }
@@ -377,14 +393,20 @@ struct Keycap: View {
             return [Color.primary.opacity(0.22), Color.primary.opacity(0.10)]
         }()
         let borderStyle: AnyShapeStyle = {
+            if chrome.usesOpaqueSurface {
+                let borderColor: Color = isDark
+                    ? Color.white.opacity(chrome.borderOpacity)
+                    : Color.black.opacity(chrome.borderOpacity)
+                return AnyShapeStyle(borderColor)
+            }
             if isIncreasedContrast {
-                let borderColor: Color = lit
-                    ? (isDark ? Color.white.opacity(0.76) : Color.black.opacity(0.62))
-                    : (isDark ? Color.white.opacity(0.62) : Color.black.opacity(0.52))
+                let borderColor: Color = isDark
+                    ? Color.white.opacity(chrome.borderOpacity)
+                    : Color.black.opacity(chrome.borderOpacity)
                 return AnyShapeStyle(borderColor)
             }
             return AnyShapeStyle(LinearGradient(
-                colors: [Color.primary.opacity(0.35), Color.primary.opacity(0.05)],
+                colors: [Color.primary.opacity(chrome.borderOpacity), Color.primary.opacity(0.05)],
                 startPoint: .top, endPoint: .bottom
             ))
         }()
@@ -392,7 +414,7 @@ struct Keycap: View {
         ZStack {
             // Key skirt (visible "depth" under the cap).
             shape
-                .fill(Color.black.opacity(isIncreasedContrast ? 0.48 : 0.35))
+                .fill(Color.black.opacity(chrome.skirtOpacity))
                 .offset(y: 3)
                 .allowsHitTesting(false)
             ZStack {
@@ -401,18 +423,25 @@ struct Keycap: View {
                     // through and dropping contrast on near-threshold colours.
                     shape.fill(tint)
                 }
-                shape.fill(LinearGradient(
-                    colors: fillColors,
-                    startPoint: .top, endPoint: .bottom
-                ))
+                if chrome.usesOpaqueSurface && lit {
+                    shape.fill(tint.opacity(chrome.surfaceOpacity))
+                } else {
+                    shape.fill(LinearGradient(
+                        colors: fillColors,
+                        startPoint: .top, endPoint: .bottom
+                    ))
+                }
             }
             .overlay(
                 shape
-                    .strokeBorder(borderStyle, lineWidth: isIncreasedContrast ? 1.5 : 0.8)
+                    .strokeBorder(borderStyle, lineWidth: chrome.borderWidth)
                     .allowsHitTesting(false)
             )
             .offset(y: pressOffset)
-            .shadow(color: lit ? tint.opacity(0.7) : .clear, radius: 12)
+            .shadow(
+                color: (lit && chrome.shadowRadius > 0) ? tint.opacity(0.7) : .clear,
+                radius: chrome.shadowRadius
+            )
             .allowsHitTesting(false)
             Group {
                 if let systemImage {
@@ -421,7 +450,7 @@ struct Keycap: View {
                     Text(verbatim: label).font(.system(size: height * 0.32, weight: .semibold, design: .rounded))
                 }
             }
-            .foregroundStyle(lit ? litForeground : Color.primary.opacity(isIncreasedContrast ? 1.0 : 0.88))
+            .foregroundStyle(lit ? litForeground : Color.primary.opacity(chrome.foregroundOpacity))
             .offset(y: pressOffset)
         }
         .frame(width: width, height: height)
@@ -498,13 +527,25 @@ struct AllGridDemo: View {
     let reduceMotion: Bool
     var demosActive: Bool = true
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var expanded = false
     @State private var tabDown = false
 
     private let cellCount = 19
     private let spacing: CGFloat = 34
 
+    private var demoChrome: OnboardingGeometry.OnboardingDemoChromeStyle {
+        OnboardingGeometry.onboardingDemoChromeStyle(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
+
     var body: some View {
+        let chrome = demoChrome
         VStack(spacing: 18) {
             ZStack {
                 miniWheel
@@ -515,9 +556,12 @@ struct AllGridDemo: View {
             .frame(height: 170)
             HStack(spacing: 10) {
                 Keycap(label: "Tab", width: 70, height: 38, pressed: tabDown, lit: expanded, tint: colors.first ?? .accentColor, reduceMotion: reduceMotion)
-                Image(systemName: "arrow.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.primary.opacity(0.5))
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(chrome.elevatesSecondaryInkToPrimary ? Color.primary : Color.primary.opacity(0.5))
                 Text(verbatim: NSLocalizedString("ALL", comment: "Onboarding tour: name of the built-in ALL profile"))
-                    .font(.system(size: 13, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.9))
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(chrome.elevatesSecondaryInkToPrimary ? Color.primary : Color.primary.opacity(0.9))
             }
         }
         .onAppear { if reduceMotion { expanded = true } }
@@ -542,13 +586,27 @@ struct AllGridDemo: View {
     }
 
     private var miniWheel: some View {
-        ZStack {
-            Circle().fill(Color.primary.opacity(0.08))
-            Circle().strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.8)
+        let chrome = demoChrome
+        let isDark = colorScheme == .dark
+        let discStrokeColor = (isDark ? Color.white : Color.black).opacity(chrome.discStrokeOpacity)
+        return ZStack {
+            if chrome.usesOpaqueDisc {
+                Circle().fill(Color(.sRGB, white: chrome.discFillWhite, opacity: chrome.discFillOpacity))
+            } else {
+                Circle().fill(Color.primary.opacity(chrome.discFillOpacity))
+            }
+            Circle().strokeBorder(discStrokeColor, lineWidth: chrome.discStrokeWidth)
             ForEach(Array(OnboardingGeometry.ringOffsets(count: 8, radius: 52).enumerated()), id: \.offset) { i, p in
                 cell(i).frame(width: 24, height: 24).offset(x: p.x, y: p.y)
             }
-            Circle().fill(Color.black.opacity(0.25)).frame(width: 46, height: 46)
+            if chrome.usesOpaqueDisc {
+                Circle()
+                    .fill(Color(.sRGB, white: isDark ? 0.10 : 0.86, opacity: 1.0))
+                    .overlay(Circle().strokeBorder(discStrokeColor.opacity(0.85), lineWidth: chrome.discStrokeWidth))
+                    .frame(width: 46, height: 46)
+            } else {
+                Circle().fill(Color.black.opacity(0.25)).frame(width: 46, height: 46)
+            }
         }
         .frame(width: 140, height: 140)
     }
@@ -593,6 +651,7 @@ struct ActionArcDemo: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var open = false
     @State private var shiftDown = false
 
@@ -606,13 +665,45 @@ struct ActionArcDemo: View {
     ]
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let chrome = OnboardingGeometry.onboardingDemoChromeStyle(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        )
+        let discStrokeColor = (isDark ? Color.white : Color.black).opacity(chrome.discStrokeOpacity)
+
         VStack(spacing: 18) {
             ZStack {
                 ZStack {
-                    Circle().fill(Color.primary.opacity(0.08))
-                    Circle().strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.8)
-                    Circle().fill(tint.opacity(0.35)).frame(width: 46, height: 46).blur(radius: open ? 6 : 0)
-                    Image(systemName: "app.fill").font(.system(size: 22)).foregroundStyle(Color.primary.opacity(0.85))
+                    if chrome.usesOpaqueDisc {
+                        Circle().fill(Color(.sRGB, white: chrome.discFillWhite, opacity: chrome.discFillOpacity))
+                    } else {
+                        Circle().fill(Color.primary.opacity(chrome.discFillOpacity))
+                    }
+                    Circle().strokeBorder(discStrokeColor, lineWidth: chrome.discStrokeWidth)
+                    if chrome.allowsCenterHaloBlur {
+                        Circle().fill(tint.opacity(0.35)).frame(width: 46, height: 46).blur(radius: open ? 6 : 0)
+                    } else {
+                        ZStack {
+                            Circle()
+                                .fill(Color(.sRGB, white: chrome.discFillWhite, opacity: 1.0))
+                            Circle()
+                                .fill(tint.opacity(open ? 0.36 : 0.24))
+                            Circle()
+                                .strokeBorder(
+                                    open
+                                        ? tint.opacity(isIncreasedContrast ? 0.95 : 0.85)
+                                        : discStrokeColor,
+                                    lineWidth: chrome.discStrokeWidth
+                                )
+                        }
+                        .frame(width: 46, height: 46)
+                    }
+                    Image(systemName: "app.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(chrome.elevatesSecondaryInkToPrimary ? Color.primary : Color.primary.opacity(0.85))
                 }
                 .frame(width: 104, height: 104)
                 .offset(y: 30)
@@ -620,7 +711,7 @@ struct ActionArcDemo: View {
                 ForEach(Array(chips.enumerated()), id: \.offset) { i, chip in
                     let angle = Angle.degrees(-150 + Double(i) * 40)
                     let r: CGFloat = 96
-                    chipView(icon: chip.0, title: chip.1)
+                    chipView(icon: chip.0, title: chip.1, chrome: chrome)
                         .offset(x: open ? r * CGFloat(cos(angle.radians)) : 0,
                                 y: open ? 30 + r * CGFloat(sin(angle.radians)) : 30)
                         .scaleEffect(open ? 1 : 0.3)
@@ -631,8 +722,12 @@ struct ActionArcDemo: View {
             .frame(height: 170)
             HStack(spacing: 10) {
                 Keycap(label: "⇧", width: 70, height: 38, pressed: shiftDown, lit: open, tint: tint, reduceMotion: reduceMotion)
-                Image(systemName: "arrow.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.primary.opacity(0.5))
-                Text("Action Arc").font(.system(size: 13, weight: .bold, design: .rounded)).foregroundStyle(Color.primary.opacity(0.9))
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(chrome.elevatesSecondaryInkToPrimary ? Color.primary : Color.primary.opacity(0.5))
+                Text("Action Arc")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(chrome.elevatesSecondaryInkToPrimary ? Color.primary : Color.primary.opacity(0.9))
             }
         }
         .onAppear { if reduceMotion { open = true } }
@@ -656,7 +751,11 @@ struct ActionArcDemo: View {
         try? await Task.sleep(nanoseconds: 160_000_000)
     }
 
-    private func chipView(icon: String, title: LocalizedStringKey) -> some View {
+    private func chipView(
+        icon: String,
+        title: LocalizedStringKey,
+        chrome: OnboardingGeometry.OnboardingDemoChromeStyle
+    ) -> some View {
         let isIncreasedContrast = colorSchemeContrast == .increased
         let isDark = colorScheme == .dark
         let shape = Capsule(style: .circular)
@@ -667,7 +766,9 @@ struct ActionArcDemo: View {
         ) ? .white : .black
         let borderColor: Color = isIncreasedContrast
             ? (isDark ? Color.white.opacity(0.76) : Color.black.opacity(0.62))
-            : Color.primary.opacity(0.35)
+            : (chrome.usesOpaqueDisc
+                ? (isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.32))
+                : Color.primary.opacity(0.35))
 
         return VStack(spacing: 3) {
             Image(systemName: icon).font(.system(size: 12, weight: .semibold))
@@ -680,21 +781,23 @@ struct ActionArcDemo: View {
                 // Opaque tint plate prevents bright Light backdrops from bleeding
                 // through and dropping contrast on light or near-threshold tints.
                 shape.fill(tint)
-                shape.fill(
-                    LinearGradient(
-                        colors: [tint.opacity(0.75), tint.opacity(0.45)],
-                        startPoint: .top,
-                        endPoint: .bottom
+                if !chrome.usesOpaqueDisc {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [tint.opacity(0.75), tint.opacity(0.45)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
+                }
             }
             .overlay(
                 shape.strokeBorder(
                     borderColor,
-                    lineWidth: isIncreasedContrast ? 1.5 : 0.7
+                    lineWidth: isIncreasedContrast ? 1.5 : (chrome.usesOpaqueDisc ? 1.0 : 0.7)
                 )
             )
         )
-        .shadow(color: tint.opacity(0.6), radius: 8)
+        .shadow(color: chrome.allowsCenterHaloBlur ? tint.opacity(0.6) : .clear, radius: chrome.allowsCenterHaloBlur ? 8 : 0)
     }
 }
