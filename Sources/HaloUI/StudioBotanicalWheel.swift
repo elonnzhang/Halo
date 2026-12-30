@@ -195,7 +195,9 @@ struct StudioBotanicalWheel: View, Equatable {
     private func drawLeaf(_ blade: StudioBladeGeometry, outline: Path, in context: GraphicsContext,
                           facing: Double, across: Double) {
         let tip = blade.tip
-        guard tip.isFinite, tip > 0 else { return }
+        let base = blade.base
+        guard tip.isFinite, tip > 0, base.isFinite, base >= 0 else { return }
+        let startRadius = blade.leafGradientStartRadius
         let jade = Self.leafJadeColor
         let sun = Self.leafSunColor
         let gradient = Gradient(stops: [
@@ -204,7 +206,8 @@ struct StudioBotanicalWheel: View, Equatable {
             .init(color: .clear, location: 0.92),
             .init(color: sun.opacity(0.17 + facing * 0.14), location: 1)
         ])
-        context.fill(outline, with: .radialGradient(gradient, center: .zero, startRadius: 0, endRadius: tip))
+        context.fill(outline, with: .radialGradient(gradient, center: .zero,
+                                                    startRadius: startRadius, endRadius: tip))
         let folds = Gradient(colors: [jade.opacity(0.25), sun.opacity(0.14 - 0.11 * across),
                                       jade.opacity(0.18), .clear, sun.opacity(0.11 + 0.09 * across),
                                       jade.opacity(0.12), sun.opacity(0.04), jade.opacity(0.25)])
@@ -213,8 +216,9 @@ struct StudioBotanicalWheel: View, Equatable {
                                                     endPoint: span.end))
         let veins = blade.veins()
         let veinLight = Gradient(colors: [sun.opacity(0.62), sun.opacity(0.28), sun.opacity(0.11)])
-        context.stroke(veins.primary, with: .radialGradient(veinLight, center: .zero, startRadius: 0,
-                                                          endRadius: tip), lineWidth: 1.05)
+        context.stroke(veins.primary, with: .radialGradient(veinLight, center: .zero,
+                                                            startRadius: startRadius,
+                                                            endRadius: tip), lineWidth: 1.05)
         context.stroke(veins.branches, with: .color(sun.opacity(0.24)), lineWidth: 0.55)
         context.stroke(blade.margin(underlapping: true), with: .color(sun.opacity(0.48 + 0.18 * facing)), lineWidth: 1.6)
     }

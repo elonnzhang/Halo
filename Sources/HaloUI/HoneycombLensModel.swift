@@ -722,31 +722,42 @@ public final class HoneycombLensModel: ObservableObject {
         wakeDisplay()
     }
 
-    public func resetZoom(centeringOn bundleID: String? = nil) {
+    public func resetZoom(
+        centeringOn bundleID: String? = nil,
+        recenterCamera: Bool = true,
+        allowAnimationWhenCurrentlyEmpty: Bool = false
+    ) {
         cancelActiveGesturesForKeyboardZoom()
         zoomAnchorOffset = .zero
         bumpZoomBadge(target: 1.0)
         let targetCenter: CGPoint?
-        if let bundleID,
-           let idx = ids.firstIndex(of: bundleID),
-           idx < cells.count {
-            targetCenter = cells[idx]
+        if recenterCamera {
+            if let bundleID,
+               let idx = ids.firstIndex(of: bundleID),
+               idx < cells.count {
+                targetCenter = cells[idx]
+            } else {
+                targetCenter = cells.first
+            }
         } else {
-            targetCenter = cells.first
+            targetCenter = nil
         }
-        if reduceMotion || cells.isEmpty {
+        if reduceMotion || (cells.isEmpty && !allowAnimationWhenCurrentlyEmpty) {
             zoomTarget = nil
             zoomVelocity = 0
             zoom = 1.0
+            rawPinchZoom = 1.0
             isZoomOverscrolled = false
-            at = targetCenter ?? .zero
+            if recenterCamera {
+                at = targetCenter ?? .zero
+            }
             notePanOverscrollIfNeeded()
             pauseDisplayIfIdle()
             bumpInput()
             return
         }
         zoomTarget = 1.0
-        if let targetCenter {
+        if recenterCamera, let targetCenter {
             panTarget = targetCenter
         }
         wakeDisplay()

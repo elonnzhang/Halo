@@ -5729,4 +5729,232 @@ final class GridStateTests: XCTestCase {
         XCTAssertEqual(bar.name, "Current Bar")
         XCTAssertEqual(bar.bundleID, "com.example.Bar")
     }
+
+    // MARK: - Batch 347 / Wave-159: Running-only filter zoom reset & stale-layout handoff
+
+    func test_toggleRunningOnlyFilter_fromEmptyZoomedState_preservesAnimatedZoomResetUntilSync() {
+        let viewSize = CGSize(width: 1440, height: 900)
+        let metrics = HoneycombLensGeometry.Metrics.scaled(1, viewSize: viewSize)
+        let ids = (0..<19).map { "com.example.app.\($0)" }
+        let apps = ids.map { app($0, "App \($0)") }
+
+        // 1. Reduce Motion OFF: 0 -> N recovery preserves spring zoom reset across sync.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            state.apps = apps
+            state.runningBundleIDs = [ids[10], ids[12]]
+            state.runningOnlyFilter = true
+            lens.sync(ids: state.filteredApps.map(\.bundleID), metrics: metrics)
+
+            lens.zoomBy(factor: 1.45)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertEqual(lens.zoom, 1.45, accuracy: 0.005)
+
+            // Filtered view drops to 0 results (e.g. last running app quits) while zoomed in.
+            state.runningBundleIDs = []
+            XCTAssertTrue(state.filteredApps.isEmpty)
+            lens.sync(ids: [], metrics: metrics, animated: true)
+            XCTAssertTrue(lens.cells.isEmpty)
+            XCTAssertEqual(lens.zoom, 1.45, accuracy: 0.005)
+            XCTAssertFalse(lens.needsDisplayTick)
+
+            // Toggling Running-Only off recovers N apps: must queue animated zoomTarget == 1.0
+            // instead of snapping zoom to 1.0 while lens.cells is momentarily empty.
+            state.toggleRunningOnlyFilter()
+            XCTAssertFalse(state.runningOnlyFilter)
+            XCTAssertEqual(state.filteredApps.map(\.bundleID), ids)
+            XCTAssertEqual(lens.zoom, 1.45, accuracy: 0.005, "0 -> N must not snap zoom before sync when Reduce Motion is off")
+            XCTAssertEqual(lens.zoomTarget ?? 0, 1.0, accuracy: 0.0001)
+            XCTAssertNil(lens.panTarget, "must not arm stale panTarget before sync")
+            XCTAssertTrue(lens.hasActiveAnimation)
+            XCTAssertTrue(lens.needsDisplayTick)
+
+            // Subsequent HoneycombLensView sync populates the N cells and keeps the zoom spring alive.
+            lens.sync(ids: state.filteredApps.map(\.bundleID), metrics: metrics, animated: true)
+            XCTAssertEqual(lens.cells.count, ids.count)
+            XCTAssertEqual(lens.zoom, 1.45, accuracy: 0.005)
+            XCTAssertEqual(lens.zoomTarget ?? 0, 1.0, accuracy: 0.0001)
+            XCTAssertTrue(lens.hasActiveAnimation)
+            XCTAssertTrue(lens.needsDisplayTick)
+
+            // A few physics steps animate smoothly between 1.45 and 1.0.
+            for _ in 0..<4 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertLessThan(lens.zoom, 1.44)
+            XCTAssertGreaterThan(lens.zoom, 1.02)
+
+            // Settles cleanly at 1.0x.
+            for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertFalse(lens.hasActiveAnimation)
+            lens.stop()
+        }
+
+        // 2. Reduce Motion OFF: 0 -> 0 (still empty after toggle) snaps immediately and resets rawPinchZoom.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            state.apps = apps
+            state.runningBundleIDs = []
+            lens.sync(ids: ids, metrics: metrics)
+
+            lens.magnify(by: 0.45, phase: .began)
+            lens.magnify(by: 0, phase: .ended)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertGreaterThan(lens.zoom, 1.2)
+
+            state.searchQuery = "zzzz_no_match"
+            state.runningOnlyFilter = true
+            XCTAssertTrue(state.filteredApps.isEmpty)
+            lens.sync(ids: [], metrics: metrics, animated: true)
+            XCTAssertTrue(lens.cells.isEmpty)
+
+            state.toggleRunningOnlyFilter()
+            XCTAssertFalse(state.runningOnlyFilter)
+            XCTAssertTrue(state.filteredApps.isEmpty)
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertFalse(lens.hasActiveAnimation)
+            XCTAssertFalse(lens.needsDisplayTick)
+            lens.stop()
+        }
+
+        // 3. Reduce Motion ON: 0 -> N snaps zoom & rawPinchZoom immediately with zero display tick.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = true
+            state.apps = apps
+            state.runningBundleIDs = [ids[10]]
+            state.runningOnlyFilter = true
+            lens.sync(ids: [ids[10]], metrics: metrics)
+
+            lens.magnify(by: 0.45, phase: .began)
+            lens.magnify(by: 0, phase: .ended)
+            XCTAssertGreaterThan(lens.zoom, 1.2)
+            XCTAssertGreaterThan(lens.rawPinchZoom, 1.2)
+
+            state.runningBundleIDs = []
+            lens.sync(ids: [], metrics: metrics, animated: true)
+
+            state.toggleRunningOnlyFilter()
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertFalse(lens.hasActiveAnimation)
+            XCTAssertFalse(lens.needsDisplayTick)
+
+            lens.sync(ids: state.filteredApps.map(\.bundleID), metrics: metrics, animated: true)
+            XCTAssertEqual(lens.at, lens.cells[0])
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertFalse(lens.needsDisplayTick)
+            lens.stop()
+        }
+    }
+
+    func test_toggleRunningOnlyFilter_whenFilteredListChanges_doesNotSnapOrPanTowardStaleCellBeforeSync() {
+        let viewSize = CGSize(width: 1440, height: 900)
+        let metrics = HoneycombLensGeometry.Metrics.scaled(1, viewSize: viewSize)
+        let ids = (0..<19).map { "com.example.app.\($0)" }
+        let apps = ids.map { app($0, "App \($0)") }
+        let initialSelectedID = ids[5]
+        let runningIDs = [ids[10], ids[12]]
+
+        // 1. Reduce Motion OFF: toggling N -> M must not arm panTarget toward stale pre-sync cell[10].
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            state.apps = apps
+            state.runningBundleIDs = Set(runningIDs)
+            lens.sync(ids: ids, metrics: metrics)
+
+            let initialCell = lens.cells[5]
+            let staleRunningCell = lens.cells[10]
+            XCTAssertNotEqual(initialCell, .zero)
+            XCTAssertNotEqual(staleRunningCell, .zero)
+            XCTAssertNotEqual(initialCell, staleRunningCell)
+
+            state.selectedBundleID = initialSelectedID
+            lens.centre(on: initialSelectedID)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            lens.zoomBy(factor: 1.45)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertEqual(lens.at.x, initialCell.x, accuracy: 0.5)
+            XCTAssertEqual(lens.at.y, initialCell.y, accuracy: 0.5)
+            let preToggleAt = lens.at
+
+            state.toggleRunningOnlyFilter()
+            XCTAssertTrue(state.runningOnlyFilter)
+            XCTAssertEqual(state.filteredApps.map(\.bundleID), runningIDs)
+            XCTAssertEqual(state.selectedBundleID, ids[10])
+
+            // Before sync arrives: zoomTarget is 1.0, panTarget stays nil, and camera stays at preToggleAt.
+            XCTAssertEqual(lens.zoomTarget ?? 0, 1.0, accuracy: 0.0001)
+            XCTAssertNil(lens.panTarget, "must not glide toward stale cell[10] before layout sync")
+            XCTAssertEqual(lens.at.x, preToggleAt.x, accuracy: 0.001)
+            XCTAssertEqual(lens.at.y, preToggleAt.y, accuracy: 0.001)
+
+            // Once HoneycombLensView syncs the updated 2-app layout, camera targets new cell[0] (.zero) directly.
+            lens.sync(ids: state.filteredApps.map(\.bundleID), metrics: metrics, animated: true)
+            XCTAssertEqual(lens.panTarget, lens.cells[0])
+            XCTAssertEqual(lens.cells[0], .zero)
+            XCTAssertEqual(lens.zoomTarget ?? 0, 1.0, accuracy: 0.0001)
+
+            for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+            XCTAssertEqual(lens.at.x, 0, accuracy: 0.5)
+            XCTAssertEqual(lens.at.y, 0, accuracy: 0.5)
+            XCTAssertFalse(lens.hasActiveAnimation)
+            lens.stop()
+        }
+
+        // 2. Reduce Motion ON: toggling N -> M must not snap `at` to stale pre-sync cell[10] before sync.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = true
+            state.apps = apps
+            state.runningBundleIDs = Set(runningIDs)
+            lens.sync(ids: ids, metrics: metrics)
+
+            let initialCell = lens.cells[5]
+            let staleRunningCell = lens.cells[10]
+            XCTAssertNotEqual(initialCell, staleRunningCell)
+
+            state.selectedBundleID = initialSelectedID
+            lens.centre(on: initialSelectedID)
+            lens.magnify(by: 0.45, phase: .began)
+            lens.magnify(by: 0, phase: .ended)
+            XCTAssertGreaterThan(lens.zoom, 1.2)
+            XCTAssertGreaterThan(lens.rawPinchZoom, 1.2)
+            let preToggleAt = lens.at
+
+            state.toggleRunningOnlyFilter()
+            XCTAssertTrue(state.runningOnlyFilter)
+            XCTAssertEqual(state.selectedBundleID, ids[10])
+
+            // Zoom & rawPinchZoom snap immediately, while camera stays put until sync jumps once to new cell[0].
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertNil(lens.panTarget)
+            XCTAssertEqual(lens.at.x, preToggleAt.x, accuracy: 0.001, "must not snap to stale cell[10] before sync")
+            XCTAssertEqual(lens.at.y, preToggleAt.y, accuracy: 0.001)
+            XCTAssertNotEqual(lens.at, staleRunningCell)
+            XCTAssertFalse(lens.needsDisplayTick)
+
+            lens.sync(ids: state.filteredApps.map(\.bundleID), metrics: metrics, animated: true)
+            XCTAssertEqual(lens.at, lens.cells[0])
+            XCTAssertEqual(lens.at, .zero)
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+            XCTAssertFalse(lens.needsDisplayTick)
+            lens.stop()
+        }
+    }
 }

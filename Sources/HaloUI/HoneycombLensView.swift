@@ -308,9 +308,24 @@ struct HoneycombLensView: View {
         )
     }
 
-    /// High Contrast focus/selection ring tokens drawn around active icons in
-    /// `HoneycombLensCanvas` so keyboard selection and hover remain unmistakable
-    /// under Increase Contrast + Reduce Motion (where lift, repulsion, and hover
+    /// Whether `HoneycombLensCanvas` paints the additive `.plusLighter` ambient
+    /// halo behind hovered/selected/committing icons. Suppressed under macOS
+    /// Reduce Transparency in favor of a crisp focus/selection ring.
+    internal static func showsIconAmbientGlow(reduceTransparency: Bool) -> Bool {
+        !reduceTransparency
+    }
+
+    /// Whether `HoneycombLensCanvas` paints the soft radial glow beneath the
+    /// green running-app indicator dot. Suppressed under macOS Reduce
+    /// Transparency in favor of a crisp perimeter border.
+    internal static func showsRunningDotGlow(reduceTransparency: Bool) -> Bool {
+        !reduceTransparency
+    }
+
+    /// High Contrast / Reduce Transparency focus/selection ring tokens drawn
+    /// around active icons in `HoneycombLensCanvas` so keyboard selection and
+    /// hover remain unmistakable under Increase Contrast, Reduce Transparency,
+    /// and Reduce Motion (where lift, repulsion, ambient glow, and hover
     /// micro-labels are suppressed) and over bright app icons.
     internal struct SelectionRingChromeStyle: Equatable, Sendable {
         let showsRing: Bool
@@ -322,16 +337,17 @@ struct HoneycombLensView: View {
     }
 
     /// Resolves outer dark halo and inner bright ring tokens for an active icon
-    /// in `HoneycombLensCanvas`. Returns `showsRing == false` whenever
-    /// `highContrast == false` or the icon is idle so standard rendering stays
-    /// pixel-for-pixel identical.
+    /// in `HoneycombLensCanvas`. Returns `showsRing == false` whenever both
+    /// `highContrast` and `reduceTransparency` are `false` or the icon is idle
+    /// so standard rendering stays pixel-for-pixel identical.
     internal static func selectionRingChromeStyle(
         highContrast: Bool,
+        reduceTransparency: Bool = false,
         isSelected: Bool,
         isHovered: Bool,
         isCommitting: Bool
     ) -> SelectionRingChromeStyle {
-        guard highContrast, isSelected || isHovered || isCommitting else {
+        guard isSelected || isHovered || isCommitting else {
             return SelectionRingChromeStyle(
                 showsRing: false,
                 outerLineWidth: 0.0,
@@ -342,18 +358,38 @@ struct HoneycombLensView: View {
             )
         }
         let emphasized = isSelected || isCommitting
+        if highContrast {
+            return SelectionRingChromeStyle(
+                showsRing: true,
+                outerLineWidth: emphasized ? 4.0 : 3.5,
+                outerOpacity: 0.85,
+                innerLineWidth: emphasized ? 2.25 : 1.75,
+                innerOpacity: isCommitting ? 1.0 : (isSelected ? 0.96 : 0.85),
+                outset: emphasized ? 4.0 : 3.0
+            )
+        }
+        if reduceTransparency {
+            return SelectionRingChromeStyle(
+                showsRing: true,
+                outerLineWidth: emphasized ? 3.0 : 2.5,
+                outerOpacity: 0.72,
+                innerLineWidth: emphasized ? 1.5 : 1.25,
+                innerOpacity: isCommitting ? 0.96 : (isSelected ? 0.88 : 0.72),
+                outset: emphasized ? 3.5 : 2.5
+            )
+        }
         return SelectionRingChromeStyle(
-            showsRing: true,
-            outerLineWidth: emphasized ? 4.0 : 3.5,
-            outerOpacity: 0.85,
-            innerLineWidth: emphasized ? 2.25 : 1.75,
-            innerOpacity: isCommitting ? 1.0 : (isSelected ? 0.96 : 0.85),
-            outset: emphasized ? 4.0 : 3.0
+            showsRing: false,
+            outerLineWidth: 0.0,
+            outerOpacity: 0.0,
+            innerLineWidth: 0.0,
+            innerOpacity: 0.0,
+            outset: 0.0
         )
     }
 
-    /// High Contrast chrome tokens for the running-app green indicator dot
-    /// drawn beneath icons in `HoneycombLensCanvas`.
+    /// High Contrast / Reduce Transparency chrome tokens for the running-app
+    /// green indicator dot drawn beneath icons in `HoneycombLensCanvas`.
     internal struct RunningDotChromeStyle: Equatable, Sendable {
         let sizeScale: CGFloat
         let borderWidth: CGFloat
@@ -362,20 +398,32 @@ struct HoneycombLensView: View {
 
     /// Resolves scale and dark perimeter border tokens for the ALL honeycomb
     /// running dot. Preserves exact standard sizing and zero border when
-    /// `highContrast == false`, and adds a larger dot with a crisp dark border
-    /// (matching `RadialSectorViews.StatusDot`) when `highContrast == true`.
-    internal static func runningDotChromeStyle(highContrast: Bool) -> RunningDotChromeStyle {
-        if !highContrast {
+    /// `highContrast == false && reduceTransparency == false`, adds a crisp
+    /// perimeter border when `reduceTransparency == true`, and adds a larger
+    /// dot with a stronger dark border (matching `RadialSectorViews.StatusDot`)
+    /// when `highContrast == true`.
+    internal static func runningDotChromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false
+    ) -> RunningDotChromeStyle {
+        if highContrast {
+            return RunningDotChromeStyle(
+                sizeScale: 1.25,
+                borderWidth: 1.5,
+                borderOpacity: 0.88
+            )
+        }
+        if reduceTransparency {
             return RunningDotChromeStyle(
                 sizeScale: 1.0,
-                borderWidth: 0.0,
-                borderOpacity: 0.0
+                borderWidth: 1.0,
+                borderOpacity: 0.72
             )
         }
         return RunningDotChromeStyle(
-            sizeScale: 1.25,
-            borderWidth: 1.5,
-            borderOpacity: 0.88
+            sizeScale: 1.0,
+            borderWidth: 0.0,
+            borderOpacity: 0.0
         )
     }
 
@@ -1263,7 +1311,7 @@ private struct HoneycombLensCanvas: View {
         let active = item.isHovered || item.isSelected || item.isCommitting
 
         // 1. Identity-color ambient glow behind active icon ("lit from within")
-        if active {
+        if active && HoneycombLensView.showsIconAmbientGlow(reduceTransparency: reduceTransparency) {
             let accent = gridState.identityColor(for: item.app.bundleID)
             let haloColor = accent?.swiftUIColor ?? Color.white
             let haloStrength = item.isCommitting
@@ -1340,9 +1388,10 @@ private struct HoneycombLensCanvas: View {
             )
         }
 
-        // 3b. High Contrast focus/selection ring around active icon
+        // 3b. High Contrast / Reduce Transparency focus/selection ring around active icon
         let ringStyle = HoneycombLensView.selectionRingChromeStyle(
             highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
             isSelected: item.isSelected,
             isHovered: item.isHovered,
             isCommitting: item.isCommitting
@@ -1368,11 +1417,13 @@ private struct HoneycombLensCanvas: View {
 
         // 4. Running status green dot
         let dotAlpha = item.isRunning ? Double(min(max((drawSide - 26) / 22, 0), 1)) : 0
-        let dotStyle = HoneycombLensView.runningDotChromeStyle(highContrast: highContrast)
+        let dotStyle = HoneycombLensView.runningDotChromeStyle(
+            highContrast: highContrast,
+            reduceTransparency: reduceTransparency
+        )
         let dotSize = max(4, min(6, drawSide * 0.08)) * dotStyle.sizeScale
         if dotAlpha > 0.02 {
             let dotCenter = CGPoint(x: drawCenter.x, y: drawCenter.y + drawSide * 0.5 + dotSize * 0.85)
-            let glowR = dotSize * 1.4
             let dotRect = CGRect(
                 x: dotCenter.x - dotSize / 2,
                 y: dotCenter.y - dotSize / 2,
@@ -1381,20 +1432,23 @@ private struct HoneycombLensCanvas: View {
             )
             var dotCtx = context
             dotCtx.opacity = finalAlpha * dotAlpha
-            dotCtx.fill(
-                Path(ellipseIn: CGRect(
-                    x: dotCenter.x - glowR,
-                    y: dotCenter.y - glowR,
-                    width: glowR * 2,
-                    height: glowR * 2
-                )),
-                with: .radialGradient(
-                    Self.runningDotGlowGradient,
-                    center: dotCenter,
-                    startRadius: dotSize * 0.3,
-                    endRadius: glowR
+            if HoneycombLensView.showsRunningDotGlow(reduceTransparency: reduceTransparency) {
+                let glowR = dotSize * 1.4
+                dotCtx.fill(
+                    Path(ellipseIn: CGRect(
+                        x: dotCenter.x - glowR,
+                        y: dotCenter.y - glowR,
+                        width: glowR * 2,
+                        height: glowR * 2
+                    )),
+                    with: .radialGradient(
+                        Self.runningDotGlowGradient,
+                        center: dotCenter,
+                        startRadius: dotSize * 0.3,
+                        endRadius: glowR
+                    )
                 )
-            )
+            }
             dotCtx.fill(
                 Path(ellipseIn: dotRect),
                 with: .color(Self.runningDotGreen)

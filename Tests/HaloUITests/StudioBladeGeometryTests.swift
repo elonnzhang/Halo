@@ -384,4 +384,186 @@ final class StudioBladeGeometryTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Leaf veins & radial gradient start radius (single-ring & multi-ring)
+
+    private func extractQuadSubpaths(from path: Path) -> [(start: CGPoint, control: CGPoint, end: CGPoint)] {
+        var result: [(start: CGPoint, control: CGPoint, end: CGPoint)] = []
+        var currentStart: CGPoint?
+        path.forEach { element in
+            switch element {
+            case .move(let pt):
+                currentStart = pt
+            case .quadCurve(let end, let control):
+                if let start = currentStart {
+                    result.append((start: start, control: control, end: end))
+                }
+                currentStart = end
+            case .line, .curve, .closeSubpath:
+                break
+            }
+        }
+        return result
+    }
+
+    func test_veins_singleRingBaseZero_preservesExactOriginAndGeometry() {
+        let theme = makeTheme(shape: .leaf)
+        let radius: CGFloat = 190
+
+        for count in [1, 4, 8, 12] {
+            for index in [0, max(0, count - 1)] {
+                let sector = StudioSector(index: index, count: count, theme: theme)
+                let blade = StudioBladeGeometry(sector: sector, radius: radius)
+                let tag = "single-ring leaf count=\(count) index=\(index)"
+
+                XCTAssertEqual(blade.base, 0, accuracy: 1e-12, tag)
+                XCTAssertEqual(blade.leafGradientStartRadius, 0, accuracy: 1e-12, tag)
+
+                let (primary, branches) = blade.veins()
+                assertNonEmptyFinitePath(primary, "\(tag) primary")
+                assertNonEmptyFinitePath(branches, "\(tag) branches")
+
+                let primaryCurves = extractQuadSubpaths(from: primary)
+                let branchCurves = extractQuadSubpaths(from: branches)
+                XCTAssertEqual(primaryCurves.count, 3, "\(tag) 3 primary ribs")
+                XCTAssertEqual(branchCurves.count, 12, "\(tag) 12 branch veins")
+
+                var primaryIndex = 0
+                var branchIndex = 0
+                for rib in [-0.66, 0.0, 0.66] {
+                    let sway = sin(7 * blade.angle + rib * 3 + 0.8)
+                    let expectedEnd = blade.rim(rib + 0.08 * sway)
+                    let expectedControl = blade.point(rib - 0.14 * sway, at: blade.tip * 0.52)
+
+                    let p = primaryCurves[primaryIndex]
+                    primaryIndex += 1
+                    XCTAssertEqual(p.start.x, 0, accuracy: 1e-12, "\(tag) rib=\(rib) root.x")
+                    XCTAssertEqual(p.start.y, 0, accuracy: 1e-12, "\(tag) rib=\(rib) root.y")
+                    // SwiftUI.Path stores element coordinates in Float32 (~1e-5 at r=190).
+                    XCTAssertEqual(p.control.x, expectedControl.x, accuracy: 1e-4, "\(tag) rib=\(rib) control.x")
+                    XCTAssertEqual(p.control.y, expectedControl.y, accuracy: 1e-4, "\(tag) rib=\(rib) control.y")
+                    XCTAssertEqual(p.end.x, expectedEnd.x, accuracy: 1e-4, "\(tag) rib=\(rib) end.x")
+                    XCTAssertEqual(p.end.y, expectedEnd.y, accuracy: 1e-4, "\(tag) rib=\(rib) end.y")
+
+                    for direction in [-1.0, 1.0] {
+                        for (distance, side) in [(0.49, 0.31), (0.75, 0.16)] {
+                            let t = distance + 0.055 * direction * sway
+                            let expectedStart = CGPoint(
+                                x: 2 * t * (1 - t) * expectedControl.x + t * t * expectedEnd.x,
+                                y: 2 * t * (1 - t) * expectedControl.y + t * t * expectedEnd.y
+                            )
+                            let fork = rib + direction * side
+                            let expectedBend = blade.point(fork, at: blade.tip * (t + 0.12))
+                            let expectedBranchEnd = blade.rim(fork)
+
+                            let b = branchCurves[branchIndex]
+                            branchIndex += 1
+                            XCTAssertEqual(b.start.x, expectedStart.x, accuracy: 1e-4, "\(tag) branch start.x")
+                            XCTAssertEqual(b.start.y, expectedStart.y, accuracy: 1e-4, "\(tag) branch start.y")
+                            XCTAssertEqual(b.control.x, expectedBend.x, accuracy: 1e-4, "\(tag) branch control.x")
+                            XCTAssertEqual(b.control.y, expectedBend.y, accuracy: 1e-4, "\(tag) branch control.y")
+                            XCTAssertEqual(b.end.x, expectedBranchEnd.x, accuracy: 1e-4, "\(tag) branch end.x")
+                            XCTAssertEqual(b.end.y, expectedBranchEnd.y, accuracy: 1e-4, "\(tag) branch end.y")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func test_veins_multiRingAnnularLeaf_anchorsRootControlBranchesAndGradientInsideRingBand() {
+        let theme = makeTheme(shape: .leaf)
+
+        for (slotCount, expectedRingCount) in [(18, 2), (36, 3)] {
+            let layout = RadialGeometry.ringLayout(
+                slotCount: slotCount,
+                baseDiscDiameter: 380,
+                baseTotalDiameter: 660,
+                deadzoneRadius: 56,
+                baseIconSize: 48,
+                baseIconRadius: 114
+            )
+            XCTAssertTrue(layout.isMultiRing, "slots=\(slotCount) must be multi-ring")
+            XCTAssertEqual(layout.rings.count, expectedRingCount, "slots=\(slotCount) ring count")
+            let discRadius = layout.discDiameter / 2
+
+            for (ringIdx, ring) in layout.rings.enumerated() {
+                for offset in [0, ring.count / 2, max(0, ring.count - 1)] {
+                    let slotID = ring.startIndex + offset
+                    let sector = StudioSector(
+                        slot: slotID,
+                        ring: ring,
+                        layout: layout,
+                        theme: theme,
+                        length: 1.0
+                    )
+                    let blade = StudioBladeGeometry(sector: sector, radius: discRadius)
+                    let tag = "slots=\(slotCount) ring=\(ringIdx) offset=\(offset)"
+
+                    XCTAssertGreaterThan(blade.base, 0, tag)
+                    XCTAssertGreaterThan(blade.tip, blade.base, tag)
+                    let expectedStartRadius = min(max(0, blade.base * 0.78), blade.tip)
+                    XCTAssertEqual(blade.leafGradientStartRadius, expectedStartRadius, accuracy: 1e-9, tag)
+                    XCTAssertGreaterThan(blade.leafGradientStartRadius, 0, tag)
+                    XCTAssertLessThan(blade.leafGradientStartRadius, blade.base, tag)
+
+                    let (primary, branches) = blade.veins()
+                    assertNonEmptyFinitePath(primary, "\(tag) primary")
+                    assertNonEmptyFinitePath(branches, "\(tag) branches")
+
+                    let primaryCurves = extractQuadSubpaths(from: primary)
+                    let branchCurves = extractQuadSubpaths(from: branches)
+                    XCTAssertEqual(primaryCurves.count, 3, "\(tag) primary count")
+                    XCTAssertEqual(branchCurves.count, 12, "\(tag) branch count")
+
+                    for (idx, p) in primaryCurves.enumerated() {
+                        XCTAssertTrue(p.start.x.isFinite && p.start.y.isFinite, "\(tag) primary[\(idx)] start finite")
+                        XCTAssertTrue(p.control.x.isFinite && p.control.y.isFinite, "\(tag) primary[\(idx)] control finite")
+                        XCTAssertTrue(p.end.x.isFinite && p.end.y.isFinite, "\(tag) primary[\(idx)] end finite")
+
+                        let rootRadius = hypot(p.start.x, p.start.y)
+                        XCTAssertGreaterThanOrEqual(rootRadius, blade.base * 0.80 - 1e-6, "\(tag) primary[\(idx)] root >= 0.80*base")
+                        XCTAssertLessThanOrEqual(rootRadius, blade.base + 1e-6, "\(tag) primary[\(idx)] root <= base")
+
+                        let controlRadius = hypot(p.control.x, p.control.y)
+                        XCTAssertGreaterThanOrEqual(controlRadius, blade.base - 1e-6, "\(tag) primary[\(idx)] control >= base")
+                        XCTAssertLessThanOrEqual(controlRadius, blade.tip + 1e-6, "\(tag) primary[\(idx)] control <= tip")
+
+                        let endRadius = hypot(p.end.x, p.end.y)
+                        XCTAssertGreaterThanOrEqual(endRadius, blade.base - 1e-4, "\(tag) primary[\(idx)] end >= base")
+                        XCTAssertLessThanOrEqual(endRadius, ring.outerRadius + 1e-4, "\(tag) primary[\(idx)] end <= ring.outerRadius")
+                    }
+
+                    for (idx, b) in branchCurves.enumerated() {
+                        XCTAssertTrue(b.start.x.isFinite && b.start.y.isFinite, "\(tag) branch[\(idx)] start finite")
+                        XCTAssertTrue(b.control.x.isFinite && b.control.y.isFinite, "\(tag) branch[\(idx)] control finite")
+                        XCTAssertTrue(b.end.x.isFinite && b.end.y.isFinite, "\(tag) branch[\(idx)] end finite")
+
+                        let startRadius = hypot(b.start.x, b.start.y)
+                        XCTAssertGreaterThanOrEqual(startRadius, blade.base - 1e-4, "\(tag) branch[\(idx)] start >= base")
+                        XCTAssertLessThanOrEqual(startRadius, blade.tip + 1e-4, "\(tag) branch[\(idx)] start <= tip")
+
+                        let bendRadius = hypot(b.control.x, b.control.y)
+                        XCTAssertGreaterThanOrEqual(bendRadius, blade.base - 1e-4, "\(tag) branch[\(idx)] bend >= base")
+                        XCTAssertLessThanOrEqual(bendRadius, blade.tip + 1e-4, "\(tag) branch[\(idx)] bend <= tip")
+
+                        let endRadius = hypot(b.end.x, b.end.y)
+                        XCTAssertGreaterThanOrEqual(endRadius, blade.base - 1e-4, "\(tag) branch[\(idx)] end >= base")
+                        XCTAssertLessThanOrEqual(endRadius, ring.outerRadius + 1e-4, "\(tag) branch[\(idx)] end <= ring.outerRadius")
+                    }
+                }
+            }
+        }
+
+        // Guard edge cases: non-finite / zero / negative radius -> 0, and base > tip clamps to tip.
+        let annularSector = StudioSector(index: 0, count: 12, theme: theme, innerRadiusFraction: 0.6, outerRadiusFraction: 1.0)
+        for badRadius: CGFloat in [0, -50, .nan, .infinity, -.infinity] {
+            let blade = StudioBladeGeometry(sector: annularSector, radius: badRadius)
+            XCTAssertEqual(blade.leafGradientStartRadius, 0)
+        }
+        let invertedSector = StudioSector(index: 0, count: 12, theme: theme, innerRadiusFraction: 0.9, outerRadiusFraction: 0.5)
+        let invertedBlade = StudioBladeGeometry(sector: invertedSector, radius: 200)
+        XCTAssertLessThanOrEqual(invertedBlade.leafGradientStartRadius, invertedBlade.tip)
+        XCTAssertGreaterThanOrEqual(invertedBlade.leafGradientStartRadius, 0)
+    }
 }

@@ -3095,4 +3095,121 @@ final class HoneycombLensGeometryTests: XCTestCase {
         XCTAssertFalse(lens.isMoving)
         lens.stop()
     }
+
+    // MARK: - Batch 347 / Wave-159: resetZoom rawPinchZoom sync, recenterCamera & empty-to-nonempty animation
+
+    func test_resetZoom_immediateSnapBranches_resetsRawPinchZoomToOne() {
+        let ids = (0..<19).map { "app.\($0)" }
+
+        // 1. Reduce Motion ON (recenterCamera: true and recenterCamera: false) after overscrolled pinch.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = true
+            lens.sync(ids: ids, metrics: m)
+
+            lens.centre(on: ids[10])
+            let cell10 = lens.cells[10]
+            XCTAssertEqual(lens.at, cell10)
+
+            // Active overscrolled pinch leaves rawPinchZoom well above maxZoom.
+            lens.magnify(by: 1.2, phase: .began)
+            XCTAssertTrue(lens.isPinching)
+            XCTAssertTrue(lens.isZoomOverscrolled)
+            XCTAssertGreaterThan(lens.rawPinchZoom, HoneycombLensGeometry.maxZoom)
+
+            // Default resetZoom(recenterCamera: true): snaps zoom, rawPinchZoom, and camera to cells[0].
+            lens.resetZoom()
+            XCTAssertFalse(lens.isPinching)
+            XCTAssertFalse(lens.isZoomOverscrolled)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertNil(lens.panTarget)
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.at, lens.cells[0])
+            XCTAssertFalse(lens.needsDisplayTick)
+
+            // Pinch again while centered on cell10, then resetZoom(recenterCamera: false):
+            // resets zoom & rawPinchZoom to 1.0 without jumping camera away from cell10.
+            lens.centre(on: ids[10])
+            lens.magnify(by: 0.5, phase: .began)
+            lens.magnify(by: 0, phase: .ended)
+            XCTAssertGreaterThan(lens.zoom, 1.2)
+            XCTAssertGreaterThan(lens.rawPinchZoom, 1.2)
+
+            lens.resetZoom(centeringOn: ids[0], recenterCamera: false)
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertNil(lens.panTarget)
+            XCTAssertEqual(lens.at, cell10, "recenterCamera: false must preserve camera position")
+            XCTAssertFalse(lens.needsDisplayTick)
+            lens.stop()
+        }
+
+        // 2. Empty cells with Reduce Motion OFF and allowAnimationWhenCurrentlyEmpty: false (default):
+        //    snaps immediately and resets rawPinchZoom to 1.0.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            lens.sync(ids: ids, metrics: m)
+
+            lens.magnify(by: 0.5, phase: .began)
+            lens.magnify(by: 0, phase: .ended)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertEqual(lens.zoom, 1.5, accuracy: 0.005)
+            XCTAssertEqual(lens.rawPinchZoom, 1.5, accuracy: 0.005)
+
+            lens.sync(ids: [], metrics: m, animated: true)
+            XCTAssertTrue(lens.cells.isEmpty)
+            XCTAssertEqual(lens.zoom, 1.5, accuracy: 0.005)
+            XCTAssertEqual(lens.rawPinchZoom, 1.5, accuracy: 0.005)
+
+            lens.resetZoom()
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+            XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertEqual(lens.at, .zero)
+            XCTAssertFalse(lens.needsDisplayTick)
+            lens.stop()
+        }
+
+        // 3. Empty cells with Reduce Motion OFF and allowAnimationWhenCurrentlyEmpty: true:
+        //    queues spring zoomTarget == 1.0 and keeps needsDisplayTick alive across subsequent sync.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            lens.sync(ids: ids, metrics: m)
+
+            lens.zoomBy(factor: 1.45)
+            for _ in 0..<180 { _ = lens.advance(dt: 1.0 / 60.0) }
+            lens.sync(ids: [], metrics: m, animated: true)
+            XCTAssertTrue(lens.cells.isEmpty)
+            XCTAssertEqual(lens.zoom, 1.45, accuracy: 0.005)
+
+            lens.resetZoom(
+                centeringOn: ids[0],
+                recenterCamera: false,
+                allowAnimationWhenCurrentlyEmpty: true
+            )
+            XCTAssertEqual(lens.zoom, 1.45, accuracy: 0.005)
+            XCTAssertEqual(lens.zoomTarget ?? 0, 1.0, accuracy: 0.0001)
+            XCTAssertNil(lens.panTarget)
+            XCTAssertTrue(lens.hasActiveAnimation)
+            XCTAssertTrue(lens.needsDisplayTick)
+
+            lens.sync(ids: ids, metrics: m, animated: true)
+            XCTAssertEqual(lens.zoomTarget ?? 0, 1.0, accuracy: 0.0001)
+            XCTAssertTrue(lens.hasActiveAnimation)
+            XCTAssertTrue(lens.needsDisplayTick)
+
+            for _ in 0..<240 { _ = lens.advance(dt: 1.0 / 60.0) }
+            XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.005)
+            XCTAssertNil(lens.zoomTarget)
+            XCTAssertFalse(lens.hasActiveAnimation)
+            lens.stop()
+        }
+    }
 }

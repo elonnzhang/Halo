@@ -367,4 +367,295 @@ final class AppPreferencesExternalSyncTests: XCTestCase {
         XCTAssertEqual(primaryEmissions, 3)
         XCTAssertEqual(primary.appearanceMode, .dark)
     }
+
+    // MARK: - Unread & back-to-back external JSON writes (Wave-159 F3)
+
+    private func makePreMigratedDefaults(
+        initialProfile: BindingProfile,
+        whitelist: [String]? = nil,
+        actions: [String: [HaloAction]]? = nil
+    ) throws -> UserDefaults {
+        let defaults = freshDefaults()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        defaults.set(try encoder.encode([initialProfile]), forKey: AppPreferences.Keys.profilesV1)
+        defaults.set(initialProfile.id.uuidString, forKey: AppPreferences.Keys.activeProfile)
+        defaults.set(true, forKey: AppPreferences.Keys.profilesFrequencyMigrated)
+        defaults.set(true, forKey: AppPreferences.Keys.dockDefaultPresetSeeded)
+        if let whitelist {
+            defaults.set(try encoder.encode(whitelist), forKey: AppPreferences.Keys.whitelist)
+        }
+        if let actions {
+            defaults.set(try encoder.encode(actions), forKey: AppPreferences.Keys.actionBindings)
+        }
+        return defaults
+    }
+
+    func test_externalJSONWrites_beforeFirstRead_emitObjectWillChangeAndKeepLazyCachesNil() throws {
+        let initialProfile = BindingProfile(
+            name: "Initial",
+            pinnedBundleIDs: ["com.apple.Finder", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            slotSource: .usageAndPins
+        )
+        let defaults = try makePreMigratedDefaults(initialProfile: initialProfile)
+        let prefs = AppPreferences(defaults: defaults)
+
+        // All 3 JSON caches start cold/lazy right after init.
+        XCTAssertNil(prefs._whitelistCache)
+        XCTAssertNil(prefs._actionMapCache)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        var emissionCount = 0
+        let token = prefs.objectWillChange.sink { emissionCount += 1 }
+        defer { token.cancel() }
+
+        // 1. External whitelist write before first read emits once and keeps cache lazy.
+        let externalWhitelist = try JSONEncoder().encode(["com.external.beforeRead"])
+        defaults.set(externalWhitelist, forKey: AppPreferences.Keys.whitelist)
+        XCTAssertEqual(emissionCount, 1)
+        XCTAssertNil(prefs._whitelistCache)
+
+        // 2. External action bindings write before first read emits once and keeps cache lazy.
+        let externalAction = HaloAction(
+            id: UUID(),
+            label: "Before Read",
+            kind: .openURL,
+            payload: "https://example.com/before-read",
+            sfSymbol: "bolt"
+        )
+        let externalActions = try JSONEncoder().encode(["com.apple.Safari": [externalAction]])
+        defaults.set(externalActions, forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertEqual(emissionCount, 2)
+        XCTAssertNil(prefs._actionMapCache)
+
+        // 3. External profilesV1 write before first read emits once and keeps profiles lazy.
+        let profileA = BindingProfile(
+            name: "Alpha",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .mruOnly,
+            slotSource: .usageAndPins
+        )
+        let profileB = BindingProfile(
+            name: "Beta",
+            pinnedBundleIDs: ["com.apple.Terminal", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            slotSource: .usageAndPins
+        )
+        defaults.set(try JSONEncoder().encode([profileA, profileB]), forKey: AppPreferences.Keys.profilesV1)
+        XCTAssertEqual(emissionCount, 3)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        // 4. External activeProfile write before first read also emits once and stays lazy.
+        defaults.set(profileB.id.uuidString, forKey: AppPreferences.Keys.activeProfile)
+        XCTAssertEqual(emissionCount, 4)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        // Subsequent reads decode the latest external payloads cleanly.
+        XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.external.beforeRead"])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Safari").map(\.label), ["Before Read"])
+        XCTAssertEqual(prefs.profiles.map(\.name), ["Alpha", "Beta"])
+        XCTAssertEqual(prefs.activeProfileID, profileB.id)
+        XCTAssertNotNil(prefs._whitelistCache)
+        XCTAssertNotNil(prefs._actionMapCache)
+        XCTAssertTrue(prefs._profilesLoaded)
+    }
+
+    func test_externalJSONWrites_backToBackWithoutInterveningRead_emitOnEveryChange() throws {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        // Warm caches first, then perform consecutive external writes without reading between them.
+        prefs.whitelistedBundleIDs = ["com.initial.wl"]
+        let initialAction = HaloAction(
+            id: UUID(),
+            label: "Initial",
+            kind: .openURL,
+            payload: "https://example.com/initial",
+            sfSymbol: "star"
+        )
+        prefs.setActions([initialAction], forBundleID: "com.apple.Safari")
+        _ = prefs.activeProfile
+
+        var emissionCount = 0
+        let token = prefs.objectWillChange.sink { emissionCount += 1 }
+        defer { token.cancel() }
+
+        // Back-to-back whitelist writes (plus removal and re-write) with zero intervening reads.
+        defaults.set(try JSONEncoder().encode(["com.ext.wl1"]), forKey: AppPreferences.Keys.whitelist)
+        XCTAssertEqual(emissionCount, 1)
+        XCTAssertNil(prefs._whitelistCache)
+
+        defaults.set(try JSONEncoder().encode(["com.ext.wl2"]), forKey: AppPreferences.Keys.whitelist)
+        XCTAssertEqual(emissionCount, 2)
+        XCTAssertNil(prefs._whitelistCache)
+
+        defaults.removeObject(forKey: AppPreferences.Keys.whitelist)
+        XCTAssertEqual(emissionCount, 3)
+        XCTAssertNil(prefs._whitelistCache)
+
+        defaults.set(try JSONEncoder().encode(["com.ext.wl3"]), forKey: AppPreferences.Keys.whitelist)
+        XCTAssertEqual(emissionCount, 4)
+        XCTAssertNil(prefs._whitelistCache)
+
+        // Back-to-back actionBindings writes (plus removal and re-write) with zero intervening reads.
+        let action1 = HaloAction(id: UUID(), label: "First", kind: .openURL, payload: "https://example.com/1", sfSymbol: "1.circle")
+        let action2 = HaloAction(id: UUID(), label: "Second", kind: .openURL, payload: "https://example.com/2", sfSymbol: "2.circle")
+        let action3 = HaloAction(id: UUID(), label: "Third", kind: .openURL, payload: "https://example.com/3", sfSymbol: "3.circle")
+
+        defaults.set(try JSONEncoder().encode(["com.apple.Notes": [action1]]), forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertEqual(emissionCount, 5)
+        XCTAssertNil(prefs._actionMapCache)
+
+        defaults.set(try JSONEncoder().encode(["com.apple.Notes": [action2]]), forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertEqual(emissionCount, 6)
+        XCTAssertNil(prefs._actionMapCache)
+
+        defaults.removeObject(forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertEqual(emissionCount, 7)
+        XCTAssertNil(prefs._actionMapCache)
+
+        defaults.set(try JSONEncoder().encode(["com.apple.Mail": [action3]]), forKey: AppPreferences.Keys.actionBindings)
+        XCTAssertEqual(emissionCount, 8)
+        XCTAssertNil(prefs._actionMapCache)
+
+        // Back-to-back profiles.v1 then activeProfile writes without reading between them.
+        let profileA = BindingProfile(
+            name: "One",
+            pinnedBundleIDs: ["com.apple.Finder", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            slotSource: .usageAndPins
+        )
+        let profileB = BindingProfile(
+            name: "Two",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .mruOnly,
+            slotSource: .usageAndPins
+        )
+        let profileC = BindingProfile(
+            name: "Three",
+            pinnedBundleIDs: ["com.apple.Terminal", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            slotSource: .usageAndPins
+        )
+
+        defaults.set(try JSONEncoder().encode([profileA, profileB]), forKey: AppPreferences.Keys.profilesV1)
+        XCTAssertEqual(emissionCount, 9)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        defaults.set(profileB.id.uuidString, forKey: AppPreferences.Keys.activeProfile)
+        XCTAssertEqual(emissionCount, 10)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        defaults.set(try JSONEncoder().encode([profileA, profileB, profileC]), forKey: AppPreferences.Keys.profilesV1)
+        XCTAssertEqual(emissionCount, 11)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        defaults.set(profileC.id.uuidString, forKey: AppPreferences.Keys.activeProfile)
+        XCTAssertEqual(emissionCount, 12)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        // Final reads observe the last values in each sequence.
+        XCTAssertEqual(prefs.whitelistedBundleIDs, ["com.ext.wl3"])
+        XCTAssertEqual(prefs.actions(forBundleID: "com.apple.Mail").map(\.label), ["Third"])
+        XCTAssertTrue(prefs.actions(forBundleID: "com.apple.Notes").isEmpty)
+        XCTAssertEqual(prefs.profiles.map(\.name), ["One", "Two", "Three"])
+        XCTAssertEqual(prefs.activeProfileID, profileC.id)
+    }
+
+    func test_externalJSONWrites_sameValueAndUnrelatedKeys_emitZeroNotifications() throws {
+        let initialProfile = BindingProfile(
+            name: "Stable",
+            pinnedBundleIDs: ["com.apple.Finder", nil, nil, nil],
+            slotCount: 4,
+            frequencyProfile: .balanced,
+            slotSource: .usageAndPins
+        )
+        let initialAction = HaloAction(
+            id: UUID(),
+            label: "Stable Action",
+            kind: .openURL,
+            payload: "https://example.com/stable",
+            sfSymbol: "checkmark"
+        )
+        let defaults = try makePreMigratedDefaults(
+            initialProfile: initialProfile,
+            whitelist: ["com.example.stable"],
+            actions: ["com.apple.Safari": [initialAction]]
+        )
+        let prefs = AppPreferences(defaults: defaults)
+
+        XCTAssertNil(prefs._whitelistCache)
+        XCTAssertNil(prefs._actionMapCache)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        var emissionCount = 0
+        let token = prefs.objectWillChange.sink { emissionCount += 1 }
+        defer { token.cancel() }
+
+        // 1. Before first read: same-value overwrites & unrelated keys emit 0 notifications and keep caches cold.
+        let storedWhitelist = try XCTUnwrap(defaults.data(forKey: AppPreferences.Keys.whitelist))
+        let storedActions = try XCTUnwrap(defaults.data(forKey: AppPreferences.Keys.actionBindings))
+        let storedProfiles = try XCTUnwrap(defaults.data(forKey: AppPreferences.Keys.profilesV1))
+        let storedActiveID = try XCTUnwrap(defaults.string(forKey: AppPreferences.Keys.activeProfile))
+
+        defaults.set(storedWhitelist, forKey: AppPreferences.Keys.whitelist)
+        defaults.set(storedActions, forKey: AppPreferences.Keys.actionBindings)
+        defaults.set(storedProfiles, forKey: AppPreferences.Keys.profilesV1)
+        defaults.set(storedActiveID, forKey: AppPreferences.Keys.activeProfile)
+        defaults.set(Data("{\"usage\":1}".utf8), forKey: UsageStore.storageKey)
+        defaults.set(12, forKey: "halo.practice.stats.v1")
+        defaults.set("0 0 600 400 0 0 1440 900 ", forKey: "NSWindow Frame Settings")
+        XCTAssertEqual(emissionCount, 0)
+        XCTAssertNil(prefs._whitelistCache)
+        XCTAssertNil(prefs._actionMapCache)
+        XCTAssertFalse(prefs._profilesLoaded)
+
+        // 2. Internal JSON mutations emit exactly once each (no echo) and update snapshots.
+        prefs.whitelistedBundleIDs = ["com.example.updated"]
+        XCTAssertEqual(emissionCount, 1)
+
+        let updatedAction = HaloAction(
+            id: UUID(),
+            label: "Updated",
+            kind: .openURL,
+            payload: "https://example.com/updated",
+            sfSymbol: "pencil"
+        )
+        prefs.setActions([updatedAction], forBundleID: "com.apple.Notes")
+        XCTAssertEqual(emissionCount, 2)
+
+        let second = prefs.addProfile(name: "Second", cloning: nil)
+        XCTAssertEqual(emissionCount, 3)
+
+        prefs.switchToProfile(second.id)
+        XCTAssertEqual(emissionCount, 4)
+
+        // Re-writing exact current payloads & unrelated keys after internal writes emits 0 notifications
+        // and preserves every loaded cache.
+        defaults.set(try XCTUnwrap(defaults.data(forKey: AppPreferences.Keys.whitelist)), forKey: AppPreferences.Keys.whitelist)
+        defaults.set(try XCTUnwrap(defaults.data(forKey: AppPreferences.Keys.actionBindings)), forKey: AppPreferences.Keys.actionBindings)
+        defaults.set(try XCTUnwrap(defaults.data(forKey: AppPreferences.Keys.profilesV1)), forKey: AppPreferences.Keys.profilesV1)
+        defaults.set(try XCTUnwrap(defaults.string(forKey: AppPreferences.Keys.activeProfile)), forKey: AppPreferences.Keys.activeProfile)
+        defaults.set(Data("{\"usage\":2}".utf8), forKey: UsageStore.storageKey)
+        XCTAssertEqual(emissionCount, 4)
+        XCTAssertEqual(prefs._whitelistCache?.ordered, ["com.example.updated"])
+        XCTAssertEqual(prefs._actionMapCache?["com.apple.Notes"]?.map(\.label), ["Updated"])
+        XCTAssertTrue(prefs._profilesLoaded)
+
+        // Clearing all actions internally sets snapshot to nil; removing already-absent key emits 0.
+        prefs.setActions([], forBundleID: "com.apple.Safari")
+        XCTAssertEqual(emissionCount, 5)
+        prefs.setActions([], forBundleID: "com.apple.Notes")
+        XCTAssertEqual(emissionCount, 6)
+        defaults.removeObject(forKey: AppPreferences.Keys.actionBindings)
+        defaults.set(Data("{\"usage\":3}".utf8), forKey: UsageStore.storageKey)
+        XCTAssertEqual(emissionCount, 6)
+    }
 }

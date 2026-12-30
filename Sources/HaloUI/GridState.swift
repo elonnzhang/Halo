@@ -2052,7 +2052,13 @@ public final class GridState: ObservableObject {
         runningOnlyFilter.toggle()
         reconcileFilterSelection(previousTopBundleID: previousTopID)
         if abs(lens.zoom - 1.0) > 0.02 || abs((lens.zoomTarget ?? lens.zoom) - 1.0) > 0.02 {
-            lens.resetZoom(centeringOn: selectedBundleID)
+            let nextIDs = filteredApps.map(\.bundleID)
+            let willSyncNewLayout = nextIDs != lens.ids
+            lens.resetZoom(
+                centeringOn: selectedBundleID,
+                recenterCamera: !willSyncNewLayout,
+                allowAnimationWhenCurrentlyEmpty: !nextIDs.isEmpty
+            )
         }
     }
 

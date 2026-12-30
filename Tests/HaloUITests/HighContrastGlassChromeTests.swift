@@ -740,6 +740,145 @@ final class HighContrastGlassChromeTests: XCTestCase {
         XCTAssertGreaterThan(hc.borderOpacity, standard.borderOpacity)
     }
 
+    // MARK: - HoneycombLensView Reduce Transparency glow suppression & focus chrome (Wave-159 F4)
+
+    func test_honeycombLensView_reduceTransparency_suppressesAmbientAndRunningDotGlows() {
+        XCTAssertTrue(HoneycombLensView.showsIconAmbientGlow(reduceTransparency: false))
+        XCTAssertFalse(HoneycombLensView.showsIconAmbientGlow(reduceTransparency: true))
+
+        XCTAssertTrue(HoneycombLensView.showsRunningDotGlow(reduceTransparency: false))
+        XCTAssertFalse(HoneycombLensView.showsRunningDotGlow(reduceTransparency: true))
+    }
+
+    func test_honeycombLensView_selectionRingChromeStyle_reduceTransparencyActiveAndIdleStates() {
+        // Idle remains off even under Reduce Transparency (with or without High Contrast).
+        for highContrast in [false, true] {
+            let idle = HoneycombLensView.selectionRingChromeStyle(
+                highContrast: highContrast,
+                reduceTransparency: true,
+                isSelected: false,
+                isHovered: false,
+                isCommitting: false
+            )
+            XCTAssertFalse(idle.showsRing)
+            XCTAssertEqual(idle.outerLineWidth, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(idle.outerOpacity, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(idle.innerLineWidth, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(idle.innerOpacity, 0.0, accuracy: 0.0001)
+            XCTAssertEqual(idle.outset, 0.0, accuracy: 0.0001)
+        }
+
+        // Standard mode (both flags false) remains completely disabled.
+        let standardSelected = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: false,
+            reduceTransparency: false,
+            isSelected: true,
+            isHovered: false,
+            isCommitting: false
+        )
+        XCTAssertFalse(standardSelected.showsRing)
+
+        // Reduce Transparency without High Contrast enables a crisp focus/selection ring.
+        let rtHovered = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: false,
+            reduceTransparency: true,
+            isSelected: false,
+            isHovered: true,
+            isCommitting: false
+        )
+        XCTAssertTrue(rtHovered.showsRing)
+        XCTAssertEqual(rtHovered.outerLineWidth, 2.5, accuracy: 0.0001)
+        XCTAssertEqual(rtHovered.outerOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(rtHovered.innerLineWidth, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(rtHovered.innerOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(rtHovered.outset, 2.5, accuracy: 0.0001)
+
+        let rtSelected = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: false,
+            reduceTransparency: true,
+            isSelected: true,
+            isHovered: false,
+            isCommitting: false
+        )
+        XCTAssertTrue(rtSelected.showsRing)
+        XCTAssertEqual(rtSelected.outerLineWidth, 3.0, accuracy: 0.0001)
+        XCTAssertEqual(rtSelected.outerOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(rtSelected.innerLineWidth, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(rtSelected.innerOpacity, 0.88, accuracy: 0.0001)
+        XCTAssertEqual(rtSelected.outset, 3.5, accuracy: 0.0001)
+        XCTAssertGreaterThan(rtSelected.outerLineWidth, rtHovered.outerLineWidth)
+        XCTAssertGreaterThan(rtSelected.innerLineWidth, rtHovered.innerLineWidth)
+        XCTAssertGreaterThan(rtSelected.innerOpacity, rtHovered.innerOpacity)
+        XCTAssertGreaterThan(rtSelected.outset, rtHovered.outset)
+
+        let rtCommitting = HoneycombLensView.selectionRingChromeStyle(
+            highContrast: false,
+            reduceTransparency: true,
+            isSelected: false,
+            isHovered: false,
+            isCommitting: true
+        )
+        XCTAssertTrue(rtCommitting.showsRing)
+        XCTAssertEqual(rtCommitting.outerLineWidth, 3.0, accuracy: 0.0001)
+        XCTAssertEqual(rtCommitting.outerOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertEqual(rtCommitting.innerLineWidth, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(rtCommitting.innerOpacity, 0.96, accuracy: 0.0001)
+        XCTAssertEqual(rtCommitting.outset, 3.5, accuracy: 0.0001)
+        XCTAssertGreaterThan(rtCommitting.innerOpacity, rtSelected.innerOpacity)
+
+        // When High Contrast is also active, exact High Contrast tokens take precedence.
+        for (isSelected, isHovered, isCommitting) in [(false, true, false), (true, false, false), (true, false, true)] {
+            let hcOnly = HoneycombLensView.selectionRingChromeStyle(
+                highContrast: true,
+                reduceTransparency: false,
+                isSelected: isSelected,
+                isHovered: isHovered,
+                isCommitting: isCommitting
+            )
+            let hcAndRT = HoneycombLensView.selectionRingChromeStyle(
+                highContrast: true,
+                reduceTransparency: true,
+                isSelected: isSelected,
+                isHovered: isHovered,
+                isCommitting: isCommitting
+            )
+            XCTAssertEqual(hcAndRT, hcOnly)
+        }
+    }
+
+    func test_honeycombLensView_runningDotChromeStyle_reduceTransparencyAddsCrispBorder() {
+        let standard = HoneycombLensView.runningDotChromeStyle(
+            highContrast: false,
+            reduceTransparency: false
+        )
+        XCTAssertEqual(standard.sizeScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderWidth, 0.0, accuracy: 0.0001)
+        XCTAssertEqual(standard.borderOpacity, 0.0, accuracy: 0.0001)
+
+        let reduceTransparencyOnly = HoneycombLensView.runningDotChromeStyle(
+            highContrast: false,
+            reduceTransparency: true
+        )
+        XCTAssertEqual(reduceTransparencyOnly.sizeScale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(reduceTransparencyOnly.borderWidth, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(reduceTransparencyOnly.borderOpacity, 0.72, accuracy: 0.0001)
+        XCTAssertGreaterThan(reduceTransparencyOnly.borderWidth, standard.borderWidth)
+        XCTAssertGreaterThan(reduceTransparencyOnly.borderOpacity, standard.borderOpacity)
+
+        let highContrastOnly = HoneycombLensView.runningDotChromeStyle(
+            highContrast: true,
+            reduceTransparency: false
+        )
+        let highContrastAndRT = HoneycombLensView.runningDotChromeStyle(
+            highContrast: true,
+            reduceTransparency: true
+        )
+        XCTAssertEqual(highContrastAndRT, highContrastOnly)
+        XCTAssertEqual(highContrastAndRT.sizeScale, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(highContrastAndRT.borderWidth, 1.5, accuracy: 0.0001)
+        XCTAssertEqual(highContrastAndRT.borderOpacity, 0.88, accuracy: 0.0001)
+    }
+
     // MARK: - StudioWidgets.clockChromeStyle
 
     func test_studioWidgets_clockChromeStyle_standardVsHighContrast() {

@@ -207,6 +207,9 @@ public final class AppPreferences: ObservableObject {
         migrateFrequencyIntoProfilesIfNeeded()
         migrateDockDefaultPresetIfNeeded()
         refreshLayoutSnapshots()
+        _whitelistDefaultsSnapshot = defaults.data(forKey: Keys.whitelist)
+        _actionMapDefaultsSnapshot = defaults.data(forKey: Keys.actionBindings)
+        _profilesDefaultsSnapshot = currentProfilesDefaultsSnapshot()
         _externalScalarSnapshot = captureExternalScalarSnapshot()
         _defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -319,24 +322,24 @@ public final class AppPreferences: ObservableObject {
             didInvalidate = true
         }
 
-        if _whitelistCache != nil,
-           defaults.data(forKey: Keys.whitelist) != _whitelistDefaultsSnapshot {
+        let nextWhitelist = defaults.data(forKey: Keys.whitelist)
+        if nextWhitelist != _whitelistDefaultsSnapshot {
             _whitelistCache = nil
-            _whitelistDefaultsSnapshot = nil
+            _whitelistDefaultsSnapshot = nextWhitelist
             didInvalidate = true
         }
 
-        if _actionMapCache != nil,
-           defaults.data(forKey: Keys.actionBindings) != _actionMapDefaultsSnapshot {
+        let nextActionMap = defaults.data(forKey: Keys.actionBindings)
+        if nextActionMap != _actionMapDefaultsSnapshot {
             _actionMapCache = nil
-            _actionMapDefaultsSnapshot = nil
+            _actionMapDefaultsSnapshot = nextActionMap
             didInvalidate = true
         }
 
-        if _profilesLoaded,
-           currentProfilesDefaultsSnapshot() != _profilesDefaultsSnapshot {
+        let nextProfiles = currentProfilesDefaultsSnapshot()
+        if nextProfiles != _profilesDefaultsSnapshot {
             _profilesLoaded = false
-            _profilesDefaultsSnapshot = nil
+            _profilesDefaultsSnapshot = nextProfiles
             didInvalidate = true
         }
 

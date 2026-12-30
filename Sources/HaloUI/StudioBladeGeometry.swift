@@ -125,27 +125,49 @@ struct StudioBladeGeometry {
         return path
     }
 
+    /// Inner radius for leaf radial gradients (body shading and primary vein light),
+    /// matching `drawPetal` on multi-ring annular sectors while staying `0` on
+    /// single-ring (`base == 0`) wheels.
+    internal var leafGradientStartRadius: CGFloat {
+        guard base.isFinite, base > 0, tip.isFinite, tip > 0 else { return 0 }
+        return min(max(0, base * 0.78), tip)
+    }
+
     /// Lotus veins fan out from the petiole and bifurcate towards the margin.
     func veins() -> (primary: Path, branches: Path) {
-        guard safeRadius > 0 else { return (Path(), Path()) }
+        guard safeRadius > 0, tip.isFinite, tip > 0 else { return (Path(), Path()) }
+        let safeBase = (base.isFinite && base > 0) ? base : 0
+        let span = max(0, tip - safeBase)
         var primary = Path()
         var branches = Path()
         for rib in [-0.66, 0, 0.66] {
             let sway = sin(7 * angle + rib * 3 + 0.8)
+            guard sway.isFinite else { continue }
             let end = rim(rib + 0.08 * sway)
-            let control = point(rib - 0.14 * sway, at: tip * 0.52)
-            primary.move(to: .zero)
+            let root: CGPoint = safeBase > 0 ? point(rib * 0.22, at: safeBase * 0.85) : .zero
+            let control = point(rib - 0.14 * sway, at: safeBase + span * 0.52)
+            guard root.x.isFinite, root.y.isFinite,
+                  control.x.isFinite, control.y.isFinite,
+                  end.x.isFinite, end.y.isFinite else { continue }
+            primary.move(to: root)
             primary.addQuadCurve(to: end, control: control)
             // Attach both generations of smaller veins to the actual curved rib.
             for direction in [-1.0, 1.0] {
                 for (distance, side) in [(0.49, 0.31), (0.75, 0.16)] {
                     let t = distance + 0.055 * direction * sway
-                    let start = CGPoint(x: 2 * t * (1 - t) * control.x + t * t * end.x,
-                                        y: 2 * t * (1 - t) * control.y + t * t * end.y)
+                    let oneMinusT = 1 - t
+                    let start = CGPoint(
+                        x: oneMinusT * oneMinusT * root.x + 2 * t * oneMinusT * control.x + t * t * end.x,
+                        y: oneMinusT * oneMinusT * root.y + 2 * t * oneMinusT * control.y + t * t * end.y
+                    )
                     let fork = rib + direction * side
-                    let bend = point(fork, at: tip * (t + 0.12))
+                    let bend = point(fork, at: safeBase + span * (t + 0.12))
+                    let branchEnd = rim(fork)
+                    guard start.x.isFinite, start.y.isFinite,
+                          bend.x.isFinite, bend.y.isFinite,
+                          branchEnd.x.isFinite, branchEnd.y.isFinite else { continue }
                     branches.move(to: start)
-                    branches.addQuadCurve(to: rim(fork), control: bend)
+                    branches.addQuadCurve(to: branchEnd, control: bend)
                 }
             }
         }
