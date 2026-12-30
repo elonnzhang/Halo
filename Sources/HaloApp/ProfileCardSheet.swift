@@ -1589,17 +1589,25 @@ struct ProfileCardCanvas: View {
     let theme: ProfileCardTheme
 
     private var palette: CardPalette {
-        CardPalette(theme: theme, accent: resolvedAmbientColor)
+        CardPalette(
+            theme: theme,
+            accent: resolvedAmbientColor,
+            ambientTint: resolvedAmbientTint
+        )
+    }
+
+    private var resolvedAmbientTint: IdentityColor? {
+        if let tint = model.ambientTint {
+            return tint
+        }
+        if let firstChromatic = model.slots.compactMap(\.identityColor).first(where: { $0.chroma > 0.02 }) {
+            return firstChromatic
+        }
+        return nil
     }
 
     private var resolvedAmbientColor: Color {
-        if let tint = model.ambientTint {
-            return tint.swiftUIColor
-        }
-        if let firstChromatic = model.slots.compactMap(\.identityColor).first(where: { $0.chroma > 0.02 }) {
-            return firstChromatic.swiftUIColor
-        }
-        return IdentityColor(lightness: 0.64, chroma: 0.16, hue: 256).swiftUIColor
+        (resolvedAmbientTint ?? IdentityColor(lightness: 0.64, chroma: 0.16, hue: 256)).swiftUIColor
     }
 
     /// Non-empty slots (pinned, auto-filled, or open Dock apps) listed in the legend.
@@ -1702,9 +1710,9 @@ struct ProfileCardCanvas: View {
             // Eyebrow badge
             HStack(spacing: 8) {
                 Circle()
-                    .fill(palette.accent)
+                    .fill(palette.badgeIconAccent)
                     .frame(width: 9, height: 9)
-                    .shadow(color: palette.accent.opacity(0.65), radius: 5)
+                    .shadow(color: palette.badgeIconAccent.opacity(0.65), radius: 5)
                 Text("HALO PROFILE")
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
                     .tracking(2.0)
@@ -1764,7 +1772,7 @@ struct ProfileCardCanvas: View {
         HStack(spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.badgeIconAccent)
             Text(text)
                 .font(.system(size: 13.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(palette.badgeText)
@@ -1835,7 +1843,7 @@ struct ProfileCardCanvas: View {
         HStack(spacing: 10) {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.accent)
+                .foregroundStyle(palette.badgeIconAccent)
             Text(verbatim: "+\(hiddenCount)")
                 .font(.system(size: 14.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(palette.secondaryText)
@@ -2145,22 +2153,28 @@ struct ProfileCardCanvas: View {
                     )
             } else {
                 // Privacy-safe monogram fallback when an app's icon can't be resolved on this Mac
-                let tint = slotDotColor(for: slot)
+                let monogram = ProfileCardMonogramTokens.resolve(
+                    tint: slot.identityColor,
+                    theme: theme
+                )
                 let initial = String((slot.displayName ?? "A").prefix(1)).uppercased()
                 ZStack {
                     RoundedRectangle(cornerRadius: iconSize * 0.24, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [tint.opacity(0.45), tint.opacity(0.22)],
+                                colors: [
+                                    CardPalette.color(monogram.topFill),
+                                    CardPalette.color(monogram.bottomFill),
+                                ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                     RoundedRectangle(cornerRadius: iconSize * 0.24, style: .continuous)
-                        .strokeBorder(tint.opacity(0.65), lineWidth: 1.2)
+                        .strokeBorder(CardPalette.color(monogram.border), lineWidth: 1.2)
                     Text(initial)
                         .font(.system(size: iconSize * 0.42, weight: .bold, design: .rounded))
-                        .foregroundStyle(palette.primaryText)
+                        .foregroundStyle(CardPalette.color(monogram.glyphText))
                 }
                 .frame(width: iconSize * 0.86, height: iconSize * 0.86)
             }
@@ -2337,16 +2351,20 @@ private struct CardPalette {
     let theme: ProfileCardTheme
     let accent: Color
     let tokens: ProfileCardPaletteTokens
+    let badgeIconAccent: Color
 
-    init(theme: ProfileCardTheme, accent: Color) {
+    init(theme: ProfileCardTheme, accent: Color, ambientTint: IdentityColor? = nil) {
         self.theme = theme
         self.accent = accent
         self.tokens = ProfileCardPaletteTokens.resolve(for: theme)
+        self.badgeIconAccent = Self.color(
+            ProfileCardPaletteTokens.readableAccent(from: ambientTint, for: theme)
+        )
     }
 
     var isDark: Bool { theme == .dark }
 
-    private static func color(_ rgba: ProfileCardRGBA) -> Color {
+    static func color(_ rgba: ProfileCardRGBA) -> Color {
         Color(red: rgba.r, green: rgba.g, blue: rgba.b).opacity(rgba.a)
     }
 
@@ -2391,11 +2409,11 @@ private struct CardPalette {
     }
 
     var badgeText: Color {
-        isDark ? Color.white.opacity(0.88) : Color(red: 0.16, green: 0.20, blue: 0.29)
+        Self.color(tokens.badgeText)
     }
 
     var badgeFill: Color {
-        isDark ? Color.white.opacity(0.075) : Color.white.opacity(0.74)
+        Self.color(tokens.badgeFill)
     }
 
     var badgeStroke: Color {

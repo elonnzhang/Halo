@@ -557,7 +557,10 @@ private struct StudioEditor: View {
     @ViewBuilder
     private var fullscreenButton: some View {
         let isHighContrast = prefs.highContrastWheel || colorSchemeContrast == .increased
-        let style = StudioWidgets.fullscreenButtonChromeStyle(highContrast: isHighContrast)
+        let style = StudioWidgets.fullscreenButtonChromeStyle(
+            highContrast: isHighContrast,
+            reduceTransparency: reduceTransparency
+        )
         let icon = model.immersive
             ? "arrow.down.right.and.arrow.up.left"
             : "arrow.up.left.and.arrow.down.right"
@@ -572,28 +575,33 @@ private struct StudioEditor: View {
         .help(model.immersive ? Text("Exit Fullscreen") : Text("Full-screen preview"))
         .accessibilityLabel(model.immersive ? Text("Exit Fullscreen") : Text("Full-screen preview"))
 
-        if reduceTransparency {
-            button
+        if !style.usesTranslucentMaterial {
+            let opaqueButton = button
                 .background(
                     Circle()
-                        .fill(Color(white: isHighContrast ? 0.06 : 0.12))
+                        .fill(Color(white: style.opaqueFillWhite))
                         .allowsHitTesting(false)
                 )
                 .overlay(
                     Circle()
                         .strokeBorder(
-                            .white.opacity(max(style.borderOpacity, isHighContrast ? 0.85 : 0.45)),
-                            lineWidth: max(style.borderWidth, isHighContrast ? 1.5 : 1.0)
+                            .white.opacity(style.borderOpacity),
+                            lineWidth: style.borderWidth
                         )
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
+            if style.shadowOpacity > 0 {
+                opaqueButton
+                    .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
+            } else {
+                opaqueButton
+            }
         } else if #available(macOS 26.0, *) {
             // Keep `.glassEffect` tint-free so AppKit off-screen `cacheDisplay`
             // stays clean, and retain `.interactive()` in High Contrast mode too.
             // Layer the smoked / High Contrast fill plate between button content
             // and the interactive glass surface.
-            button
+            let glassButton = button
                 .background {
                     Circle()
                         .fill(.black.opacity(style.glassFillOpacity))
@@ -608,9 +616,14 @@ private struct StudioEditor: View {
                         .strokeBorder(.white.opacity(style.borderOpacity), lineWidth: style.borderWidth)
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
+            if style.shadowOpacity > 0 {
+                glassButton
+                    .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
+            } else {
+                glassButton
+            }
         } else {
-            button
+            let fallbackButton = button
                 .background(
                     Circle()
                         .fill(.black.opacity(style.fallbackFillOpacity))
@@ -621,7 +634,12 @@ private struct StudioEditor: View {
                         .strokeBorder(.white.opacity(style.borderOpacity), lineWidth: style.borderWidth)
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
+            if style.shadowOpacity > 0 {
+                fallbackButton
+                    .shadow(color: .black.opacity(style.shadowOpacity), radius: 8, y: 3)
+            } else {
+                fallbackButton
+            }
         }
     }
 

@@ -57,6 +57,10 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    private static func bundleIDKey(_ bundleID: String?) -> String? {
+        normalizedBundleID(bundleID)?.lowercased()
+    }
+
     /// Record that the user explicitly switched profiles while `bundleID`
     /// was frontmost. Subsequent auto-switch checks for the same `bundleID`
     /// are suppressed until another app becomes frontmost.
@@ -68,8 +72,8 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
     /// temporarily deferred (for example, while the wheel or grid is visible).
     /// Clears any stale manual override from a previous app.
     public mutating func noteFrontmostApp(_ bundleID: String) {
-        guard let normalized = Self.normalizedBundleID(bundleID) else { return }
-        if let override = manualOverrideAppBundleID, override != normalized {
+        guard let normalizedKey = Self.bundleIDKey(bundleID) else { return }
+        if let overrideKey = Self.bundleIDKey(manualOverrideAppBundleID), overrideKey != normalizedKey {
             manualOverrideAppBundleID = nil
         }
     }
@@ -87,13 +91,13 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
         activeProfileID: UUID,
         isEnabled: Bool
     ) -> UUID? {
-        guard let normalized = Self.normalizedBundleID(bundleID) else { return nil }
+        guard let normalizedKey = Self.bundleIDKey(bundleID) else { return nil }
 
         // Switching to a different app clears any previous manual override
         // even if auto-switch is currently disabled, so stale overrides do
         // not linger when the user turns auto-switch back on later.
-        if let override = manualOverrideAppBundleID {
-            if override == normalized {
+        if let overrideKey = Self.bundleIDKey(manualOverrideAppBundleID) {
+            if overrideKey == normalizedKey {
                 return nil
             }
             manualOverrideAppBundleID = nil
@@ -102,7 +106,7 @@ public struct ProfileAutoSwitcher: Sendable, Equatable {
         guard isEnabled else { return nil }
 
         guard let match = profiles.first(where: { profile in
-            profile.triggerBundleIDs.contains { Self.normalizedBundleID($0) == normalized }
+            profile.triggerBundleIDs.contains { Self.bundleIDKey($0) == normalizedKey }
         }),
               match.id != activeProfileID
         else {

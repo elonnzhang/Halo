@@ -160,21 +160,33 @@ public enum ConfigDoctor {
         var findings: [ConfigDoctorFinding] = []
         var ownedAppTriggers: [String: String] = [:]
         var ownedDisplayTriggers: [ProfileDisplayTrigger: String] = [:]
+        var installedCacheByKey: [String: Bool] = [:]
+
+        func checkInstalled(_ bundleID: String, key: String) -> Bool {
+            if let cached = installedCacheByKey[key] {
+                return cached
+            }
+            let installed = isAppInstalled(bundleID)
+            installedCacheByKey[key] = installed
+            return installed
+        }
 
         for profile in profiles {
             if isCancelled() { return ConfigDoctorReport(findings: []) }
 
             // 1. Missing pinned apps + duplicate pin tracking
-            var slotsByBundleID: [String: [Int]] = [:]
+            var slotsByBundleKey: [String: (displayBundleID: String, indices: [Int])] = [:]
             var pinOrder: [String] = []
-            var activePinnedSet: Set<String> = []
+            var activePinnedKeys: Set<String> = []
 
             for (slotIndex, maybeBundleID) in profile.pinnedBundleIDs.enumerated() {
                 if isCancelled() { return ConfigDoctorReport(findings: []) }
-                guard let bundleID = normalizedBundleID(maybeBundleID) else { continue }
-                activePinnedSet.insert(bundleID)
+                guard let bundleID = normalizedBundleID(maybeBundleID),
+                      let key = bundleIDKey(bundleID)
+                else { continue }
+                activePinnedKeys.insert(key)
 
-                if !isAppInstalled(bundleID) {
+                if !checkInstalled(bundleID, key: key) {
                     findings.append(.missingPinnedApp(
                         profileID: profile.id,
                         profileName: profile.name,
@@ -182,22 +194,25 @@ public enum ConfigDoctor {
                         bundleID: bundleID
                     ))
                 } else {
-                    if slotsByBundleID[bundleID] == nil {
-                        pinOrder.append(bundleID)
+                    if var entry = slotsByBundleKey[key] {
+                        entry.indices.append(slotIndex)
+                        slotsByBundleKey[key] = entry
+                    } else {
+                        pinOrder.append(key)
+                        slotsByBundleKey[key] = (displayBundleID: bundleID, indices: [slotIndex])
                     }
-                    slotsByBundleID[bundleID, default: []].append(slotIndex)
                 }
             }
 
             // 2. Duplicate pins within the same profile (preserving first-seen order)
-            for bundleID in pinOrder {
+            for key in pinOrder {
                 if isCancelled() { return ConfigDoctorReport(findings: []) }
-                guard let indices = slotsByBundleID[bundleID], indices.count > 1 else { continue }
+                guard let entry = slotsByBundleKey[key], entry.indices.count > 1 else { continue }
                 findings.append(.duplicatePin(
                     profileID: profile.id,
                     profileName: profile.name,
-                    slotIndices: indices,
-                    bundleID: bundleID
+                    slotIndices: entry.indices,
+                    bundleID: entry.displayBundleID
                 ))
             }
 
@@ -205,9 +220,11 @@ public enum ConfigDoctor {
             var reportedStaleOverflow: Set<String> = []
             for rawBundleID in profile.overflowPinnedBundleIDs {
                 if isCancelled() { return ConfigDoctorReport(findings: []) }
-                guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
-                let isStale = !isAppInstalled(bundleID) || activePinnedSet.contains(bundleID)
-                if isStale, reportedStaleOverflow.insert(bundleID).inserted {
+                guard let bundleID = normalizedBundleID(rawBundleID),
+                      let key = bundleIDKey(bundleID)
+                else { continue }
+                let isStale = !checkInstalled(bundleID, key: key) || activePinnedKeys.contains(key)
+                if isStale, reportedStaleOverflow.insert(key).inserted {
                     findings.append(.staleOverflowPin(
                         profileID: profile.id,
                         profileName: profile.name,
@@ -221,17 +238,19 @@ public enum ConfigDoctor {
             var seenInstalledTriggers: Set<String> = []
             for rawBundleID in profile.triggerBundleIDs {
                 if isCancelled() { return ConfigDoctorReport(findings: []) }
-                guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
-                if !isAppInstalled(bundleID) {
-                    if reportedMissingTriggers.insert(bundleID).inserted {
+                guard let bundleID = normalizedBundleID(rawBundleID),
+                      let key = bundleIDKey(bundleID)
+                else { continue }
+                if !checkInstalled(bundleID, key: key) {
+                    if reportedMissingTriggers.insert(key).inserted {
                         findings.append(.missingTrigger(
                             profileID: profile.id,
                             profileName: profile.name,
                             bundleID: bundleID
                         ))
                     }
-                } else if seenInstalledTriggers.insert(bundleID).inserted {
-                    if let ownerProfileName = ownedAppTriggers[bundleID] {
+                } else if seenInstalledTriggers.insert(key).inserted {
+                    if let ownerProfileName = ownedAppTriggers[key] {
                         findings.append(.conflictingAppTrigger(
                             profileID: profile.id,
                             profileName: profile.name,
@@ -239,7 +258,7 @@ public enum ConfigDoctor {
                             bundleID: bundleID
                         ))
                     } else {
-                        ownedAppTriggers[bundleID] = profile.name
+                        ownedAppTriggers[key] = profile.name
                     }
                 }
             }
@@ -267,10 +286,11 @@ public enum ConfigDoctor {
         for rawBundleID in actions.keys.sorted() {
             if isCancelled() { return ConfigDoctorReport(findings: []) }
             guard let list = actions[rawBundleID], !list.isEmpty,
-                  let bundleID = normalizedBundleID(rawBundleID)
+                  let bundleID = normalizedBundleID(rawBundleID),
+                  let key = bundleIDKey(bundleID)
             else { continue }
-            guard isAppInstalled(bundleID) else {
-                if reportedMissingActions.insert(bundleID).inserted {
+            guard checkInstalled(bundleID, key: key) else {
+                if reportedMissingActions.insert(key).inserted {
                     findings.append(.missingActionTarget(bundleID: bundleID))
                 }
                 continue
@@ -278,7 +298,7 @@ public enum ConfigDoctor {
             for action in list {
                 if isCancelled() { return ConfigDoctorReport(findings: []) }
                 guard isBrokenPayload(action, doesPathExist: doesPathExist) else { continue }
-                if reportedBrokenActionIDs[bundleID, default: []].insert(action.id).inserted {
+                if reportedBrokenActionIDs[key, default: []].insert(action.id).inserted {
                     findings.append(.brokenActionPayload(
                         bundleID: bundleID,
                         actionID: action.id,
@@ -293,8 +313,10 @@ public enum ConfigDoctor {
         var reportedWhitelist: Set<String> = []
         for rawBundleID in whitelist {
             if isCancelled() { return ConfigDoctorReport(findings: []) }
-            guard let bundleID = normalizedBundleID(rawBundleID) else { continue }
-            if !isAppInstalled(bundleID), reportedWhitelist.insert(bundleID).inserted {
+            guard let bundleID = normalizedBundleID(rawBundleID),
+                  let key = bundleIDKey(bundleID)
+            else { continue }
+            if !checkInstalled(bundleID, key: key), reportedWhitelist.insert(key).inserted {
                 findings.append(.missingWhitelistApp(bundleID: bundleID))
             }
         }
@@ -307,6 +329,10 @@ public enum ConfigDoctor {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func bundleIDKey(_ raw: String?) -> String? {
+        normalizedBundleID(raw)?.lowercased()
     }
 
     /// `.openFolder` paths are resolved the same way `ActionExecutor` does
@@ -363,13 +389,14 @@ public enum ConfigDoctor {
         let activeCategories = categories.intersection(installDependentCategories)
         guard !activeCategories.isEmpty else { return [] }
 
-        var seen = Set<String>()
+        var seenKeys = Set<String>()
         var result: [String] = []
         for finding in report.findings {
             guard activeCategories.contains(finding.category),
-                  let normalized = normalizedBundleID(finding.bundleID)
+                  let normalized = normalizedBundleID(finding.bundleID),
+                  let key = bundleIDKey(normalized)
             else { continue }
-            if seen.insert(normalized).inserted {
+            if seenKeys.insert(key).inserted {
                 result.append(normalized)
             }
         }
@@ -392,6 +419,23 @@ public enum ConfigDoctor {
         doesPathExist: ((String) -> Bool)? = nil
     ) -> ConfigDoctorCleanupResult {
         let installCheck = isAppInstalled ?? { _ in false }
+        var canonicalInstallProbeIDByKey: [String: String] = [:]
+        for candidate in candidateInstallCheckBundleIDs(in: report, categories: categories) {
+            if let key = bundleIDKey(candidate) {
+                canonicalInstallProbeIDByKey[key] = candidate
+            }
+        }
+        var installCheckCache: [String: Bool] = [:]
+        let isInstalledForKey: (String, String) -> Bool = { key, fallbackBundleID in
+            if let cached = installCheckCache[key] {
+                return cached
+            }
+            let probeID = canonicalInstallProbeIDByKey[key] ?? fallbackBundleID
+            let installed = installCheck(probeID)
+            installCheckCache[key] = installed
+            return installed
+        }
+
         var clearedMissingPins = 0
         var deduplicatedPins = 0
         var removedOverflowPins = 0
@@ -415,10 +459,11 @@ public enum ConfigDoctor {
                     for finding in report.findings {
                         guard case .missingPinnedApp(let profileID, _, let slotIndex, let bundleID) = finding,
                               let normalizedTarget = normalizedBundleID(bundleID),
-                              !installCheck(normalizedTarget),
+                              let targetKey = bundleIDKey(normalizedTarget),
+                              !isInstalledForKey(targetKey, normalizedTarget),
                               let idx = profiles.firstIndex(where: { $0.id == profileID }),
                               profiles[idx].pinnedBundleIDs.indices.contains(slotIndex),
-                              normalizedBundleID(profiles[idx].pinnedBundleIDs[slotIndex]) == normalizedTarget
+                              bundleIDKey(profiles[idx].pinnedBundleIDs[slotIndex]) == targetKey
                         else { continue }
                         profiles[idx].pinnedBundleIDs[slotIndex] = nil
                         clearedMissingPins += 1
@@ -429,16 +474,17 @@ public enum ConfigDoctor {
                 if wantsDuplicates {
                     for finding in report.findings {
                         guard case .duplicatePin(let profileID, _, _, let bundleID) = finding,
-                              let normalizedTarget = normalizedBundleID(bundleID),
+                              let targetKey = bundleIDKey(bundleID),
                               let idx = profiles.firstIndex(where: { $0.id == profileID })
                         else { continue }
                         let liveMatchingSlots = profiles[idx].pinnedBundleIDs.enumerated().compactMap { slotIndex, entry -> Int? in
-                            normalizedBundleID(entry) == normalizedTarget ? slotIndex : nil
+                            bundleIDKey(entry) == targetKey ? slotIndex : nil
                         }
                         guard liveMatchingSlots.count >= 2, let keptSlot = liveMatchingSlots.first else { continue }
                         if let current = profiles[idx].pinnedBundleIDs[keptSlot],
-                           current != normalizedTarget {
-                            profiles[idx].pinnedBundleIDs[keptSlot] = normalizedTarget
+                           let trimmedCurrent = normalizedBundleID(current),
+                           current != trimmedCurrent {
+                            profiles[idx].pinnedBundleIDs[keptSlot] = trimmedCurrent
                             changed = true
                         }
                         for duplicateSlot in liveMatchingSlots.dropFirst() {
@@ -453,19 +499,21 @@ public enum ConfigDoctor {
                     var staleByProfile: [UUID: Set<String>] = [:]
                     for finding in report.findings {
                         guard case .staleOverflowPin(let profileID, _, let bundleID) = finding,
-                              let normalized = normalizedBundleID(bundleID)
+                              let key = bundleIDKey(bundleID)
                         else { continue }
-                        staleByProfile[profileID, default: []].insert(normalized)
+                        staleByProfile[profileID, default: []].insert(key)
                     }
 
-                    for (profileID, staleBundleIDs) in staleByProfile {
+                    for (profileID, staleKeys) in staleByProfile {
                         guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { continue }
-                        let liveVisiblePinned = Set(profiles[idx].pinnedBundleIDs.compactMap(normalizedBundleID))
+                        let liveVisiblePinnedKeys = Set(profiles[idx].pinnedBundleIDs.compactMap(bundleIDKey))
                         let before = profiles[idx].overflowPinnedBundleIDs
                         let after = before.filter { entry in
-                            guard let normalized = normalizedBundleID(entry) else { return true }
-                            guard staleBundleIDs.contains(normalized) else { return true }
-                            let stillStale = liveVisiblePinned.contains(normalized) || !installCheck(normalized)
+                            guard let normalized = normalizedBundleID(entry),
+                                  let key = bundleIDKey(normalized)
+                            else { return true }
+                            guard staleKeys.contains(key) else { return true }
+                            let stillStale = liveVisiblePinnedKeys.contains(key) || !isInstalledForKey(key, normalized)
                             return !stillStale
                         }
                         if after.count != before.count {
@@ -481,12 +529,13 @@ public enum ConfigDoctor {
                     for finding in report.findings {
                         guard case .missingTrigger(let profileID, _, let bundleID) = finding,
                               let normalized = normalizedBundleID(bundleID),
-                              !installCheck(normalized)
+                              let key = bundleIDKey(normalized),
+                              !isInstalledForKey(key, normalized)
                         else { continue }
-                        missingByProfile[profileID, default: []].insert(normalized)
+                        missingByProfile[profileID, default: []].insert(key)
                     }
 
-                    for (profileID, missingBundleIDs) in missingByProfile {
+                    for (profileID, missingKeys) in missingByProfile {
                         guard let idx = profiles.firstIndex(where: { $0.id == profileID }) else { continue }
                         let before = profiles[idx].triggerBundleIDs
                         var removed = 0
@@ -494,11 +543,13 @@ public enum ConfigDoctor {
                         var after: [String] = []
                         after.reserveCapacity(before.count)
                         for entry in before {
-                            guard let normalized = normalizedBundleID(entry) else {
+                            guard let normalized = normalizedBundleID(entry),
+                                  let key = bundleIDKey(normalized)
+                            else {
                                 after.append(entry)
                                 continue
                             }
-                            if missingBundleIDs.contains(normalized) {
+                            if missingKeys.contains(key) {
                                 removed += 1
                             } else {
                                 if normalized != entry { trimmedAny = true }
@@ -520,8 +571,8 @@ public enum ConfigDoctor {
                     for finding in report.findings {
                         switch finding {
                         case .conflictingAppTrigger(let profileID, _, _, let bundleID):
-                            if let normalized = normalizedBundleID(bundleID) {
-                                conflictingAppsByProfile[profileID, default: []].insert(normalized)
+                            if let key = bundleIDKey(bundleID) {
+                                conflictingAppsByProfile[profileID, default: []].insert(key)
                             }
                         case .conflictingDisplayTrigger(let profileID, _, _, let trigger):
                             if trigger != .any {
@@ -535,25 +586,25 @@ public enum ConfigDoctor {
                     for idx in profiles.indices {
                         let profileID = profiles[idx].id
 
-                        if let conflictingBundleIDs = conflictingAppsByProfile[profileID] {
-                            let earlierAppTriggers = Set(
-                                profiles[0..<idx].flatMap { $0.triggerBundleIDs.compactMap(normalizedBundleID) }
+                        if let conflictingKeys = conflictingAppsByProfile[profileID] {
+                            let earlierAppTriggerKeys = Set(
+                                profiles[0..<idx].flatMap { $0.triggerBundleIDs.compactMap(bundleIDKey) }
                             )
-                            let liveConflicting = conflictingBundleIDs.intersection(earlierAppTriggers)
+                            let liveConflicting = conflictingKeys.intersection(earlierAppTriggerKeys)
                             if !liveConflicting.isEmpty {
                                 let before = profiles[idx].triggerBundleIDs
                                 var removed = 0
                                 var after: [String] = []
                                 after.reserveCapacity(before.count)
                                 for entry in before {
-                                    guard let normalized = normalizedBundleID(entry) else {
+                                    guard let key = bundleIDKey(entry) else {
                                         after.append(entry)
                                         continue
                                     }
-                                    if liveConflicting.contains(normalized) {
+                                    if liveConflicting.contains(key) {
                                         removed += 1
                                     } else {
-                                        after.append(normalized)
+                                        after.append(entry)
                                     }
                                 }
                                 if removed > 0 {
@@ -582,16 +633,30 @@ public enum ConfigDoctor {
         }
 
         var actionUpdates: [String: [HaloAction]] = [:]
+        var clearedActionKeys: Set<String> = []
+        let storedActionBindings = prefs.allActionBindings
+        let sortedStoredActionKeys = storedActionBindings.keys.sorted()
 
         if categories.contains(.missingActionTargets) {
+            var missingActionKeys: Set<String> = []
             for finding in report.findings {
                 guard case .missingActionTarget(let bundleID) = finding,
                       let normalized = normalizedBundleID(bundleID),
-                      !installCheck(normalized),
-                      actionUpdates[normalized] == nil
+                      let key = bundleIDKey(normalized),
+                      !isInstalledForKey(key, normalized)
                 else { continue }
-                if !prefs.actions(forBundleID: normalized).isEmpty {
-                    actionUpdates[normalized] = []
+                missingActionKeys.insert(key)
+            }
+
+            if !missingActionKeys.isEmpty {
+                for storedKey in sortedStoredActionKeys {
+                    guard let key = bundleIDKey(storedKey),
+                          missingActionKeys.contains(key),
+                          let actions = storedActionBindings[storedKey],
+                          !actions.isEmpty
+                    else { continue }
+                    actionUpdates[storedKey] = []
+                    clearedActionKeys.insert(key)
                     removedActionTargets += 1
                 }
             }
@@ -599,25 +664,30 @@ public enum ConfigDoctor {
 
         if categories.contains(.brokenActionPayloads) {
             let pathExists = doesPathExist ?? { _ in false }
-            var brokenByBundleID: [String: [UUID: HaloActionKind]] = [:]
+            var brokenByBundleKey: [String: [UUID: HaloActionKind]] = [:]
             for finding in report.findings {
                 guard case .brokenActionPayload(let bundleID, let actionID, _, let kind) = finding,
-                      let normalized = normalizedBundleID(bundleID)
+                      let key = bundleIDKey(bundleID)
                 else { continue }
-                brokenByBundleID[normalized, default: [:]][actionID] = kind
+                brokenByBundleKey[key, default: [:]][actionID] = kind
             }
-            for bundleID in brokenByBundleID.keys.sorted() {
-                guard actionUpdates[bundleID] == nil,
-                      let broken = brokenByBundleID[bundleID]
-                else { continue }
-                let before = prefs.actions(forBundleID: bundleID)
-                let after = before.filter { action in
-                    guard broken[action.id] == action.kind else { return true }
-                    return !isBrokenPayload(action, doesPathExist: pathExists)
-                }
-                if after.count != before.count {
-                    actionUpdates[bundleID] = after
-                    removedBrokenActions += before.count - after.count
+
+            if !brokenByBundleKey.isEmpty {
+                for storedKey in sortedStoredActionKeys {
+                    guard actionUpdates[storedKey] == nil,
+                          let key = bundleIDKey(storedKey),
+                          !clearedActionKeys.contains(key),
+                          let broken = brokenByBundleKey[key],
+                          let before = storedActionBindings[storedKey]
+                    else { continue }
+                    let after = before.filter { action in
+                        guard broken[action.id] == action.kind else { return true }
+                        return !isBrokenPayload(action, doesPathExist: pathExists)
+                    }
+                    if after.count != before.count {
+                        actionUpdates[storedKey] = after
+                        removedBrokenActions += before.count - after.count
+                    }
                 }
             }
         }
@@ -627,18 +697,19 @@ public enum ConfigDoctor {
         }
 
         if categories.contains(.missingWhitelistApps) {
-            let missingSet = Set(report.findings.compactMap { finding -> String? in
+            let missingKeys = Set(report.findings.compactMap { finding -> String? in
                 guard case .missingWhitelistApp(let bundleID) = finding,
                       let normalized = normalizedBundleID(bundleID),
-                      !installCheck(normalized)
+                      let key = bundleIDKey(normalized),
+                      !isInstalledForKey(key, normalized)
                 else { return nil }
-                return normalized
+                return key
             })
-            if !missingSet.isEmpty {
+            if !missingKeys.isEmpty {
                 let before = prefs.whitelistedBundleIDs
                 let after = before.filter { entry in
-                    guard let normalized = normalizedBundleID(entry) else { return true }
-                    return !missingSet.contains(normalized)
+                    guard let key = bundleIDKey(entry) else { return true }
+                    return !missingKeys.contains(key)
                 }
                 if after.count != before.count {
                     prefs.whitelistedBundleIDs = after

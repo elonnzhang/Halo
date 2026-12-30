@@ -52,6 +52,120 @@ public struct ProfileCardRGBA: Equatable, Sendable {
     }
 }
 
+/// WCAG AA-verified monogram tile tokens for `ProfileCardSheet` slots when an
+/// app's native icon is unavailable on the current Mac.
+public struct ProfileCardMonogramTokens: Equatable, Sendable {
+    public let topFill: ProfileCardRGBA
+    public let bottomFill: ProfileCardRGBA
+    public let border: ProfileCardRGBA
+    public let glyphText: ProfileCardRGBA
+
+    public init(
+        topFill: ProfileCardRGBA,
+        bottomFill: ProfileCardRGBA,
+        border: ProfileCardRGBA,
+        glyphText: ProfileCardRGBA
+    ) {
+        self.topFill = topFill
+        self.bottomFill = bottomFill
+        self.border = border
+        self.glyphText = glyphText
+    }
+
+    private static let lightGlyphInk = ProfileCardRGBA(r: 0.97, g: 0.98, b: 1.0, a: 1.0)
+    private static let darkGlyphInk = ProfileCardRGBA(r: 0.08, g: 0.10, b: 0.15, a: 1.0)
+
+    private static let darkWheelSurfaces: [ProfileCardRGBA] = [
+        ProfileCardRGBA(r: 0.134, g: 0.153, b: 0.221, a: 1.0),
+        ProfileCardRGBA(r: 0.043, g: 0.051, b: 0.094, a: 1.0),
+    ]
+
+    private static let lightWheelSurfaces: [ProfileCardRGBA] = [
+        ProfileCardRGBA(r: 0.96, g: 0.97, b: 0.99, a: 1.0),
+        ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 1.0),
+    ]
+
+    /// Resolves an opaque, hue-preserving tinted monogram tile and high-contrast
+    /// glyph ink guaranteed to meet WCAG AA (`>= 4.5:1`) against both `topFill`
+    /// and `bottomFill` across the full OKLCH gamut and `nil` tint.
+    public static func resolve(
+        tint: IdentityColor?,
+        theme: ProfileCardTheme
+    ) -> ProfileCardMonogramTokens {
+        let sanitized = tint?.sanitized()
+        let isChromatic = (sanitized?.chroma ?? 0.0) > 0.01
+        let hue = isChromatic ? sanitized!.hue : 252.0
+        let tileChroma: Double = isChromatic
+            ? min(max(sanitized!.chroma, 0.08), 0.19)
+            : 0.024
+
+        let useLightPlate: Bool
+        switch theme {
+        case .dark:
+            useLightPlate = false
+        case .light:
+            if let sanitized {
+                useLightPlate = isChromatic ? sanitized.lightness >= 0.72 : sanitized.lightness >= 0.65
+            } else {
+                useLightPlate = true
+            }
+        }
+
+        let topL: Double
+        let bottomL: Double
+        let borderL: Double
+        if useLightPlate {
+            topL = 0.90
+            bottomL = 0.82
+            borderL = 0.66
+        } else {
+            topL = 0.44
+            bottomL = 0.34
+            borderL = theme == .dark ? 0.58 : 0.28
+        }
+
+        let topFill = profileCardGamutMappedRGBA(
+            lightness: topL,
+            chroma: tileChroma,
+            hue: hue,
+            alpha: 1.0
+        )
+        let bottomFill = profileCardGamutMappedRGBA(
+            lightness: bottomL,
+            chroma: tileChroma,
+            hue: hue,
+            alpha: 1.0
+        )
+        let border = profileCardGamutMappedRGBA(
+            lightness: borderL,
+            chroma: tileChroma,
+            hue: hue,
+            alpha: 0.88
+        )
+
+        let referenceSurfaces = theme == .dark ? darkWheelSurfaces : lightWheelSurfaces
+        let effectivePlates = referenceSurfaces.flatMap { surface in
+            [topFill.composited(over: surface), bottomFill.composited(over: surface)]
+        }
+
+        let lightMinContrast = effectivePlates
+            .map { lightGlyphInk.wcagContrast(against: $0) }
+            .min() ?? 1.0
+        let darkMinContrast = effectivePlates
+            .map { darkGlyphInk.wcagContrast(against: $0) }
+            .min() ?? 1.0
+
+        let glyphText = lightMinContrast >= darkMinContrast ? lightGlyphInk : darkGlyphInk
+
+        return ProfileCardMonogramTokens(
+            topFill: topFill,
+            bottomFill: bottomFill,
+            border: border,
+            glyphText: glyphText
+        )
+    }
+}
+
 /// Unified, WCAG AA-verified surface and typography palette tokens for
 /// `ProfileCardSheet`, keeping rendered exports and unit tests in lockstep.
 public struct ProfileCardPaletteTokens: Equatable, Sendable {
@@ -64,6 +178,8 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
     public let eyebrowText: ProfileCardRGBA
     public let footerText: ProfileCardRGBA
     public let slotNumberText: ProfileCardRGBA
+    public let badgeFill: ProfileCardRGBA
+    public let badgeText: ProfileCardRGBA
 
     public var backgroundStops: [ProfileCardRGBA] {
         [bgTop, bgMid, bgBottom]
@@ -78,7 +194,9 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
         secondaryText: ProfileCardRGBA,
         eyebrowText: ProfileCardRGBA,
         footerText: ProfileCardRGBA,
-        slotNumberText: ProfileCardRGBA
+        slotNumberText: ProfileCardRGBA,
+        badgeFill: ProfileCardRGBA = ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.075),
+        badgeText: ProfileCardRGBA = ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.88)
     ) {
         self.bgTop = bgTop
         self.bgMid = bgMid
@@ -89,6 +207,8 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
         self.eyebrowText = eyebrowText
         self.footerText = footerText
         self.slotNumberText = slotNumberText
+        self.badgeFill = badgeFill
+        self.badgeText = badgeText
     }
 
     public static func resolve(for theme: ProfileCardTheme) -> ProfileCardPaletteTokens {
@@ -103,7 +223,9 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
                 secondaryText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.68),
                 eyebrowText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.62),
                 footerText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.48),
-                slotNumberText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.56)
+                slotNumberText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.56),
+                badgeFill: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.075),
+                badgeText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.88)
             )
         case .light:
             return ProfileCardPaletteTokens(
@@ -115,10 +237,141 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
                 secondaryText: ProfileCardRGBA(r: 0.28, g: 0.32, b: 0.42, a: 1.0),
                 eyebrowText: ProfileCardRGBA(r: 0.30, g: 0.34, b: 0.45, a: 1.0),
                 footerText: ProfileCardRGBA(r: 0.36, g: 0.40, b: 0.50, a: 1.0),
-                slotNumberText: ProfileCardRGBA(r: 0.35, g: 0.39, b: 0.49, a: 1.0)
+                slotNumberText: ProfileCardRGBA(r: 0.35, g: 0.39, b: 0.49, a: 1.0),
+                badgeFill: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.74),
+                badgeText: ProfileCardRGBA(r: 0.16, g: 0.20, b: 0.29, a: 1.0)
             )
         }
     }
+
+    /// Resolves a hue-preserving, gamut-mapped accent color for badge icons,
+    /// eyebrow dots, and overflow glyphs that guarantees `>= 3.0:1` WCAG
+    /// non-text contrast against both direct card background stops and
+    /// `badgeFill` / `legendRowFill` surfaces across every input `IdentityColor`.
+    public static func readableAccent(
+        from tint: IdentityColor?,
+        for theme: ProfileCardTheme
+    ) -> ProfileCardRGBA {
+        let tokens = resolve(for: theme)
+        let surfaces: [ProfileCardRGBA] = tokens.backgroundStops
+            + tokens.backgroundStops.map { tokens.badgeFill.composited(over: $0) }
+            + tokens.backgroundStops.map { tokens.legendRowFill.composited(over: $0) }
+
+        let hue: Double
+        let chroma: Double
+        var lightness: Double
+
+        if let sanitized = tint?.sanitized() {
+            let isChromatic = sanitized.chroma > 0.01
+            hue = isChromatic ? sanitized.hue : 256.0
+            chroma = isChromatic ? min(max(sanitized.chroma, 0.11), 0.21) : 0.0
+            switch theme {
+            case .dark:
+                lightness = min(0.84, max(0.72, sanitized.lightness))
+            case .light:
+                lightness = min(0.50, max(0.36, sanitized.lightness))
+            }
+        } else {
+            hue = 256.0
+            switch theme {
+            case .dark:
+                chroma = 0.16
+                lightness = 0.74
+            case .light:
+                chroma = 0.18
+                lightness = 0.46
+            }
+        }
+
+        let targetContrast = 4.0
+        var candidate = profileCardGamutMappedRGBA(
+            lightness: lightness,
+            chroma: chroma,
+            hue: hue,
+            alpha: 1.0
+        )
+
+        for _ in 0..<24 {
+            let minContrast = surfaces
+                .map { candidate.wcagContrast(against: $0) }
+                .min() ?? 1.0
+            if minContrast >= targetContrast {
+                break
+            }
+            switch theme {
+            case .dark:
+                lightness = min(0.96, lightness + 0.02)
+            case .light:
+                lightness = max(0.20, lightness - 0.02)
+            }
+            candidate = profileCardGamutMappedRGBA(
+                lightness: lightness,
+                chroma: chroma,
+                hue: hue,
+                alpha: 1.0
+            )
+        }
+
+        return candidate
+    }
+}
+
+private func profileCardOKLCHToLinearRGB(
+    lightness: Double,
+    chroma: Double,
+    hue: Double
+) -> (r: Double, g: Double, b: Double) {
+    let h = IdentityColor.wrapHue(hue) * .pi / 180.0
+    let a = chroma * cos(h)
+    let b = chroma * sin(h)
+
+    let l = lightness + 0.3963377774 * a + 0.2158037573 * b
+    let m = lightness - 0.1055613458 * a - 0.0638541728 * b
+    let s = lightness - 0.0894841775 * a - 1.2914855480 * b
+
+    let lc = l * l * l
+    let mc = m * m * m
+    let sc = s * s * s
+
+    let lr = 4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc
+    let lg = -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc
+    let lb = -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc
+    return (lr, lg, lb)
+}
+
+private func profileCardIsInSRGBGamut(_ rgb: (r: Double, g: Double, b: Double)) -> Bool {
+    rgb.r >= 0.0 && rgb.r <= 1.0
+        && rgb.g >= 0.0 && rgb.g <= 1.0
+        && rgb.b >= 0.0 && rgb.b <= 1.0
+}
+
+private func profileCardGamutMappedRGBA(
+    lightness: Double,
+    chroma: Double,
+    hue: Double,
+    alpha: Double = 1.0
+) -> ProfileCardRGBA {
+    let safeL = min(1.0, max(0.0, lightness.isFinite ? lightness : 0.5))
+    let safeC = min(0.5, max(0.0, chroma.isFinite ? chroma : 0.0))
+    let safeH = IdentityColor.wrapHue(hue)
+
+    var resolvedC = safeC
+    if resolvedC > 0, !profileCardIsInSRGBGamut(profileCardOKLCHToLinearRGB(lightness: safeL, chroma: resolvedC, hue: safeH)) {
+        var lo = 0.0
+        var hi = resolvedC
+        for _ in 0..<12 {
+            let mid = (lo + hi) * 0.5
+            if profileCardIsInSRGBGamut(profileCardOKLCHToLinearRGB(lightness: safeL, chroma: mid, hue: safeH)) {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        resolvedC = lo
+    }
+
+    let srgb = IdentityColor(lightness: safeL, chroma: resolvedC, hue: safeH).toSRGB()
+    return ProfileCardRGBA(r: srgb.r, g: srgb.g, b: srgb.b, a: alpha)
 }
 
 /// Kind of export currently in flight for `ProfileCardSheet`.

@@ -690,23 +690,61 @@ public struct StudioWidgets: View {
         }
     }
 
-    /// High Contrast chrome tokens for Studio's full-screen preview button.
+    /// High Contrast and Reduce Transparency chrome tokens for Studio's full-screen preview button.
     public struct FullscreenButtonChromeStyle: Equatable, Sendable {
+        public let usesTranslucentMaterial: Bool
+        public let opaqueFillWhite: Double
         public let glassFillOpacity: Double
         public let fallbackFillOpacity: Double
         public let borderOpacity: Double
         public let borderWidth: CGFloat
         public let shadowOpacity: Double
         public let isInteractiveGlass: Bool
+
+        public init(
+            usesTranslucentMaterial: Bool,
+            opaqueFillWhite: Double,
+            glassFillOpacity: Double,
+            fallbackFillOpacity: Double,
+            borderOpacity: Double,
+            borderWidth: CGFloat,
+            shadowOpacity: Double,
+            isInteractiveGlass: Bool
+        ) {
+            self.usesTranslucentMaterial = usesTranslucentMaterial
+            self.opaqueFillWhite = opaqueFillWhite
+            self.glassFillOpacity = glassFillOpacity
+            self.fallbackFillOpacity = fallbackFillOpacity
+            self.borderOpacity = borderOpacity
+            self.borderWidth = borderWidth
+            self.shadowOpacity = shadowOpacity
+            self.isInteractiveGlass = isInteractiveGlass
+        }
     }
 
-    /// Resolves smoked fill, fallback fill, rim border, and interactive glass
-    /// flags for Studio's full-screen toggle button. Retains interactive Liquid
-    /// Glass in both Standard and High Contrast modes while layering a crisp
-    /// dark backing plate and rim stroke when `highContrast == true`.
-    public static func fullscreenButtonChromeStyle(highContrast: Bool) -> FullscreenButtonChromeStyle {
+    /// Resolves smoked fill, opaque Reduce Transparency fill, rim border, shadow,
+    /// and interactive glass flags for Studio's full-screen toggle button across
+    /// all four `(highContrast × reduceTransparency)` accessibility modes.
+    public static func fullscreenButtonChromeStyle(
+        highContrast: Bool,
+        reduceTransparency: Bool = false
+    ) -> FullscreenButtonChromeStyle {
+        if reduceTransparency {
+            return FullscreenButtonChromeStyle(
+                usesTranslucentMaterial: false,
+                opaqueFillWhite: highContrast ? 0.06 : 0.12,
+                glassFillOpacity: 1.0,
+                fallbackFillOpacity: 1.0,
+                borderOpacity: highContrast ? 0.85 : 0.45,
+                borderWidth: highContrast ? 1.5 : 1.0,
+                shadowOpacity: 0.0,
+                isInteractiveGlass: false
+            )
+        }
         if !highContrast {
             return FullscreenButtonChromeStyle(
+                usesTranslucentMaterial: true,
+                opaqueFillWhite: 0.0,
                 glassFillOpacity: 0.26,
                 fallbackFillOpacity: 0.56,
                 borderOpacity: 0.32,
@@ -716,6 +754,8 @@ public struct StudioWidgets: View {
             )
         }
         return FullscreenButtonChromeStyle(
+            usesTranslucentMaterial: true,
+            opaqueFillWhite: 0.0,
             glassFillOpacity: 0.78,
             fallbackFillOpacity: 0.84,
             borderOpacity: 0.72,
