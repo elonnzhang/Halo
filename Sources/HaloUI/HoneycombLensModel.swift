@@ -664,7 +664,7 @@ public final class HoneycombLensModel: ObservableObject {
                 if reduceMotion {
                     zoomTarget = nil
                     zoomVelocity = 0
-                    applyZoom(clamped, anchorOffset: anchorOffset)
+                    applyZoom(clamped, anchorOffset: anchorOffset, syncPanOverscroll: false)
                     pauseDisplayIfIdle()
                     bumpInput()
                 } else {
@@ -675,7 +675,7 @@ public final class HoneycombLensModel: ObservableObject {
                 zoomTarget = nil
                 zoomVelocity = 0
                 if abs(clamped - zoom) > 0.00001 {
-                    applyZoom(clamped, anchorOffset: anchorOffset)
+                    applyZoom(clamped, anchorOffset: anchorOffset, syncPanOverscroll: false)
                 } else {
                     zoom = clamped
                     noteZoomOverscrollIfNeeded()
@@ -715,7 +715,7 @@ public final class HoneycombLensModel: ObservableObject {
         if reduceMotion {
             zoomTarget = nil
             zoomVelocity = 0
-            applyZoom(nextTarget, anchorOffset: anchorOffset)
+            applyZoom(nextTarget, anchorOffset: anchorOffset, syncPanOverscroll: false)
             at = HoneycombLensGeometry.clamp(at, to: bounds)
             notePanOverscrollIfNeeded()
             pauseDisplayIfIdle()
@@ -914,7 +914,7 @@ public final class HoneycombLensModel: ObservableObject {
             )
             zoomVelocity = step.velocity
             if abs(step.value - zTarget) < 0.0008 && abs(zoomVelocity) < 0.005 {
-                applyZoom(zTarget, anchorOffset: zoomAnchorOffset)
+                applyZoom(zTarget, anchorOffset: zoomAnchorOffset, syncPanOverscroll: false)
                 zoomTarget = nil
                 zoomVelocity = 0
                 if !isDragging && !isScrollingActive && panTarget == nil && !isCoasting {
@@ -924,9 +924,9 @@ public final class HoneycombLensModel: ObservableObject {
                         active = true
                     } else if clamped != at {
                         at = clamped
-                        notePanOverscrollIfNeeded()
                     }
                 }
+                notePanOverscrollIfNeeded()
             } else {
                 applyZoom(step.value, anchorOffset: zoomAnchorOffset)
                 active = true
@@ -1100,7 +1100,7 @@ public final class HoneycombLensModel: ObservableObject {
             let rawTarget = zTarget.isFinite ? zTarget : (zoom.isFinite ? zoom : 1.0)
             let settled = min(max(rawTarget, HoneycombLensGeometry.minZoom), HoneycombLensGeometry.maxZoom)
             if zoom.isFinite && zoom > 0 {
-                applyZoom(settled, anchorOffset: zoomAnchorOffset)
+                applyZoom(settled, anchorOffset: zoomAnchorOffset, syncPanOverscroll: false)
             }
             if zoom != settled {
                 zoom = settled
@@ -1176,6 +1176,8 @@ public final class HoneycombLensModel: ObservableObject {
                 notePanOverscrollIfNeeded()
                 pauseDisplayIfIdle()
                 bumpInput()
+            } else {
+                notePanOverscrollIfNeeded()
             }
             return
         }
@@ -1189,6 +1191,7 @@ public final class HoneycombLensModel: ObservableObject {
         }
         isCoasting = false
         panTarget = clamped
+        notePanOverscrollIfNeeded()
         wakeDisplay()
     }
 
@@ -1297,7 +1300,11 @@ public final class HoneycombLensModel: ObservableObject {
         }
     }
 
-    private func applyZoom(_ nextZoom: CGFloat, anchorOffset: CGSize) {
+    private func applyZoom(
+        _ nextZoom: CGFloat,
+        anchorOffset: CGSize,
+        syncPanOverscroll: Bool = true
+    ) {
         guard nextZoom.isFinite, nextZoom > 0 else { return }
         let safeAnchor = (anchorOffset.width.isFinite && anchorOffset.height.isFinite) ? anchorOffset : .zero
         let oldZoom = zoom
@@ -1313,6 +1320,9 @@ public final class HoneycombLensModel: ObservableObject {
         }
         zoom = nextZoom
         noteZoomOverscrollIfNeeded()
+        if syncPanOverscroll {
+            notePanOverscrollIfNeeded()
+        }
     }
 
     private func bumpZoomBadge(target: CGFloat? = nil) {

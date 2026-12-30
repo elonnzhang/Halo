@@ -664,15 +664,25 @@ public enum RadialGeometry {
                 if solved.allSatisfy({ $0.outer - $0.inner >= minSafetyBand }) {
                     ringRadii = solved
                 } else {
-                    var clamped: [(inner: CGFloat, outer: CGFloat)] = []
-                    clamped.reserveCapacity(counts.count)
+                    let availableRadial = outerCap - deadzoneRadius - gapTotal
+                    let surplus = max(0, availableRadial - CGFloat(counts.count) * minSafetyBand)
+                    let excesses = solved.map { max(0, ($0.outer - $0.inner) - minSafetyBand) }
+                    let totalExcess = excesses.reduce(0, +)
+                    var redistributed: [(inner: CGFloat, outer: CGFloat)] = []
+                    redistributed.reserveCapacity(counts.count)
                     var cursor = deadzoneRadius
-                    for entry in solved {
-                        let band = max(entry.outer - entry.inner, minSafetyBand)
-                        clamped.append((cursor, cursor + band))
-                        cursor += band + ringGap
+                    for (index, excess) in excesses.enumerated() {
+                        let share = totalExcess > 0
+                            ? surplus * (excess / totalExcess)
+                            : surplus / CGFloat(counts.count)
+                        let band = minSafetyBand + share
+                        let remainingRings = excesses.count - 1 - index
+                        let maxOuterForRing = outerCap - CGFloat(remainingRings) * (minSafetyBand + ringGap)
+                        let outer = min(cursor + band, maxOuterForRing)
+                        redistributed.append((cursor, outer))
+                        cursor = outer + ringGap
                     }
-                    ringRadii = clamped
+                    ringRadii = redistributed
                 }
             }
             discDiameter = maxDisc

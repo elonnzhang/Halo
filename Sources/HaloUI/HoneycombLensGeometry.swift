@@ -402,8 +402,8 @@ public enum HoneycombLensGeometry {
         )
     }
 
-    /// Move `at` by `delta`, applying `rubber` resistance whenever moving
-    /// further past `bounds`.
+    /// Move `at` by `delta`, applying exact piecewise-linear `rubber`
+    /// resistance across the portion of each axis step that moves past `bounds`.
     public static func pan(_ at: CGPoint, by delta: CGSize, within bounds: CGRect) -> CGPoint {
         let ax = at.x.isFinite ? at.x : 0
         let ay = at.y.isFinite ? at.y : 0
@@ -412,11 +412,40 @@ public enum HoneycombLensGeometry {
         guard let b = validBounds(bounds) else {
             return CGPoint(x: ax, y: ay)
         }
-        func past(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat, _ d: CGFloat) -> CGFloat {
-            (v < lo && d < 0) || (v > hi && d > 0) ? d * rubber : d
+        func stepAxis(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat, _ d: CGFloat) -> CGFloat {
+            guard v.isFinite, lo.isFinite, hi.isFinite, d.isFinite else { return v }
+            let low = min(lo, hi)
+            let high = max(lo, hi)
+            let result: CGFloat
+            if d > 0 {
+                if v >= high {
+                    result = v + d * rubber
+                } else {
+                    let free = high - v
+                    if free.isFinite && d > free {
+                        result = high + (d - free) * rubber
+                    } else {
+                        result = v + d
+                    }
+                }
+            } else if d < 0 {
+                if v <= low {
+                    result = v + d * rubber
+                } else {
+                    let free = v - low
+                    if free.isFinite && -d > free {
+                        result = low + (d + free) * rubber
+                    } else {
+                        result = v + d
+                    }
+                }
+            } else {
+                result = v
+            }
+            return result.isFinite ? result : v
         }
-        let nx = ax + past(ax, b.minX, b.maxX, dw)
-        let ny = ay + past(ay, b.minY, b.maxY, dh)
+        let nx = stepAxis(ax, b.minX, b.maxX, dw)
+        let ny = stepAxis(ay, b.minY, b.maxY, dh)
         return CGPoint(
             x: nx.isFinite ? nx : ax,
             y: ny.isFinite ? ny : ay

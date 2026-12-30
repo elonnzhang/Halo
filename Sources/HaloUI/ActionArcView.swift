@@ -1069,7 +1069,7 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
         let safeDiscRadius: CGFloat = (discRadius.isFinite && discRadius > 0) ? discRadius : 0
 
         let half = canvasDiameter / 2
-        var safe = CGRect(x: -half, y: -half, width: canvasDiameter, height: canvasDiameter)
+        var clipped = CGRect(x: -half, y: -half, width: canvasDiameter, height: canvasDiameter)
         if let visibleBounds,
            !visibleBounds.isNull, !visibleBounds.isInfinite,
            visibleBounds.origin.x.isFinite, visibleBounds.origin.y.isFinite,
@@ -1083,14 +1083,39 @@ struct ArcWindowShelfLayout: Equatable, Sendable {
                 width: visibleBounds.width,
                 height: visibleBounds.height
             )
-            safe = safe.intersection(visibleUp)
+            clipped = clipped.intersection(visibleUp)
         }
-        safe = safe.isNull ? .zero : safe.insetBy(dx: edgeMargin, dy: edgeMargin)
-        if safe.isNull
-            || !safe.minX.isFinite || !safe.maxX.isFinite
-            || !safe.minY.isFinite || !safe.maxY.isFinite
-            || !safe.width.isFinite || !safe.height.isFinite {
+        var safe: CGRect
+        if clipped.isNull || clipped.isInfinite
+            || !clipped.origin.x.isFinite || !clipped.origin.y.isFinite
+            || !clipped.size.width.isFinite || !clipped.size.height.isFinite {
             safe = .zero
+        } else {
+            let safeMinX: CGFloat
+            let safeWidth: CGFloat
+            if clipped.width > 2 * edgeMargin {
+                safeMinX = clipped.minX + edgeMargin
+                safeWidth = clipped.width - 2 * edgeMargin
+            } else {
+                safeMinX = clipped.midX
+                safeWidth = 0
+            }
+            let safeMinY: CGFloat
+            let safeHeight: CGFloat
+            if clipped.height > 2 * edgeMargin {
+                safeMinY = clipped.minY + edgeMargin
+                safeHeight = clipped.height - 2 * edgeMargin
+            } else {
+                safeMinY = clipped.midY
+                safeHeight = 0
+            }
+            safe = CGRect(x: safeMinX, y: safeMinY, width: safeWidth, height: safeHeight)
+            if safe.isNull
+                || !safe.minX.isFinite || !safe.maxX.isFinite
+                || !safe.minY.isFinite || !safe.maxY.isFinite
+                || !safe.width.isFinite || !safe.height.isFinite {
+                safe = .zero
+            }
         }
 
         let footprints = chipCenters

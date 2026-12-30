@@ -2183,6 +2183,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
     func testSubDeadzonePanOverscrollSnapsBackViaSnapBackAndZoomSettleAndClearsLatch() {
         let ids = (0..<19).map { "app.\($0)" }
         let gain = HoneycombLensModel.trackpadPanGain
+        let rubber = HoneycombLensGeometry.rubber
 
         // 1. Sub-deadzone pan past `bounds.maxX + 0.15` settled via `snapBackIfOutOfBounds()`
         //    (scroll momentum ended).
@@ -2192,7 +2193,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
         lensX.sync(ids: ids, metrics: m)
         let bounds = HoneycombLensGeometry.bounds(of: lensX.cells)
 
-        lensX.scroll(by: CGSize(width: -(bounds.maxX + 0.15) / gain, height: 0), phase: .changed)
+        lensX.scroll(by: CGSize(width: -(bounds.maxX + 0.15 / rubber) / gain, height: 0), phase: .changed)
         XCTAssertEqual(lensX.at.x, bounds.maxX + 0.15, accuracy: 0.001)
         XCTAssertTrue(lensX.isPanOverscrolled)
 
@@ -2213,7 +2214,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
         lensY.reduceMotionOverride = false
         lensY.sync(ids: ids, metrics: m)
 
-        lensY.scroll(by: CGSize(width: 0, height: -(bounds.minY - 0.15) / gain), phase: .changed)
+        lensY.scroll(by: CGSize(width: 0, height: -(bounds.minY - 0.15 / rubber) / gain), phase: .changed)
         XCTAssertEqual(lensY.at.y, bounds.minY - 0.15, accuracy: 0.001)
         XCTAssertTrue(lensY.isPanOverscrolled)
 
@@ -2236,7 +2237,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
 
         // Start slightly overscrolled (+0.05) so `isPanOverscrolled` is latched, then
         // zoom 1.0 -> 1.2 with an anchor that shifts `at.x` by an additional +0.10 to +0.15.
-        zoomLensX.scroll(by: CGSize(width: -(bounds.maxX + 0.05) / gain, height: 0), phase: .changed)
+        zoomLensX.scroll(by: CGSize(width: -(bounds.maxX + 0.05 / rubber) / gain, height: 0), phase: .changed)
         XCTAssertEqual(zoomLensX.at.x, bounds.maxX + 0.05, accuracy: 0.001)
         XCTAssertTrue(zoomLensX.isPanOverscrolled)
 
@@ -2255,7 +2256,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
         zoomLensY.reduceMotionOverride = false
         zoomLensY.sync(ids: ids, metrics: m)
 
-        zoomLensY.scroll(by: CGSize(width: 0, height: -(bounds.minY - 0.05) / gain), phase: .changed)
+        zoomLensY.scroll(by: CGSize(width: 0, height: -(bounds.minY - 0.05 / rubber) / gain), phase: .changed)
         XCTAssertEqual(zoomLensY.at.y, bounds.minY - 0.05, accuracy: 0.001)
         XCTAssertTrue(zoomLensY.isPanOverscrolled)
 
@@ -2472,7 +2473,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
                 let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
 
                 // Push `at` well past `bounds.maxX` so it stays out of bounds throughout the pinch.
-                lens.scroll(by: CGSize(width: -(bounds.maxX + 600) / gain, height: 0), phase: .changed)
+                lens.scroll(by: CGSize(width: -(bounds.maxX + 600 / HoneycombLensGeometry.rubber) / gain, height: 0), phase: .changed)
                 XCTAssertGreaterThan(lens.at.x, bounds.maxX)
                 XCTAssertTrue(lens.isPanOverscrolled, "\(pinch.label) phase=\(endPhase)")
 
@@ -2531,7 +2532,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
         controlLens.reduceMotionOverride = false
         controlLens.sync(ids: ids, metrics: m)
         let controlBounds = HoneycombLensGeometry.bounds(of: controlLens.cells)
-        controlLens.scroll(by: CGSize(width: -(controlBounds.maxX + 600) / gain, height: 0), phase: .changed)
+        controlLens.scroll(by: CGSize(width: -(controlBounds.maxX + 600 / HoneycombLensGeometry.rubber) / gain, height: 0), phase: .changed)
         controlLens.magnify(by: 0.15, phase: .began, anchorOffset: anchor)
         XCTAssertFalse(controlLens.isZoomOverscrolled)
         controlLens.magnify(by: 0, phase: .ended, anchorOffset: anchor)
@@ -2557,7 +2558,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
                 lens.sync(ids: ids, metrics: m)
                 let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
 
-                lens.scroll(by: CGSize(width: -(bounds.maxX + 600) / gain, height: 0), phase: .changed)
+                lens.scroll(by: CGSize(width: -(bounds.maxX + 600 / HoneycombLensGeometry.rubber) / gain, height: 0), phase: .changed)
                 lens.magnify(by: pinch.delta, phase: .began, anchorOffset: anchor)
                 XCTAssertTrue(lens.isZoomOverscrolled)
                 XCTAssertGreaterThan(lens.at.x, bounds.maxX)
