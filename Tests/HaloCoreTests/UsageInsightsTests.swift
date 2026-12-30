@@ -555,6 +555,141 @@ final class UsageInsightsTests: XCTestCase {
         XCTAssertEqual(dockRunners["com.example.runnerNilFallback"], "com.example.runnerNilFallback")
     }
 
+    func test_analyze_pinnedSlotsNeverLeakRawOrPaddedBundleIDPlaceholder() {
+        let records: [UsageRecord] = [
+            // Pinned app: raw bundleID placeholder in record, displayName returns nil.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.pinnedRawNil", name: "com.example.pinnedRawNil"),
+                activations: 90,
+                lastUsed: now.addingTimeInterval(-60)
+            ),
+            // Pinned app: whitespace-padded bundleID placeholder in record, displayName returns whitespace.
+            UsageRecord(
+                app: AppRef(bundleID: " com.example.pinnedPaddedBlank\n", name: "  com.example.pinnedPaddedBlank\t "),
+                activations: 80,
+                lastUsed: now.addingTimeInterval(-120)
+            ),
+            // Pinned app: raw bundleID in record, displayName echoes padded bundleID.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.pinnedEcho", name: "com.example.pinnedEcho"),
+                activations: 70,
+                lastUsed: now.addingTimeInterval(-180)
+            ),
+            // Pinned app: padded bundleID in record, displayName returns trimmed real name.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.pinnedResolved", name: " com.example.pinnedResolved "),
+                activations: 60,
+                lastUsed: now.addingTimeInterval(-240)
+            ),
+            // Auto-filled app: padded bundleID in record, displayName echoes raw bundleID -> falls back to normalized bundleID.
+            UsageRecord(
+                app: AppRef(bundleID: " com.example.autoEcho ", name: "  com.example.autoEcho\n"),
+                activations: 50,
+                lastUsed: now.addingTimeInterval(-300)
+            ),
+            // Auto-filled app: real name with surrounding whitespace -> trimmed.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.autoReal", name: "  Auto Real Name  "),
+                activations: 40,
+                lastUsed: now.addingTimeInterval(-360)
+            ),
+            // Runner-up: padded bundleID in record, displayName echoes padded bundleID -> falls back to normalized bundleID.
+            UsageRecord(
+                app: AppRef(bundleID: "com.example.runnerEcho", name: "\tcom.example.runnerEcho "),
+                activations: 30,
+                lastUsed: now.addingTimeInterval(-420)
+            ),
+        ]
+
+        let lookup: (String) -> String? = { id in
+            switch id {
+            case "com.example.pinnedRawNil": return nil
+            case "com.example.pinnedPaddedBlank": return " \t\n "
+            case "com.example.pinnedEcho": return "  com.example.pinnedEcho  "
+            case "com.example.pinnedResolved": return "  Resolved Pin  "
+            case "com.example.autoEcho": return "com.example.autoEcho"
+            case "com.example.runnerEcho": return "\ncom.example.runnerEcho "
+            case "com.example.openEcho": return "  com.example.openEcho "
+            default: return nil
+            }
+        }
+
+        // 1. Standard .usageAndPins: pinned slots never leak bundleID placeholders; auto-filled & runnerUps still fall back.
+        let standard = UsageInsights.analyze(
+            slotCount: 6,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [
+                "com.example.pinnedRawNil",
+                "com.example.pinnedPaddedBlank",
+                "com.example.pinnedEcho",
+                "com.example.pinnedResolved",
+                nil,
+                nil,
+            ],
+            records: records,
+            now: now,
+            displayName: lookup
+        )
+        XCTAssertNil(standard.slots[0].appName)
+        XCTAssertNil(standard.slots[1].appName)
+        XCTAssertNil(standard.slots[2].appName)
+        XCTAssertEqual(standard.slots[3].appName, "Resolved Pin")
+        XCTAssertEqual(standard.slots[4].bundleID, "com.example.autoEcho")
+        XCTAssertEqual(standard.slots[4].appName, "com.example.autoEcho")
+        XCTAssertEqual(standard.slots[5].bundleID, "com.example.autoReal")
+        XCTAssertEqual(standard.slots[5].appName, "Auto Real Name")
+        XCTAssertEqual(standard.runnerUps.map(\.bundleID), ["com.example.runnerEcho"])
+        XCTAssertEqual(standard.runnerUps.first?.appName, "com.example.runnerEcho")
+
+        // 2. Spatial Memory Mode: pinned slots never leak bundleID placeholders; runnerUps still fall back.
+        let spatial = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: [
+                "com.example.pinnedRawNil",
+                "com.example.pinnedPaddedBlank",
+                "com.example.pinnedEcho",
+                "com.example.pinnedResolved",
+            ],
+            records: records,
+            now: now,
+            spatialMemoryMode: true,
+            displayName: lookup
+        )
+        XCTAssertNil(spatial.slots[0].appName)
+        XCTAssertNil(spatial.slots[1].appName)
+        XCTAssertNil(spatial.slots[2].appName)
+        XCTAssertEqual(spatial.slots[3].appName, "Resolved Pin")
+        let spatialRunners = Dictionary(uniqueKeysWithValues: spatial.runnerUps.map { ($0.bundleID, $0.appName) })
+        XCTAssertEqual(spatialRunners["com.example.autoEcho"], "com.example.autoEcho")
+        XCTAssertEqual(spatialRunners["com.example.autoReal"], "Auto Real Name")
+        XCTAssertEqual(spatialRunners["com.example.runnerEcho"], "com.example.runnerEcho")
+
+        // 3. .runningDockApps: slots and runnerUps continue to fall back to normalized bundleID.
+        let runningDock = UsageInsights.analyze(
+            slotCount: 4,
+            frequencyProfile: .mfuOnly,
+            pinnedBundleIDs: ["com.example.pinnedEcho", nil, nil, nil],
+            records: records,
+            now: now,
+            slotSource: .runningDockApps,
+            runningBundleIDs: ["com.example.autoEcho", "com.example.openEcho", "com.example.autoReal"],
+            displayName: lookup
+        )
+        let dockSlots = Dictionary(uniqueKeysWithValues: runningDock.slots.compactMap { slot in
+            slot.bundleID.map { ($0, slot.appName) }
+        })
+        XCTAssertEqual(dockSlots["com.example.pinnedEcho"] ?? nil, "com.example.pinnedEcho")
+        XCTAssertEqual(dockSlots["com.example.autoEcho"] ?? nil, "com.example.autoEcho")
+        XCTAssertEqual(dockSlots["com.example.openEcho"] ?? nil, "com.example.openEcho")
+        XCTAssertEqual(dockSlots["com.example.autoReal"] ?? nil, "Auto Real Name")
+        let dockRunners = Dictionary(uniqueKeysWithValues: runningDock.runnerUps.map { ($0.bundleID, $0.appName) })
+        XCTAssertEqual(dockRunners["com.example.pinnedRawNil"], "com.example.pinnedRawNil")
+        XCTAssertEqual(dockRunners["com.example.pinnedPaddedBlank"], "com.example.pinnedPaddedBlank")
+        XCTAssertEqual(dockRunners["com.example.pinnedResolved"], "Resolved Pin")
+        XCTAssertEqual(dockRunners["com.example.runnerEcho"], "com.example.runnerEcho")
+    }
+
     // MARK: - DiagnosticLogParser
 
     func test_parser_normalAndMultiWordMessages() {

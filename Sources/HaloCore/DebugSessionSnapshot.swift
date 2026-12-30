@@ -72,9 +72,9 @@ public struct SnapshotProfile: Codable, Equatable, Sendable {
         self.frequencyProfile = frequencyProfile
         self.displayTrigger = displayTrigger
         self.pinnedSlots = pinnedSlots
-        self.overflowPinCount = overflowPinCount
-        self.triggerAppCount = triggerAppCount
-        self.customActionCount = customActionCount
+        self.overflowPinCount = max(0, overflowPinCount)
+        self.triggerAppCount = max(0, triggerAppCount)
+        self.customActionCount = max(0, customActionCount)
         self.spatialMemoryMode = spatialMemoryMode
     }
 
@@ -86,9 +86,9 @@ public struct SnapshotProfile: Codable, Equatable, Sendable {
         self.frequencyProfile = try c.decode(FrequencyProfile.self, forKey: .frequencyProfile)
         self.displayTrigger = try c.decode(ProfileDisplayTrigger.self, forKey: .displayTrigger)
         self.pinnedSlots = try c.decode([String?].self, forKey: .pinnedSlots)
-        self.overflowPinCount = try c.decode(Int.self, forKey: .overflowPinCount)
-        self.triggerAppCount = try c.decode(Int.self, forKey: .triggerAppCount)
-        self.customActionCount = try c.decode(Int.self, forKey: .customActionCount)
+        self.overflowPinCount = max(0, try c.decode(Int.self, forKey: .overflowPinCount))
+        self.triggerAppCount = max(0, try c.decode(Int.self, forKey: .triggerAppCount))
+        self.customActionCount = max(0, try c.decode(Int.self, forKey: .customActionCount))
         self.spatialMemoryMode = try c.decodeIfPresent(Bool.self, forKey: .spatialMemoryMode) ?? false
     }
 }
@@ -325,12 +325,20 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
         let profiles = sourceProfiles.enumerated().map { index, profile -> SnapshotProfile in
             let normalizedPinned = profile.pinnedBundleIDs.map { $0.flatMap(normalizedBundleID) }
             let pinnedSlots = normalizedPinned.map { $0.map { tokenizer.token(for: $0) } }
-            let normalizedOverflow = profile.overflowPinnedBundleIDs.compactMap(normalizedBundleID)
-            for bundleID in normalizedOverflow {
+            let visiblePinnedSet = Set(normalizedPinned.compactMap { $0 })
+            var seenOverflow: Set<String> = []
+            var effectiveOverflow: [String] = []
+            for rawBundleID in profile.overflowPinnedBundleIDs {
+                guard let bundleID = normalizedBundleID(rawBundleID),
+                      !visiblePinnedSet.contains(bundleID),
+                      seenOverflow.insert(bundleID).inserted
+                else { continue }
+                effectiveOverflow.append(bundleID)
+            }
+            for bundleID in effectiveOverflow {
                 _ = tokenizer.token(for: bundleID)
             }
-            let referencedApps = Set(normalizedPinned.compactMap { $0 })
-                .union(normalizedOverflow)
+            let referencedApps = visiblePinnedSet.union(effectiveOverflow)
             let customActionCount = referencedApps.reduce(0) { $0 + (actionCountByBundleID[$1] ?? 0) }
             return SnapshotProfile(
                 label: anonymize ? "Profile \(index + 1)" : profile.name,
@@ -339,7 +347,7 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
                 frequencyProfile: profile.frequencyProfile,
                 displayTrigger: profile.displayTrigger,
                 pinnedSlots: pinnedSlots,
-                overflowPinCount: normalizedOverflow.count,
+                overflowPinCount: effectiveOverflow.count,
                 triggerAppCount: Set(profile.triggerBundleIDs.compactMap(normalizedBundleID)).count,
                 customActionCount: customActionCount,
                 spatialMemoryMode: profile.isSpatialMemoryActive

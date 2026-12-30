@@ -69,19 +69,44 @@ public struct StudioTheme: Codable, Equatable, Sendable {
 
     public init() {}
 
+    public static let maxPetalKeyUTF8Bytes = 255
+
+    /// Normalizes a petal dictionary key (bundle identifier) by trimming
+    /// surrounding whitespace/newlines and enforcing non-empty, `<= 255` UTF-8
+    /// byte bounds. Returns `nil` when invalid.
+    public static func normalizedPetalKey(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.utf8.count <= maxPetalKeyUTF8Bytes else {
+            return nil
+        }
+        return trimmed
+    }
+
     /// Writes a non-default petal customization for `bundleID`, or removes the
     /// key when `petal` is `nil` or equals the all-default `Petal()`.
+    /// Normalizes `bundleID` via `normalizedPetalKey(_:)` and ignores invalid
+    /// (blank or oversized) keys without polluting `petals`.
     public mutating func setPetal(_ petal: Petal?, for bundleID: String) {
-        if let petal, !petal.isDefault {
-            petals[bundleID] = petal
-        } else {
+        guard let key = Self.normalizedPetalKey(bundleID) else {
             petals.removeValue(forKey: bundleID)
+            return
+        }
+        if key != bundleID {
+            petals.removeValue(forKey: bundleID)
+        }
+        if let petal, !petal.isDefault {
+            petals[key] = petal
+        } else {
+            petals.removeValue(forKey: key)
         }
     }
 
     /// True when `bundleID` has a non-default per-app petal customization.
     public func hasCustomPetal(for bundleID: String) -> Bool {
-        guard let petal = petals[bundleID] else { return false }
+        guard let key = Self.normalizedPetalKey(bundleID),
+              let petal = petals[key] else {
+            return false
+        }
         return !petal.isDefault
     }
 
@@ -117,9 +142,7 @@ public struct StudioTheme: Codable, Equatable, Sendable {
               clock.valid, agents.valid, backdrop != .image || picture != nil,
               petals.count <= 512,
               petals.allSatisfy({
-                  !$0.key.isEmpty
-                      && $0.key.trimmingCharacters(in: .whitespacesAndNewlines) == $0.key
-                      && $0.key.utf8.count <= 255
+                  Self.normalizedPetalKey($0.key) == $0.key
                       && $0.value.valid
               })
         else { throw StudioError.invalidTheme }

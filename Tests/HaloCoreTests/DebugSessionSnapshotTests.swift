@@ -908,4 +908,154 @@ final class DebugSessionSnapshotTests: XCTestCase {
         XCTAssertFalse(decoded.profiles[0].spatialMemoryMode)
         XCTAssertTrue(decoded.profiles[1].spatialMemoryMode)
     }
+
+    func test_make_deduplicatesOverflowPinsAndExcludesVisiblePinOverlaps() throws {
+        let work = BindingProfile(
+            name: "Work",
+            pinnedBundleIDs: ["com.apple.Safari", nil, " com.acme.Editor ", nil],
+            overflowPinnedBundleIDs: [
+                "",
+                "   \t\n ",
+                "com.apple.Safari",      // already visible pin
+                " com.acme.Editor\n",    // already visible pin (padded)
+                " com.apple.Notes ",     // effective overflow #1
+                "com.apple.Notes",       // duplicate overflow
+                "com.acme.Calendar\t",   // effective overflow #2
+                "  com.acme.Calendar  ", // duplicate overflow (padded)
+            ],
+            slotCount: 4
+        )
+        let home = BindingProfile(
+            name: "Home",
+            pinnedBundleIDs: ["com.apple.Notes", "com.acme.Calendar", "com.acme.UniqueHome", nil],
+            slotCount: 4
+        )
+        let actions: [String: [HaloAction]] = [
+            "com.apple.Safari": [
+                HaloAction(label: "A", kind: .openURL, payload: "https://example.com/a"),
+                HaloAction(label: "B", kind: .openURL, payload: "https://example.com/b"),
+            ],
+            " com.acme.Editor ": [
+                HaloAction(label: "C", kind: .openFolder, payload: "~/Code"),
+            ],
+            "com.apple.Notes": [
+                HaloAction(label: "D", kind: .openFolder, payload: "~/Notes"),
+            ],
+            "com.acme.Calendar\n": [
+                HaloAction(label: "E", kind: .openURL, payload: "https://example.com/cal"),
+                HaloAction(label: "F", kind: .openFolder, payload: "~/Cal"),
+            ],
+            "com.unreferenced.App": [
+                HaloAction(label: "G", kind: .openFolder, payload: "~/Other"),
+            ],
+        ]
+        let usage = [
+            record("com.apple.Safari", name: "Safari", activations: 30, ageSeconds: 60),
+            record("com.acme.Calendar", name: "Calendar", activations: 20, ageSeconds: 120),
+            record("com.acme.UsageOnly", name: "UsageOnly", activations: 10, ageSeconds: 180),
+        ]
+
+        let anon = DebugSessionSnapshot.make(
+            profiles: [work, home],
+            activeProfileID: work.id,
+            actions: actions,
+            usageRecords: usage,
+            settings: settings,
+            anonymize: true,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+
+        // First-seen token order: Safari=app-01, Editor=app-02, Notes=app-03, Calendar=app-04,
+        // UniqueHome=app-05, UsageOnly=app-06 (no phantom token skips from blanks/duplicates/overlaps).
+        XCTAssertEqual(anon.profiles[0].pinnedSlots, ["app-01", nil, "app-02", nil])
+        XCTAssertEqual(anon.profiles[0].overflowPinCount, 2)
+        XCTAssertEqual(anon.profiles[0].customActionCount, 6)
+        XCTAssertEqual(anon.profiles[1].pinnedSlots, ["app-03", "app-04", "app-05", nil])
+        XCTAssertEqual(anon.profiles[1].overflowPinCount, 0)
+        XCTAssertEqual(anon.profiles[1].customActionCount, 3)
+        XCTAssertEqual(anon.usageSummary.map(\.appToken), ["app-01", "app-04", "app-06"])
+
+        let plain = DebugSessionSnapshot.make(
+            profiles: [work, home],
+            activeProfileID: work.id,
+            actions: actions,
+            usageRecords: usage,
+            settings: settings,
+            anonymize: false,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+        XCTAssertEqual(plain.profiles[0].overflowPinCount, 2)
+        XCTAssertEqual(plain.profiles[0].customActionCount, 6)
+        XCTAssertEqual(plain.profiles[0].pinnedSlots, ["com.apple.Safari", nil, "com.acme.Editor", nil])
+        XCTAssertEqual(plain.usageSummary.map(\.appToken), ["com.apple.Safari", "com.acme.Calendar", "com.acme.UsageOnly"])
+
+        let roundTripped = try DebugSessionSnapshot.decode(from: try anon.encodedJSON())
+        XCTAssertEqual(roundTripped, anon)
+    }
+
+    func test_snapshotProfile_clampsNegativeCounts_onInitAndDecode() throws {
+        let negativeInit = SnapshotProfile(
+            label: "Profile 1",
+            slotCount: 6,
+            slotSource: .usageAndPins,
+            frequencyProfile: .balanced,
+            displayTrigger: .any,
+            pinnedSlots: ["app-01", nil],
+            overflowPinCount: -3,
+            triggerAppCount: -5,
+            customActionCount: -9
+        )
+        XCTAssertEqual(negativeInit.overflowPinCount, 0)
+        XCTAssertEqual(negativeInit.triggerAppCount, 0)
+        XCTAssertEqual(negativeInit.customActionCount, 0)
+
+        let negativeJSON = """
+        {
+          "customActionCount" : -99,
+          "displayTrigger" : "any",
+          "frequencyProfile" : "balanced",
+          "label" : "Profile 1",
+          "overflowPinCount" : -1,
+          "pinnedSlots" : [
+            "app-01",
+            null
+          ],
+          "slotCount" : 6,
+          "slotSource" : "usageAndPins",
+          "spatialMemoryMode" : true,
+          "triggerAppCount" : -12
+        }
+        """
+        let decodedNegative = try JSONDecoder().decode(SnapshotProfile.self, from: Data(negativeJSON.utf8))
+        XCTAssertEqual(decodedNegative.overflowPinCount, 0)
+        XCTAssertEqual(decodedNegative.triggerAppCount, 0)
+        XCTAssertEqual(decodedNegative.customActionCount, 0)
+        XCTAssertTrue(decodedNegative.spatialMemoryMode)
+
+        let nonNegative = SnapshotProfile(
+            label: "Profile 2",
+            slotCount: 8,
+            slotSource: .runningDockApps,
+            frequencyProfile: .mfuOnly,
+            displayTrigger: .externalDisplay,
+            pinnedSlots: ["app-01", "app-02"],
+            overflowPinCount: 2,
+            triggerAppCount: 4,
+            customActionCount: 7,
+            spatialMemoryMode: false
+        )
+        XCTAssertEqual(nonNegative.overflowPinCount, 2)
+        XCTAssertEqual(nonNegative.triggerAppCount, 4)
+        XCTAssertEqual(nonNegative.customActionCount, 7)
+
+        let roundTripped = try JSONDecoder().decode(SnapshotProfile.self, from: try JSONEncoder().encode(nonNegative))
+        XCTAssertEqual(roundTripped, nonNegative)
+        XCTAssertEqual(roundTripped.overflowPinCount, 2)
+        XCTAssertEqual(roundTripped.triggerAppCount, 4)
+        XCTAssertEqual(roundTripped.customActionCount, 7)
+    }
 }

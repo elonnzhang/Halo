@@ -232,16 +232,11 @@ public enum UsageInsights {
             record: UsageRecord?,
             fallbackToBundleID: Bool
         ) -> String? {
-            let trimmedRecordName = record?.app.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let raw = trimmedRecordName, !raw.isEmpty, raw != bundleID {
-                return raw
+            if let recordName = WheelSlotNameWarmupPolicy.normalizedDisplayName(record?.app.name, for: bundleID) {
+                return recordName
             }
-            if let resolved = displayName(bundleID)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !resolved.isEmpty {
+            if let resolved = WheelSlotNameWarmupPolicy.normalizedDisplayName(displayName(bundleID), for: bundleID) {
                 return resolved
-            }
-            if let raw = trimmedRecordName, !raw.isEmpty {
-                return raw
             }
             return fallbackToBundleID ? bundleID : nil
         }

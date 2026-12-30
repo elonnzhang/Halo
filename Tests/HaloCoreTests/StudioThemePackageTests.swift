@@ -1442,4 +1442,116 @@ final class StudioThemePackageTests: XCTestCase {
         }
         XCTAssertEqual(checks, 5)
     }
+
+    // MARK: - Batch 363 / Wave-167: Normalized Petal Keys in Export & Import
+
+    func testParseImportPackageSkipsOversizedASCIIAndMultiByteBundleIDsAndFinalizes() throws {
+        var sourceTheme = StudioTheme()
+        var petal0 = StudioTheme.Petal()
+        petal0.color = "#112233"
+        var petal1 = StudioTheme.Petal()
+        petal1.color = "#445566"
+        var petal2 = StudioTheme.Petal()
+        petal2.color = "#778899"
+        var petal3 = StudioTheme.Petal()
+        petal3.color = "#AABBCC"
+        var petal4 = StudioTheme.Petal()
+        petal4.color = "#DDEEFF"
+
+        sourceTheme.setPetal(petal0, for: "com.source.Zero")
+        sourceTheme.setPetal(petal1, for: "com.source.One")
+        sourceTheme.setPetal(petal2, for: "com.source.Two")
+        sourceTheme.setPetal(petal3, for: "com.source.Three")
+        sourceTheme.setPetal(petal4, for: "com.source.Four")
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: sourceTheme,
+            apps: [
+                "com.source.Zero",
+                "com.source.One",
+                "com.source.Two",
+                "com.source.Three",
+                "com.source.Four",
+            ],
+            includeImages: false
+        )
+
+        let oversizedASCII = String(repeating: "a", count: 256)
+        let oversizedMultiByte = String(repeating: "花", count: 86) // .count == 86 <= 255, .utf8.count == 258 > 255
+        let exact255MultiByte = String(repeating: "花", count: 85) // .count == 85, .utf8.count == 255
+        XCTAssertLessThanOrEqual(oversizedMultiByte.count, 255)
+        XCTAssertGreaterThan(oversizedMultiByte.utf8.count, 255)
+        XCTAssertEqual(exact255MultiByte.utf8.count, 255)
+
+        let parsed = try StudioThemePackage.parseImportPackage(
+            exported,
+            apps: [
+                "  com.target.ValidA  ",
+                oversizedASCII,
+                oversizedMultiByte,
+                "com.target.ValidB",
+                exact255MultiByte,
+            ]
+        )
+
+        XCTAssertEqual(
+            Set(parsed.theme.petals.keys),
+            ["com.target.ValidA", "com.target.ValidB", exact255MultiByte]
+        )
+        XCTAssertEqual(parsed.theme.petals["com.target.ValidA"], petal0)
+        XCTAssertEqual(parsed.theme.petals["com.target.ValidB"], petal3)
+        XCTAssertEqual(parsed.theme.petals[exact255MultiByte], petal4)
+        XCTAssertNil(parsed.theme.petals[oversizedASCII])
+        XCTAssertNil(parsed.theme.petals[oversizedMultiByte])
+
+        let finalized = try StudioThemePackage.finalizeImportedTheme(
+            parsed.theme,
+            pictureID: nil,
+            textureID: nil
+        )
+        XCTAssertEqual(finalized.petals, parsed.theme.petals)
+        XCTAssertNoThrow(try finalized.validated())
+    }
+
+    func testEncodeExportPackageSkipsBlankAndOversizedBundleIDsWhilePreservingValidSlots() throws {
+        var theme = StudioTheme()
+        var safariPetal = StudioTheme.Petal()
+        safariPetal.color = "#4A90E2"
+        safariPetal.mount = .tile
+        var notesPetal = StudioTheme.Petal()
+        notesPetal.color = "#50C878"
+        notesPetal.mount = .drop
+        theme.setPetal(safariPetal, for: "com.apple.Safari")
+        theme.setPetal(notesPetal, for: "com.apple.Notes")
+
+        let oversizedASCII = String(repeating: "x", count: 256)
+        let oversizedMultiByte = String(repeating: "花", count: 86) // .count == 86 <= 255, .utf8.count == 258 > 255
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [
+                "",
+                "   \t\n ",
+                oversizedASCII,
+                oversizedMultiByte,
+                "  com.apple.Safari\n",
+                nil,
+                "com.apple.Notes",
+            ],
+            includeImages: false
+        )
+
+        let root = try jsonObject(exported)
+        let exportedTheme = try XCTUnwrap(root["theme"] as? [String: Any])
+        let exportedPetals = try XCTUnwrap(exportedTheme["petals"] as? [String: Any])
+        XCTAssertEqual(Set(exportedPetals.keys), ["slot-4", "slot-6"])
+
+        let parsed = try StudioThemePackage.parseImportPackage(
+            exported,
+            apps: [nil, nil, nil, nil, "com.target.Safari", nil, "com.target.Notes"]
+        )
+        XCTAssertEqual(parsed.theme.petals["com.target.Safari"], safariPetal)
+        XCTAssertEqual(parsed.theme.petals["com.target.Notes"], notesPetal)
+        XCTAssertEqual(parsed.theme.petals.count, 2)
+    }
 }

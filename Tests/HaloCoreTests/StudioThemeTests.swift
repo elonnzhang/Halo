@@ -1011,4 +1011,113 @@ final class StudioThemeTests: XCTestCase {
         XCTAssertFalse(StudioToolProbePolicy.shouldRunToolProbe(isWindowOpen: false, isMiniaturized: false, isSystemSuspended: false))
         XCTAssertFalse(StudioToolProbePolicy.shouldRetainCancelledProbesForResume(isWindowClosing: true))
     }
+
+    func testNormalizedPetalKeyHandlesNormalPaddedBlankExact255AndOversizedUTF8() {
+        // Normal and whitespace-padded keys.
+        XCTAssertEqual(StudioTheme.normalizedPetalKey("com.apple.Safari"), "com.apple.Safari")
+        XCTAssertEqual(StudioTheme.normalizedPetalKey("  com.apple.Safari\t\n "), "com.apple.Safari")
+
+        // Empty and whitespace-only keys.
+        for blank in ["", " ", "   ", "\t\n\r "] {
+            XCTAssertNil(StudioTheme.normalizedPetalKey(blank), "blank: \(blank.debugDescription)")
+        }
+
+        // Exact 255 UTF-8 byte ASCII key (and whitespace-padded variant whose trimmed length is 255).
+        let exact255ASCII = String(repeating: "a", count: 255)
+        XCTAssertEqual(exact255ASCII.utf8.count, 255)
+        XCTAssertEqual(StudioTheme.normalizedPetalKey(exact255ASCII), exact255ASCII)
+        XCTAssertEqual(StudioTheme.normalizedPetalKey("  \(exact255ASCII)\n"), exact255ASCII)
+
+        // Exact 255 UTF-8 byte multi-byte key (85 * 3 = 255 UTF-8 bytes).
+        let exact255MultiByte = String(repeating: "花", count: 85)
+        XCTAssertEqual(exact255MultiByte.count, 85)
+        XCTAssertEqual(exact255MultiByte.utf8.count, 255)
+        XCTAssertEqual(StudioTheme.normalizedPetalKey(exact255MultiByte), exact255MultiByte)
+
+        // 256 ASCII byte key is rejected.
+        let oversizedASCII = String(repeating: "a", count: 256)
+        XCTAssertEqual(oversizedASCII.utf8.count, 256)
+        XCTAssertNil(StudioTheme.normalizedPetalKey(oversizedASCII))
+
+        // Multi-byte UTF-8 keys where character count <= 255 but UTF-8 byte count > 255 are rejected.
+        let oversizedCJK = String(repeating: "花", count: 86) // 86 chars, 258 UTF-8 bytes
+        XCTAssertLessThanOrEqual(oversizedCJK.count, 255)
+        XCTAssertGreaterThan(oversizedCJK.utf8.count, 255)
+        XCTAssertNil(StudioTheme.normalizedPetalKey(oversizedCJK))
+
+        let oversizedEmoji = String(repeating: "🌸", count: 64) // 64 chars, 256 UTF-8 bytes
+        XCTAssertLessThanOrEqual(oversizedEmoji.count, 255)
+        XCTAssertEqual(oversizedEmoji.utf8.count, 256)
+        XCTAssertNil(StudioTheme.normalizedPetalKey(oversizedEmoji))
+    }
+
+    func testSetPetalAndHasCustomPetalNormalizeKeysSkipInvalidAndPreserveValidation() throws {
+        var custom = StudioTheme.Petal()
+        custom.color = "#4A90E2"
+        custom.mount = .drop
+
+        // Padded key normalizes cleanly, removes any pre-existing dirty padded key, and passes validated().
+        var theme = StudioTheme()
+        let paddedKey = "  com.apple.Safari\n"
+        theme.petals[paddedKey] = .init() // pre-existing dirty key
+        theme.setPetal(custom, for: paddedKey)
+        XCTAssertEqual(theme.petals.keys.sorted(), ["com.apple.Safari"])
+        XCTAssertEqual(theme.petals["com.apple.Safari"], custom)
+        XCTAssertNil(theme.petals[paddedKey])
+        XCTAssertTrue(theme.hasCustomPetal(for: "com.apple.Safari"))
+        XCTAssertTrue(theme.hasCustomPetal(for: paddedKey))
+        XCTAssertNoThrow(try theme.validated())
+
+        // Clearing via padded key with nil removes the normalized key.
+        theme.setPetal(nil, for: paddedKey)
+        XCTAssertTrue(theme.petals.isEmpty)
+        XCTAssertFalse(theme.hasCustomPetal(for: "com.apple.Safari"))
+        XCTAssertFalse(theme.hasCustomPetal(for: paddedKey))
+
+        // Clearing via padded key with default Petal() removes the normalized key (and any dirty key).
+        theme.setPetal(custom, for: "com.apple.Safari")
+        theme.petals[paddedKey] = custom
+        theme.setPetal(.init(), for: paddedKey)
+        XCTAssertTrue(theme.petals.isEmpty)
+        XCTAssertFalse(theme.hasCustomPetal(for: "com.apple.Safari"))
+
+        // Blank and oversized keys are ignored without polluting petals (and purge pre-existing dirty keys).
+        let oversizedASCII = String(repeating: "a", count: 256)
+        let oversizedMultiByte = String(repeating: "花", count: 86) // 86 chars, 258 UTF-8 bytes
+        for invalidKey in ["", "   \n\t ", oversizedASCII, oversizedMultiByte] {
+            var t = StudioTheme()
+            t.petals[invalidKey] = custom // pre-existing dirty key
+            t.setPetal(custom, for: invalidKey)
+            XCTAssertTrue(t.petals.isEmpty, "invalid key should not remain in petals: \(invalidKey.debugDescription)")
+            XCTAssertFalse(t.hasCustomPetal(for: invalidKey))
+            XCTAssertNoThrow(try t.validated())
+        }
+
+        // Writing an invalid Petal field under a valid (even padded) key still fails validated().
+        var invalidPetal = StudioTheme.Petal()
+        invalidPetal.color = "not-a-color"
+        var badColorTheme = StudioTheme()
+        badColorTheme.setPetal(invalidPetal, for: paddedKey)
+        XCTAssertEqual(badColorTheme.petals["com.apple.Safari"], invalidPetal)
+        XCTAssertThrowsError(try badColorTheme.validated()) { error in
+            XCTAssertEqual(error as? StudioError, .invalidTheme)
+        }
+
+        var outOfRangePetal = StudioTheme.Petal()
+        outOfRangePetal.length = 1.5
+        var badLengthTheme = StudioTheme()
+        badLengthTheme.setPetal(outOfRangePetal, for: "com.apple.Safari")
+        XCTAssertThrowsError(try badLengthTheme.validated()) { error in
+            XCTAssertEqual(error as? StudioError, .invalidTheme)
+        }
+
+        // StudioRequest.applying(_:) continues rejecting out-of-range slot patches via validated().
+        let request = try StudioRequest(text: "Style Browser", theme: .init(), locked: [], apps: [app])
+        let invalidSlotPatch = Data(
+            #"{"version":1,"changes":[{"layer":"slot","target":"slot-0","length":1.5}]}"#.utf8
+        )
+        XCTAssertThrowsError(try request.applying(invalidSlotPatch)) { error in
+            XCTAssertEqual(error as? StudioError, .invalidTheme)
+        }
+    }
 }
