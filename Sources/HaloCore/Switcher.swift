@@ -106,7 +106,8 @@ public struct Switcher: Sendable {
         return ok ? .launched : .failed
     }
 
-    /// Launch every non-running app in `bundleIDs` (deduplicated in order,
+    /// Launch every non-running app in `bundleIDs` (deduplicated
+    /// case-insensitively in order, preserving first-seen trimmed casing and
     /// ignoring empty/whitespace strings). Apps already running are recorded
     /// in `alreadyRunning` without disturbing them. Purely local and AX-free.
     public func launchScene(bundleIDs: [String]) async -> SceneLaunchSummary {
@@ -118,7 +119,7 @@ public struct Switcher: Sendable {
         for raw in bundleIDs {
             if Task.isCancelled { break }
             let bundleID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bundleID.isEmpty, seen.insert(bundleID).inserted else { continue }
+            guard !bundleID.isEmpty, seen.insert(bundleID.lowercased()).inserted else { continue }
 
             if runtime.isRunning(bundleID: bundleID) {
                 alreadyRunning.append(bundleID)

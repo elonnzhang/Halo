@@ -36,12 +36,15 @@ public enum AppPickerSearch {
         runningBundleIDs: Set<String>
     ) -> Result {
         let trimmed = GridState.trimmedSearchQuery(query)
+        let runningKeys = GridState.normalizedBundleIDKeys(runningBundleIDs)
         if trimmed.isEmpty {
             let sorted = apps.sorted(by: alphabeticalOrder)
             var running: [GridState.GridApp] = []
             var installed: [GridState.GridApp] = []
             for app in sorted {
-                if runningBundleIDs.contains(app.bundleID) {
+                let isRunning = !runningKeys.isEmpty
+                    && (app.normalizedBundleIDKey.map(runningKeys.contains) ?? false)
+                if isRunning {
                     running.append(app)
                 } else {
                     installed.append(app)
@@ -60,7 +63,9 @@ public enum AppPickerSearch {
                 guard let score = GridState.fuzzyScore(query: trimmed, app: app), score > 0 else {
                     return nil
                 }
-                return (app, score, runningBundleIDs.contains(app.bundleID))
+                let isRunning = !runningKeys.isEmpty
+                    && (app.normalizedBundleIDKey.map(runningKeys.contains) ?? false)
+                return (app, score, isRunning)
             }
             .sorted { lhs, rhs in
                 if lhs.score != rhs.score { return lhs.score > rhs.score }

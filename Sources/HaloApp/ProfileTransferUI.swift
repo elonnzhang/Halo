@@ -10,13 +10,13 @@ struct PendingProfileImport: Identifiable, Sendable {
     let id = UUID()
     let sourceFilename: String
     let preview: ProfileImportPreview
-    /// Pre-probed LaunchServices installation map built off-main during import
-    /// preview so confirming import never blocks `@MainActor` with XPC probes.
-    let installedLookup: [String: Bool]
+    /// Pre-probed LaunchServices installation lookup built off-main during
+    /// import preview so confirming import never blocks `@MainActor` with XPC
+    /// probes and resolves case-variant bundle IDs identically to preview.
+    let installedLookup: ProfileTransfer.InstalledAppLookup
 
     func isAppInstalled(_ bundleID: String) -> Bool {
-        let normalized = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        return installedLookup[normalized] ?? false
+        installedLookup.isInstalled(bundleID)
     }
 }
 
@@ -314,7 +314,7 @@ enum ProfileTransferUI {
         )
         let sourceFilename = url.lastPathComponent
 
-        let worker = Task.detached(priority: .userInitiated) { () -> Result<(preview: ProfileImportPreview, installedLookup: [String: Bool]), Error>? in
+        let worker = Task.detached(priority: .userInitiated) { () -> Result<(preview: ProfileImportPreview, installedLookup: ProfileTransfer.InstalledAppLookup), Error>? in
             if Task.isCancelled { return nil }
             do {
                 let data = try readBoundedImportFile(at: url, isCancelled: { Task.isCancelled })
@@ -323,11 +323,11 @@ enum ProfileTransferUI {
                 if Task.isCancelled { return nil }
 
                 let referencedBundleIDs = ProfileTransfer.referencedBundleIDs(in: document)
-                var installedLookup: [String: Bool] = [:]
-                installedLookup.reserveCapacity(referencedBundleIDs.count)
-                for bundleID in referencedBundleIDs {
-                    if Task.isCancelled { return nil }
-                    installedLookup[bundleID] = isAppInstalled(bundleID)
+                let installedLookup = try ProfileTransfer.makeInstalledLookup(
+                    for: referencedBundleIDs
+                ) { bundleID in
+                    if Task.isCancelled { throw CancellationError() }
+                    return isAppInstalled(bundleID)
                 }
                 if Task.isCancelled { return nil }
 
@@ -337,10 +337,7 @@ enum ProfileTransferUI {
                     existingActionBundleIDs: actionBundleIDs,
                     existingDisplayTriggers: displayTriggers,
                     existingTriggerBundleIDs: triggerBundleIDs,
-                    isAppInstalled: { bundleID in
-                        let normalized = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return installedLookup[normalized] ?? false
-                    }
+                    isAppInstalled: { installedLookup.isInstalled($0) }
                 )
                 if Task.isCancelled { return nil }
                 return .success((preview, installedLookup))

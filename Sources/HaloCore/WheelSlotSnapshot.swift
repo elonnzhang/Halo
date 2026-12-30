@@ -437,7 +437,8 @@ public enum WheelSlotColorWarmupPolicy {
 
     /// Compares `currentSlots` against `refreshedSnapshot` and returns only
     /// `[slotID: IdentityColor]` entries where the slot still holds the same
-    /// bundle ID and its resolved `identityColor` actually changed.
+    /// non-empty bundle ID (trimmed, case-insensitively) and its resolved
+    /// `identityColor` actually changed.
     public static func resolvedColorUpdates(
         currentSlots: [SlotColorState],
         refreshedSnapshot: WheelSlotSnapshot
@@ -451,9 +452,11 @@ public enum WheelSlotColorWarmupPolicy {
         var updates: [Int: IdentityColor] = [:]
         for current in currentSlots {
             guard let refreshed = refreshedBySlotID[current.slotID],
-                  let currentBundleID = current.bundleID,
-                  !currentBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  refreshed.app?.bundleID == currentBundleID,
+                  let currentBundleID = current.bundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !currentBundleID.isEmpty,
+                  let refreshedBundleID = refreshed.app?.bundleID.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !refreshedBundleID.isEmpty,
+                  refreshedBundleID.caseInsensitiveCompare(currentBundleID) == .orderedSame,
                   refreshed.identityColor != current.identityColor
             else { continue }
             updates[current.slotID] = refreshed.identityColor
@@ -492,10 +495,76 @@ public enum WheelSlotNameWarmupPolicy {
         return trimmed
     }
 
+    /// Looks up a valid normalized display name for `trimmedKey` in `table`:
+    /// exact key first, then deterministic trimmed-exact and case-insensitive
+    /// fallback (sorted by trimmed key, then raw key), skipping blank or
+    /// raw-bundleID placeholder entries.
+    private static func lookupNormalizedName(
+        for trimmedKey: String,
+        in table: [String: String]
+    ) -> String? {
+        if let exact = normalizedDisplayName(table[trimmedKey], for: trimmedKey) {
+            return exact
+        }
+        guard !table.isEmpty else { return nil }
+        var bestTrimmedExact: (rawKey: String, value: String)?
+        var bestCaseInsensitive: (trimmedKey: String, rawKey: String, value: String)?
+        for (rawKey, rawValue) in table {
+            let candidateKey = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !candidateKey.isEmpty,
+                  candidateKey.caseInsensitiveCompare(trimmedKey) == .orderedSame,
+                  let valid = normalizedDisplayName(rawValue, for: trimmedKey)
+            else { continue }
+            if candidateKey == trimmedKey {
+                if let current = bestTrimmedExact {
+                    if rawKey < current.rawKey {
+                        bestTrimmedExact = (rawKey, valid)
+                    }
+                } else {
+                    bestTrimmedExact = (rawKey, valid)
+                }
+            } else {
+                if let current = bestCaseInsensitive {
+                    let isBetter: Bool
+                    if candidateKey != current.trimmedKey {
+                        isBetter = candidateKey < current.trimmedKey
+                    } else {
+                        let candidateExact = rawKey == candidateKey
+                        let currentExact = current.rawKey == current.trimmedKey
+                        if candidateExact != currentExact {
+                            isBetter = candidateExact
+                        } else {
+                            isBetter = rawKey < current.rawKey
+                        }
+                    }
+                    if isBetter {
+                        bestCaseInsensitive = (candidateKey, rawKey, valid)
+                    }
+                } else {
+                    bestCaseInsensitive = (candidateKey, rawKey, valid)
+                }
+            }
+        }
+        return bestTrimmedExact?.value ?? bestCaseInsensitive?.value
+    }
+
+    /// Returns `true` when `cache` holds a valid, non-placeholder display name
+    /// for `bundleID` (checking exact trimmed key first, then deterministic
+    /// case-insensitive fallback).
+    public static func hasCachedName(
+        for bundleID: String,
+        in cache: [String: String]
+    ) -> Bool {
+        let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return false }
+        return lookupNormalizedName(for: key, in: cache) != nil
+    }
+
     /// Resolves a cached display name for `bundleID` in priority order:
     /// `nameCache`, then `runningNames`, then `usageNames`.
-    /// Trims `bundleID` and candidate values, skipping empty/whitespace-only
-    /// entries and raw `bundleID` placeholders.
+    /// Checks exact trimmed key first and falls back deterministically to a
+    /// case-insensitive match when the exact key misses or holds only a
+    /// blank / raw-bundleID placeholder.
     public static func resolvedCachedName(
         for bundleID: String,
         nameCache: [String: String],
@@ -504,13 +573,13 @@ public enum WheelSlotNameWarmupPolicy {
     ) -> String? {
         let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
-        if let resolved = normalizedDisplayName(nameCache[key], for: key) {
+        if let resolved = lookupNormalizedName(for: key, in: nameCache) {
             return resolved
         }
-        if let resolved = normalizedDisplayName(runningNames[key], for: key) {
+        if let resolved = lookupNormalizedName(for: key, in: runningNames) {
             return resolved
         }
-        if let resolved = normalizedDisplayName(usageNames[key], for: key) {
+        if let resolved = lookupNormalizedName(for: key, in: usageNames) {
             return resolved
         }
         return nil
@@ -537,8 +606,9 @@ public enum WheelSlotNameWarmupPolicy {
     }
 
     /// Returns `[slotID: String]` only for slots whose `bundleID` matches a
-    /// key in `resolvedNames` with a non-empty, non-placeholder trimmed name
-    /// that differs from `slot.appName`.
+    /// key in `resolvedNames` (exact trimmed key first, then deterministic
+    /// case-insensitive fallback) with a non-empty, non-placeholder trimmed
+    /// name that differs from `slot.appName`.
     public static func resolvedNameUpdates(
         currentSlots: [SlotNameState],
         resolvedNames: [String: String]
@@ -548,7 +618,7 @@ public enum WheelSlotNameWarmupPolicy {
             guard let rawBundleID = current.bundleID else { continue }
             let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !bundleID.isEmpty,
-                  let trimmedName = normalizedDisplayName(resolvedNames[bundleID], for: bundleID),
+                  let trimmedName = lookupNormalizedName(for: bundleID, in: resolvedNames),
                   trimmedName != current.appName
             else { continue }
             updates[current.slotID] = trimmedName
@@ -558,15 +628,52 @@ public enum WheelSlotNameWarmupPolicy {
 
     /// Returns `true` when `resolvedNames` contains at least one non-empty,
     /// non-placeholder display name whose trimmed bundle ID is not yet cached
-    /// (`hasCachedName`).
+    /// (`hasCachedName`, checked exact-first then case-insensitively against
+    /// lowercased and sibling casings).
     public static func hasNewNormalizedName(
         in resolvedNames: [String: String],
         hasCachedName: (String) -> Bool
     ) -> Bool {
+        var trimmedKeysByLower: [String: Set<String>] = [:]
+        for rawKey in resolvedNames.keys {
+            let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            trimmedKeysByLower[trimmed.lowercased(), default: []].insert(trimmed)
+        }
+        for (rawBundleID, rawName) in resolvedNames.sorted(by: { $0.key < $1.key }) {
+            let key = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard normalizedDisplayName(rawName, for: key) != nil else { continue }
+            let lower = key.lowercased()
+            var alreadyCached = hasCachedName(key)
+            if !alreadyCached, lower != key {
+                alreadyCached = hasCachedName(lower)
+            }
+            if !alreadyCached, let siblings = trimmedKeysByLower[lower] {
+                for sibling in siblings.sorted() where sibling != key && sibling != lower {
+                    if hasCachedName(sibling) {
+                        alreadyCached = true
+                        break
+                    }
+                }
+            }
+            if !alreadyCached {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` iff `mergeNormalizedNames(resolvedNames, into: &cache)`
+    /// would mutate `cache` (case-insensitively checking exact trimmed key
+    /// first, then deterministic case-insensitive fallback).
+    public static func hasNewNormalizedName(
+        in resolvedNames: [String: String],
+        cachedNames: [String: String]
+    ) -> Bool {
         for (rawBundleID, rawName) in resolvedNames {
             let key = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard normalizedDisplayName(rawName, for: key) != nil else { continue }
-            if !hasCachedName(key) {
+            if !hasCachedName(for: key, in: cachedNames) {
                 return true
             }
         }
@@ -575,7 +682,9 @@ public enum WheelSlotNameWarmupPolicy {
 
     /// Merges valid, non-placeholder display names from `incoming` into `cache`,
     /// populating missing keys and upgrading any existing blank or raw-bundleID
-    /// placeholder entries while preserving existing valid cached names.
+    /// placeholder entries (removing stale case-variant placeholders) while
+    /// preserving existing valid cached names without inserting duplicate
+    /// case-variant keys.
     /// Returns `true` if `cache` was modified.
     @discardableResult
     public static func mergeNormalizedNames(
@@ -583,10 +692,31 @@ public enum WheelSlotNameWarmupPolicy {
         into cache: inout [String: String]
     ) -> Bool {
         var changed = false
-        for (rawBundleID, rawName) in incoming.sorted(by: { $0.key < $1.key }) {
+        let orderedIncoming = incoming.sorted { lhs, rhs in
+            let lhsTrimmed = lhs.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rhsTrimmed = rhs.key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if lhsTrimmed != rhsTrimmed {
+                return lhsTrimmed < rhsTrimmed
+            }
+            let lhsExact = lhs.key == lhsTrimmed
+            let rhsExact = rhs.key == rhsTrimmed
+            if lhsExact != rhsExact {
+                return lhsExact
+            }
+            return lhs.key < rhs.key
+        }
+        for (rawBundleID, rawName) in orderedIncoming {
             let key = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let validName = normalizedDisplayName(rawName, for: key) else { continue }
-            guard normalizedDisplayName(cache[key], for: key) == nil else { continue }
+            guard lookupNormalizedName(for: key, in: cache) == nil else { continue }
+            let staleKeys = cache.keys.filter { existingKey in
+                let trimmedExisting = existingKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !trimmedExisting.isEmpty
+                    && trimmedExisting.caseInsensitiveCompare(key) == .orderedSame
+            }
+            for staleKey in staleKeys {
+                cache.removeValue(forKey: staleKey)
+            }
             cache[key] = validName
             changed = true
         }

@@ -369,8 +369,9 @@ public enum KeyboardLayoutResolver {
 public enum RunningDockOrder {
     /// Trims and skips empty bundle IDs, keeps Finder first, sorts remaining
     /// entries by ascending `launchDate` (`nil` dates last) with lexicographical
-    /// `bundleID` tie-break, and deduplicates repeated bundle IDs keeping each
-    /// app's earliest launch date.
+    /// `bundleID` tie-break, and deduplicates repeated bundle IDs
+    /// case-insensitively while preserving each app's first-seen canonical
+    /// casing and earliest valid launch date.
     public static func orderedBundleIDs(
         from entries: [(bundleID: String, launchDate: Date?)]
     ) -> [String] {
@@ -382,7 +383,7 @@ public enum RunningDockOrder {
             let launchDate = entry.launchDate.flatMap {
                 $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil
             }
-            let dedupKey = trimmed.lowercased() == "com.apple.finder" ? "com.apple.finder" : trimmed
+            let dedupKey = trimmed.lowercased()
             if let existing = earliestByKey[dedupKey] {
                 switch (existing.launchDate, launchDate) {
                 case let (old?, new?):

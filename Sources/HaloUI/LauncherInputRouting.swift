@@ -910,6 +910,19 @@ public enum LauncherSlotLookupPolicy {
 /// `summonOriginBundleID` is strictly reserved for the center deadzone
 /// (`hoveredSlotID == nil`).
 public enum LauncherActionArcAnchorPolicy {
+    /// Trimmed, case-insensitive bundle ID equality. Returns `false` when
+    /// either value is nil, empty, or whitespace-only so blank strings never
+    /// match each other.
+    public static func bundleIDsMatch(_ lhs: String?, _ rhs: String?) -> Bool {
+        guard let left = lhs?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !left.isEmpty,
+              let right = rhs?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !right.isEmpty else {
+            return false
+        }
+        return left.caseInsensitiveCompare(right) == .orderedSame
+    }
+
     public static func resolveAnchorSlot(
         hoveredSlotID: Int?,
         slots: [HaloSlot],
@@ -932,7 +945,8 @@ public enum LauncherActionArcAnchorPolicy {
             return nil
         }
         return slots.first {
-            (0..<slotCount).contains($0.id) && $0.app?.bundleID == trimmedOrigin
+            (0..<slotCount).contains($0.id)
+                && Self.bundleIDsMatch($0.app?.bundleID, trimmedOrigin)
         }
     }
 
@@ -977,7 +991,10 @@ public enum LauncherScrollAnchorPolicy {
         let trimmedLast = lastFrontmostBundleID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let target = !trimmedOrigin.isEmpty ? trimmedOrigin : trimmedLast
         guard !target.isEmpty else { return nil }
-        return slots.first(where: { $0.app?.bundleID == target && (0..<slotCount).contains($0.id) })?.id
+        return slots.first(where: {
+            (0..<slotCount).contains($0.id)
+                && LauncherActionArcAnchorPolicy.bundleIDsMatch($0.app?.bundleID, target)
+        })?.id
     }
 }
 

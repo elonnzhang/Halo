@@ -715,6 +715,63 @@ public struct ProfileTransferGate: Equatable, Sendable {
 public enum ProfileTransfer {
     public static let fileExtension = "haloprofile"
 
+    /// Case-insensitive, whitespace-trimmed lookup table of macOS application
+    /// installation states built once in O(n) for O(1) queries during import
+    /// preview and "Skip missing apps" import confirmation.
+    public struct InstalledAppLookup: Equatable, Sendable {
+        private let statusByLowercasedID: [String: Bool]
+
+        /// Creates a lookup table from a raw `bundleID -> isInstalled` map.
+        /// Trims surrounding whitespace/newlines, ignores blank keys, and
+        /// resolves any conflicting case-variant keys deterministically
+        /// (`true` wins when any variant is reported installed).
+        public init(_ raw: [String: Bool] = [:]) {
+            var normalized: [String: Bool] = [:]
+            normalized.reserveCapacity(raw.count)
+            for (rawBundleID, isInstalled) in raw {
+                let key = ProfileTransfer.bundleIDKey(rawBundleID)
+                guard !key.isEmpty else { continue }
+                if isInstalled || normalized[key] == nil {
+                    normalized[key] = isInstalled
+                }
+            }
+            self.statusByLowercasedID = normalized
+        }
+
+        fileprivate init(normalizedStatusByKey: [String: Bool]) {
+            self.statusByLowercasedID = normalizedStatusByKey
+        }
+
+        public var count: Int { statusByLowercasedID.count }
+        public var isEmpty: Bool { statusByLowercasedID.isEmpty }
+
+        /// Returns `true` when any trimmed case-variant of `bundleID` is
+        /// recorded as installed; returns `false` for blank or unknown IDs.
+        public func isInstalled(_ bundleID: String) -> Bool {
+            let key = ProfileTransfer.bundleIDKey(bundleID)
+            guard !key.isEmpty else { return false }
+            return statusByLowercasedID[key] ?? false
+        }
+    }
+
+    /// Probes installation status for `bundleIDs` once per distinct trimmed
+    /// case-insensitive bundle ID (preserving first-seen trimmed casing for
+    /// the probe argument) and returns a reusable `InstalledAppLookup`.
+    public static func makeInstalledLookup<S: Sequence>(
+        for bundleIDs: S,
+        isAppInstalled: (String) throws -> Bool
+    ) rethrows -> InstalledAppLookup where S.Element == String {
+        var statusByKey: [String: Bool] = [:]
+        statusByKey.reserveCapacity(bundleIDs.underestimatedCount)
+        for rawBundleID in bundleIDs {
+            let trimmed = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = trimmed.lowercased()
+            guard !key.isEmpty, statusByKey[key] == nil else { continue }
+            statusByKey[key] = try isAppInstalled(trimmed)
+        }
+        return InstalledAppLookup(normalizedStatusByKey: statusByKey)
+    }
+
     /// Read up to `maxBytes` from a regular local file without blocking on FIFOs
     /// or loading arbitrarily large files into memory. Captures `errno` atomically
     /// at every POSIX boundary, retries `EINTR`, and checks `isCancelled` before

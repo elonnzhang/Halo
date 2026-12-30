@@ -195,7 +195,8 @@ final class ActionArcController {
     }
 
     func syncActiveArcRunningState(_ isRunning: Bool, forBundleID bundleID: String) {
-        guard let activeArc = state.activeArc, activeArc.bundleID == bundleID else { return }
+        guard let activeArc = state.activeArc,
+              LauncherActionArcAnchorPolicy.bundleIDsMatch(activeArc.bundleID, bundleID) else { return }
         let action = LauncherActionArcSyncPolicy.metadataFetchAction(
             wasAppRunning: activeArc.isAppRunning,
             isAppRunning: isRunning,
@@ -207,7 +208,7 @@ final class ActionArcController {
         state.updateActiveArcRunningState(isRunning, forBundleID: bundleID)
         if action == .startFetches,
            let updatedArc = state.activeArc,
-           updatedArc.bundleID == bundleID,
+           LauncherActionArcAnchorPolicy.bundleIDsMatch(updatedArc.bundleID, bundleID),
            updatedArc.isAppRunning {
             cancelInFlightFetches()
             startMetadataFetches(for: updatedArc)
@@ -398,7 +399,8 @@ final class ActionArcController {
             hasActiveArc: state.activeArc != nil
         ),
         let arc = state.activeArc,
-        arc.bundleID == bundleID else { return }
+        LauncherActionArcAnchorPolicy.bundleIDsMatch(arc.bundleID, bundleID) else { return }
+        let targetBundleID = arc.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         let expectedTitle = arc.windows.first(where: { $0.id == windowID })?.title
         cancelInFlightWindowRaise()
         NSWorkspaceActionRuntime.cancelPendingKeystrokes()
@@ -414,11 +416,11 @@ final class ActionArcController {
             let ok = await switcher.raise(
                 windowID: windowID,
                 title: expectedTitle,
-                bundleID: bundleID
+                bundleID: targetBundleID
             )
             guard !Task.isCancelled, let self, self.windowRaiseGeneration == generation else { return }
             self.windowRaiseTask = nil
-            HaloLog.switcher.info("arc window raise bundleID=\(bundleID) → \(ok ? "ok" : "FAILED")")
+            HaloLog.switcher.info("arc window raise bundleID=\(targetBundleID) → \(ok ? "ok" : "FAILED")")
             if !ok {
                 self.wheel.restoreFallbackFrontApp(
                     fallbackApp,

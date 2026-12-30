@@ -42,6 +42,9 @@ public final class GridState: ObservableObject {
     /// One installed app surfaced into the grid.
     public struct GridApp: Identifiable, Equatable, Sendable {
         public let bundleID: String
+        /// Precomputed trimmed, lowercased lookup key for zero-allocation O(1)
+        /// matching in 120 Hz rendering, filtering, and ordering paths.
+        public let normalizedBundleIDKey: String?
         public let name: String
         public let url: URL
         public let rank: Int
@@ -51,6 +54,7 @@ public final class GridState: ObservableObject {
 
         public init(bundleID: String, name: String, url: URL, rank: Int = Int.max, usageScore: Double = 0) {
             self.bundleID = bundleID
+            self.normalizedBundleIDKey = GridState.normalizedBundleIDKey(bundleID)
             self.name = name
             self.url = url
             self.rank = rank
@@ -82,14 +86,62 @@ public final class GridState: ObservableObject {
             invalidateFilteredAppsCache()
         }
     }
+    /// Normalizes a bundle identifier into a trimmed, lowercased lookup key,
+    /// returning `nil` for empty or whitespace-only values.
+    nonisolated public static func normalizedBundleIDKey(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed.lowercased()
+    }
+
+    /// Normalizes a sequence of bundle identifiers into a set of non-empty
+    /// trimmed, lowercased lookup keys.
+    nonisolated public static func normalizedBundleIDKeys<S: Sequence>(
+        _ ids: S
+    ) -> Set<String> where S.Element == String {
+        var result: Set<String> = []
+        result.reserveCapacity(ids.underestimatedCount)
+        for raw in ids {
+            if let key = normalizedBundleIDKey(raw) {
+                result.insert(key)
+            }
+        }
+        return result
+    }
+
     /// O(1) bundle-ID lookup index kept strictly in sync with `apps`.
     public private(set) var appsByID: [String: GridApp] = [:]
+    /// Case-insensitive O(1) fallback index keyed by `normalizedBundleIDKey`.
+    private var appsByLowercasedID: [String: GridApp] = [:]
+    /// Normalized lowercased keys of `runningBundleIDs` kept strictly in sync.
+    internal private(set) var runningBundleIDKeys: Set<String> = []
     /// Cached count of catalogued apps in `apps` that are currently running.
     public private(set) var runningAppsCount: Int = 0
 
-    /// O(1) lookup for a catalogued app by bundle identifier.
+    /// O(1) lookup for a catalogued app by bundle identifier, checking exact
+    /// match first and falling back to trimmed case-insensitive match.
     public func app(forBundleID id: String) -> GridApp? {
-        appsByID[id]
+        if let exact = appsByID[id] {
+            return exact
+        }
+        guard let key = Self.normalizedBundleIDKey(id) else { return nil }
+        return appsByLowercasedID[key]
+    }
+
+    /// Case-insensitive, whitespace-trimmed check for whether `bundleID` is
+    /// currently present in `runningBundleIDs`.
+    public func isRunning(bundleID: String) -> Bool {
+        guard !runningBundleIDKeys.isEmpty,
+              let key = Self.normalizedBundleIDKey(bundleID)
+        else { return false }
+        return runningBundleIDKeys.contains(key)
+    }
+
+    /// Zero-allocation O(1) running check using `app.normalizedBundleIDKey`.
+    public func isRunning(_ app: GridApp) -> Bool {
+        guard !runningBundleIDKeys.isEmpty,
+              let key = app.normalizedBundleIDKey
+        else { return false }
+        return runningBundleIDKeys.contains(key)
     }
 
     private var previousTopBundleIDBeforeRunningChange: String?
@@ -115,6 +167,7 @@ public final class GridState: ObservableObject {
             let previousTopID = previousTopBundleIDBeforeRunningChange
             previousTopBundleIDBeforeRunningChange = nil
             guard runningBundleIDs != oldValue else { return }
+            runningBundleIDKeys = Self.normalizedBundleIDKeys(runningBundleIDs)
             recomputeRunningAppsCount()
             if runningOnlyFilter {
                 invalidateFilteredAppsCache()
@@ -283,7 +336,7 @@ public final class GridState: ObservableObject {
         let token = nextIdentityColorTaskToken
         identityColorTaskTokens[bundleID] = token
         let cachedIcon = AppIconResolver.cachedCGIcon(for: bundleID)
-        let knownURL = appsByID[bundleID]?.url
+        let knownURL = app(forBundleID: bundleID)?.url
         let extractor = identityColorExtractorOverride
         let task = Task.detached(priority: .utility) { [weak self] in
             guard !Task.isCancelled else {
@@ -767,33 +820,41 @@ public final class GridState: ObservableObject {
     private func rebuildAppIndexAndRunningCount() {
         var index: [String: GridApp] = [:]
         index.reserveCapacity(apps.count)
+        var lowercasedIndex: [String: GridApp] = [:]
+        lowercasedIndex.reserveCapacity(apps.count)
         var runningCount = 0
         for app in apps {
             if index[app.bundleID] == nil {
                 index[app.bundleID] = app
             }
-            if runningBundleIDs.contains(app.bundleID) {
-                runningCount += 1
+            if let key = app.normalizedBundleIDKey {
+                if lowercasedIndex[key] == nil {
+                    lowercasedIndex[key] = app
+                }
+                if runningBundleIDKeys.contains(key) {
+                    runningCount += 1
+                }
             }
         }
         appsByID = index
+        appsByLowercasedID = lowercasedIndex
         runningAppsCount = runningCount
     }
 
     private func recomputeRunningAppsCount() {
-        guard !apps.isEmpty, !runningBundleIDs.isEmpty else {
+        guard !apps.isEmpty, !runningBundleIDKeys.isEmpty else {
             runningAppsCount = 0
             return
         }
-        if appsByID.count == apps.count && runningBundleIDs.count < apps.count {
+        if appsByLowercasedID.count == apps.count && runningBundleIDKeys.count < apps.count {
             var count = 0
-            for id in runningBundleIDs where appsByID[id] != nil {
+            for key in runningBundleIDKeys where appsByLowercasedID[key] != nil {
                 count += 1
             }
             runningAppsCount = count
         } else {
             var count = 0
-            for app in apps where runningBundleIDs.contains(app.bundleID) {
+            for app in apps where isRunning(app) {
                 count += 1
             }
             runningAppsCount = count
@@ -811,7 +872,7 @@ public final class GridState: ObservableObject {
             return cached
         }
         let candidates: [GridApp] = runningOnlyFilter
-            ? apps.filter { runningBundleIDs.contains($0.bundleID) }
+            ? apps.filter { isRunning($0) }
             : apps
         guard !query.isEmpty else {
             filteredAppsCacheQuery = query
@@ -1272,36 +1333,20 @@ public final class GridState: ObservableObject {
 
     // MARK: - App loading & ordering
 
-    nonisolated private static func normalizedBundleIDs(_ ids: Set<String>) -> Set<String> {
-        var result: Set<String> = []
-        result.reserveCapacity(ids.count)
-        for rawID in ids {
-            let trimmed = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                result.insert(trimmed)
-            }
-        }
-        return result
-    }
-
     /// Returns `true` when at least one non-empty running bundle ID (excluding
-    /// `excludingBundleID`) is neither indexed in `appsByID` nor already
-    /// accounted for in `lastCheckedRunningBundleIDs`.
+    /// `excludingBundleID`) is neither indexed in `appsByLowercasedID` nor
+    /// already accounted for in `lastCheckedRunningBundleIDs`.
     internal func hasUnresolvedRunningApps(
         _ runningBundleIDs: Set<String>,
         excludingBundleID: String? = Bundle.main.bundleIdentifier
     ) -> Bool {
-        let excluded = excludingBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let excludedKey = excludingBundleID.flatMap(Self.normalizedBundleIDKey)
         for rawID in runningBundleIDs {
-            let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty else { continue }
-            if let excluded,
-               !excluded.isEmpty,
-               id.caseInsensitiveCompare(excluded) == .orderedSame
-            {
+            guard let key = Self.normalizedBundleIDKey(rawID) else { continue }
+            if let excludedKey, key == excludedKey {
                 continue
             }
-            if appsByID[id] == nil && !lastCheckedRunningBundleIDs.contains(id) {
+            if appsByLowercasedID[key] == nil && !lastCheckedRunningBundleIDs.contains(key) {
                 return true
             }
         }
@@ -1359,7 +1404,7 @@ public final class GridState: ObservableObject {
         iconDecodeFailed.removeAll()
         resetViewport()
 
-        let checkedRunning = Self.normalizedBundleIDs(runningBundleIDs)
+        let checkedRunning = Self.normalizedBundleIDKeys(runningBundleIDs)
         let scanner = appScannerOverride
         let fingerprintProvider = catalogFingerprintOverride
         loadTask = Task.detached(priority: .userInitiated) { [weak self] in
@@ -1421,7 +1466,7 @@ public final class GridState: ObservableObject {
         }
 
         let generation = loadGeneration
-        let checkedRunning = Self.normalizedBundleIDs(runningBundleIDs)
+        let checkedRunning = Self.normalizedBundleIDKeys(runningBundleIDs)
         let scanner = appScannerOverride
         let fingerprintProvider = catalogFingerprintOverride
         refreshIfStaleTask = Task.detached(priority: .utility) { [weak self] in
@@ -1835,6 +1880,7 @@ public final class GridState: ObservableObject {
         excludingPID: pid_t? = ProcessInfo.processInfo.processIdentifier,
         blocklist: Set<String> = []
     ) -> Set<String> {
+        let blocklistKeys = normalizedBundleIDKeys(blocklist)
         var result: Set<String> = []
         result.reserveCapacity(apps.count)
         for app in apps {
@@ -1842,7 +1888,7 @@ public final class GridState: ObservableObject {
                 app,
                 excludingBundleID: excludingBundleID,
                 excludingPID: excludingPID
-            ), !blocklist.contains(bundleID) {
+            ), let key = normalizedBundleIDKey(bundleID), !blocklistKeys.contains(key) {
                 result.insert(bundleID)
             }
         }
@@ -1943,13 +1989,19 @@ public final class GridState: ObservableObject {
     ) -> [GridApp] {
         guard !apps.isEmpty else { return [] }
         let activeUsage = HaloEngine.canonicalise(usageRecords.filter { $0.activations > 0 })
-        let usageByID = Dictionary(
-            uniqueKeysWithValues: activeUsage.map { ($0.app.bundleID, $0) }
-        )
+        var usageByKey: [String: UsageRecord] = [:]
+        usageByKey.reserveCapacity(activeUsage.count)
+        for record in activeUsage {
+            if let key = normalizedBundleIDKey(record.app.bundleID) {
+                usageByKey[key] = record
+            }
+        }
+        let runningKeys = normalizedBundleIDKeys(runningBundleIDs)
         let now = Date()
         let scored = apps.map { app -> (GridApp, Double) in
-            let runningBonus = runningBundleIDs.contains(app.bundleID) ? 1.35 : 0
-            guard let usage = usageByID[app.bundleID] else { return (app, runningBonus) }
+            let appKey = app.normalizedBundleIDKey
+            let runningBonus = appKey.map(runningKeys.contains) == true ? 1.35 : 0
+            guard let appKey, let usage = usageByKey[appKey] else { return (app, runningBonus) }
             guard usage.lastUsed.timeIntervalSinceReferenceDate.isFinite else {
                 return (app, runningBonus)
             }

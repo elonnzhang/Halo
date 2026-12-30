@@ -356,7 +356,7 @@ public final class HaloState: ObservableObject {
     ) {
         guard let arc = activeArc,
               arc.isAppRunning,
-              arc.bundleID == bundleID,
+              LauncherActionArcAnchorPolicy.bundleIDsMatch(arc.bundleID, bundleID),
               arc.appIsFullscreen != isFullscreen
         else { return }
         if let sessionID {
@@ -392,7 +392,7 @@ public final class HaloState: ObservableObject {
         forBundleID bundleID: String
     ) {
         guard let arc = activeArc,
-              arc.bundleID == bundleID,
+              LauncherActionArcAnchorPolicy.bundleIDsMatch(arc.bundleID, bundleID),
               arc.isAppRunning != isRunning
         else { return }
         var updated = ActiveArc(
@@ -437,7 +437,7 @@ public final class HaloState: ObservableObject {
     ) {
         guard let arc = activeArc,
               arc.isAppRunning,
-              arc.bundleID == bundleID,
+              LauncherActionArcAnchorPolicy.bundleIDsMatch(arc.bundleID, bundleID),
               arc.windows != windows
         else { return }
         if let sessionID {
@@ -500,15 +500,20 @@ public final class HaloState: ObservableObject {
     /// while the wheel or Action Arc is open).
     public func reconcileSelectionAndArcAfterSlotUpdate() {
         if let arc = activeArc {
-            let stillInPlace = (0..<slotCount).contains(arc.slotIndex)
-                && slots.first(where: { $0.id == arc.slotIndex })?.app?.bundleID == arc.bundleID
-            if !stillInPlace {
-                if let movedSlot = slots.first(where: { (0..<slotCount).contains($0.id) && $0.app?.bundleID == arc.bundleID }) {
-                    let newSlotID = movedSlot.id
+            if (0..<slotCount).contains(arc.slotIndex),
+               let inPlaceSlot = slots.first(where: { $0.id == arc.slotIndex }),
+               let inPlaceApp = inPlaceSlot.app,
+               LauncherActionArcAnchorPolicy.bundleIDsMatch(inPlaceApp.bundleID, arc.bundleID) {
+                let normalizedBundleID = inPlaceApp.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedAppName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                    inPlaceApp.name,
+                    for: normalizedBundleID
+                ) ?? arc.appName
+                if normalizedBundleID != arc.bundleID || resolvedAppName != arc.appName {
                     var updated = ActiveArc(
-                        slotIndex: newSlotID,
-                        bundleID: arc.bundleID,
-                        appName: arc.appName,
+                        slotIndex: arc.slotIndex,
+                        bundleID: normalizedBundleID,
+                        appName: resolvedAppName,
                         chips: arc.chips,
                         appIsFullscreen: arc.appIsFullscreen,
                         axGranted: arc.axGranted,
@@ -518,21 +523,45 @@ public final class HaloState: ObservableObject {
                     updated.windows = arc.windows
                     updated.onSelectWindow = arc.onSelectWindow
                     activeArc = updated
-                    // The arc chips and window shelf relocated to a new bearing, so
-                    // the pointer is no longer over the previously hovered target.
-                    arcHoverChip = nil
-                    arcHoverWindowIndex = nil
-                    switch phase {
-                    case .hovering(let idx) where idx == arc.slotIndex:
-                        phase = .hovering(newSlotID)
-                    case .previewing(let idx) where idx == arc.slotIndex:
-                        phase = .previewing(newSlotID)
-                    default:
-                        break
-                    }
-                } else {
-                    hideArc()
                 }
+            } else if let movedSlot = slots.first(where: {
+                (0..<slotCount).contains($0.id)
+                    && LauncherActionArcAnchorPolicy.bundleIDsMatch($0.app?.bundleID, arc.bundleID)
+            }),
+            let movedApp = movedSlot.app {
+                let newSlotID = movedSlot.id
+                let normalizedBundleID = movedApp.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedAppName = WheelSlotNameWarmupPolicy.normalizedDisplayName(
+                    movedApp.name,
+                    for: normalizedBundleID
+                ) ?? arc.appName
+                var updated = ActiveArc(
+                    slotIndex: newSlotID,
+                    bundleID: normalizedBundleID,
+                    appName: resolvedAppName,
+                    chips: arc.chips,
+                    appIsFullscreen: arc.appIsFullscreen,
+                    axGranted: arc.axGranted,
+                    isAppRunning: arc.isAppRunning,
+                    sessionID: arc.sessionID
+                )
+                updated.windows = arc.windows
+                updated.onSelectWindow = arc.onSelectWindow
+                activeArc = updated
+                // The arc chips and window shelf relocated to a new bearing, so
+                // the pointer is no longer over the previously hovered target.
+                arcHoverChip = nil
+                arcHoverWindowIndex = nil
+                switch phase {
+                case .hovering(let idx) where idx == arc.slotIndex:
+                    phase = .hovering(newSlotID)
+                case .previewing(let idx) where idx == arc.slotIndex:
+                    phase = .previewing(newSlotID)
+                default:
+                    break
+                }
+            } else {
+                hideArc()
             }
         } else if arcHoverWindowIndex != nil {
             arcHoverWindowIndex = nil

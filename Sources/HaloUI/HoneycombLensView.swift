@@ -1118,7 +1118,7 @@ private struct HoneycombLensCanvas: View {
         guard let selectedID = selection.selectedBundleID,
               let selected = gridState.app(forBundleID: selectedID)
         else { return Text(verbatim: "") }
-        let isRunning = gridState.runningBundleIDs.contains(selected.bundleID)
+        let isRunning = gridState.isRunning(selected)
         return Text(
             verbatim: HoneycombLensView.canvasAccessibilityValue(
                 appName: selected.name,
@@ -1152,7 +1152,6 @@ private struct HoneycombLensCanvas: View {
         let maxRadius = hypot(size.width / 2, effectiveHeight / 2)
         let zoom = lens.zoom
         let at = snapshot.cameraOverride ?? lens.at
-        let running = gridState.runningBundleIDs
         let selectedID = selection.selectedBundleID
         let hoveredID = lens.isMoving ? nil : (selection.hoveredBundleID ?? lens.lastHoveredID)
         let committingID = gridState.committingBundleID
@@ -1196,7 +1195,7 @@ private struct HoneycombLensCanvas: View {
                     isSelected: isSel,
                     isHovered: isHov,
                     isCommitting: isCom,
-                    isRunning: running.contains(app.bundleID),
+                    isRunning: gridState.isRunning(app),
                     zRank: zRank
                 )
                 if zRank == 0 {

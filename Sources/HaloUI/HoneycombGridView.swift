@@ -1047,7 +1047,7 @@ public struct HoneycombGridView: View {
             SelectionBadgeOverlay(
                 gridState: gridState,
                 selection: gridState.selection,
-                runningBundleIDs: gridState.runningBundleIDs,
+                runningBundleIDKeys: gridState.runningBundleIDKeys,
                 appsRevision: gridState.filteredAppsRevision,
                 viewportWidth: viewportWidth,
                 highContrast: highContrast,
@@ -1168,7 +1168,7 @@ internal struct GridAtmosphereOverlay: View {
 internal struct SelectionBadgeOverlay: View {
     let gridState: GridState
     @ObservedObject var selection: GridState.SelectionState
-    let runningBundleIDs: Set<String>
+    let runningBundleIDKeys: Set<String>
     let appsRevision: UInt64
     let viewportWidth: CGFloat
     let highContrast: Bool
@@ -1180,7 +1180,7 @@ internal struct SelectionBadgeOverlay: View {
     internal init(
         gridState: GridState,
         selection: GridState.SelectionState,
-        runningBundleIDs: Set<String>,
+        runningBundleIDKeys: Set<String>,
         appsRevision: UInt64,
         viewportWidth: CGFloat,
         highContrast: Bool,
@@ -1189,12 +1189,64 @@ internal struct SelectionBadgeOverlay: View {
     ) {
         self.gridState = gridState
         self.selection = selection
-        self.runningBundleIDs = runningBundleIDs
+        self.runningBundleIDKeys = runningBundleIDKeys
         self.appsRevision = appsRevision
         self.viewportWidth = viewportWidth
         self.highContrast = highContrast
         self.reduceTransparency = reduceTransparency
         self.isDark = isDark
+    }
+
+    internal init(
+        gridState: GridState,
+        selection: GridState.SelectionState,
+        runningBundleIDs: Set<String>,
+        appsRevision: UInt64,
+        viewportWidth: CGFloat,
+        highContrast: Bool,
+        reduceTransparency: Bool,
+        isDark: Bool
+    ) {
+        self.init(
+            gridState: gridState,
+            selection: selection,
+            runningBundleIDKeys: GridState.normalizedBundleIDKeys(runningBundleIDs),
+            appsRevision: appsRevision,
+            viewportWidth: viewportWidth,
+            highContrast: highContrast,
+            reduceTransparency: reduceTransparency,
+            isDark: isDark
+        )
+    }
+
+    nonisolated internal static func isSelectedAppRunning(
+        _ app: GridState.GridApp,
+        runningBundleIDKeys: Set<String>
+    ) -> Bool {
+        guard !runningBundleIDKeys.isEmpty,
+              let key = app.normalizedBundleIDKey
+        else { return false }
+        return runningBundleIDKeys.contains(key)
+    }
+
+    nonisolated internal static func isSelectedAppRunning(
+        bundleID: String,
+        runningBundleIDKeys: Set<String>
+    ) -> Bool {
+        guard !runningBundleIDKeys.isEmpty,
+              let key = GridState.normalizedBundleIDKey(bundleID)
+        else { return false }
+        return runningBundleIDKeys.contains(key)
+    }
+
+    nonisolated internal static func isSelectedAppRunning(
+        bundleID: String,
+        runningBundleIDs: Set<String>
+    ) -> Bool {
+        isSelectedAppRunning(
+            bundleID: bundleID,
+            runningBundleIDKeys: GridState.normalizedBundleIDKeys(runningBundleIDs)
+        )
     }
 
     private static let runningDotGreen = Color(red: 0.19, green: 0.84, blue: 0.36)
@@ -1204,7 +1256,10 @@ internal struct SelectionBadgeOverlay: View {
         if let selectedID = selection.selectedBundleID,
            let selected = gridState.app(forBundleID: selectedID) {
             let _ = selection.iconCacheRevision
-            let isRunning = runningBundleIDs.contains(selected.bundleID)
+            let isRunning = Self.isSelectedAppRunning(
+                selected,
+                runningBundleIDKeys: runningBundleIDKeys
+            )
             let isPinned = prefs.slotSource == .usageAndPins && prefs.isPinnedInActiveProfile(selected.bundleID)
             let style = HoneycombGridView.capsuleChromeStyle(
                 highContrast: highContrast,
