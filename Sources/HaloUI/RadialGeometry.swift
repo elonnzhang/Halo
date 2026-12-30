@@ -1076,8 +1076,205 @@ public enum RadialGeometry {
         return tightened.isFinite ? tightened : base
     }
 
+    /// Resolves the horizontal bounds (`left`, `right`, `maxWidth`) available
+    /// to `ProfileTabBar` in wheel-center-relative X coordinates
+    /// (`[-canvasHalf + edgeMargin, +canvasHalf - edgeMargin]`), clamped to
+    /// `visibleBounds` when finite and non-degenerate.
+    public static func profileTabStripHorizontalBounds(
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect?,
+        edgeMargin: CGFloat = 8
+    ) -> (left: CGFloat, right: CGFloat, maxWidth: CGFloat) {
+        let canvasHalf: CGFloat = (canvasDiameter.isFinite && canvasDiameter > 0) ? canvasDiameter / 2 : 0
+        let safeMargin: CGFloat = edgeMargin.isFinite ? max(0, edgeMargin) : 8
+        let fallbackLeft = -canvasHalf + safeMargin
+        let fallbackRight = canvasHalf - safeMargin
+
+        if let visibleBounds,
+           !visibleBounds.isNull,
+           !visibleBounds.isInfinite,
+           visibleBounds.origin.x.isFinite,
+           visibleBounds.origin.y.isFinite,
+           visibleBounds.size.width.isFinite,
+           visibleBounds.size.height.isFinite,
+           visibleBounds.size.width > 0,
+           visibleBounds.size.height > 0,
+           visibleBounds.minX.isFinite,
+           visibleBounds.maxX.isFinite {
+            let left = max(-canvasHalf, visibleBounds.minX) + safeMargin
+            let right = min(canvasHalf, visibleBounds.maxX) - safeMargin
+            if left.isFinite, right.isFinite, right > left {
+                return (left, right, max(0, right - left))
+            }
+        }
+
+        let left = fallbackLeft.isFinite ? fallbackLeft : 0
+        let right = fallbackRight.isFinite ? fallbackRight : 0
+        return (left, right, max(0, right - left))
+    }
+
+    /// Computes the horizontally clamped center X (in wheel-center-relative
+    /// coordinates) for a strip of `contentWidth` inside `[leftBound, rightBound]`.
+    public static func clampedHorizontalCenter(
+        contentWidth: CGFloat,
+        leftBound: CGFloat,
+        rightBound: CGFloat
+    ) -> CGFloat {
+        guard leftBound.isFinite, rightBound.isFinite else { return 0 }
+        let safeWidth = contentWidth.isFinite ? max(0, contentWidth) : 0
+        let span = rightBound - leftBound
+        let mid = span.isFinite ? (leftBound + span / 2) : (leftBound / 2 + rightBound / 2)
+        guard span > 0 else { return mid.isFinite ? mid : 0 }
+        if !span.isFinite || safeWidth < span {
+            let half = safeWidth / 2
+            let minCenter = leftBound + half
+            let maxCenter = rightBound - half
+            if minCenter.isFinite, maxCenter.isFinite, minCenter <= maxCenter {
+                let result = min(max(0, minCenter), maxCenter)
+                return result.isFinite ? result : 0
+            }
+        }
+        return mid.isFinite ? mid : 0
+    }
+
+    /// Pure nonisolated mirror of `ProfileTabBar.maxPillLabelWidth` so geometry
+    /// helpers can estimate rendered strip width without main-actor isolation.
+    private static func maxProfilePillLabelWidth(
+        namedProfileCount: Int,
+        hasAll: Bool,
+        maxBarWidth: CGFloat?
+    ) -> CGFloat {
+        let defaultCap: CGFloat = 140
+        guard let maxBarWidth, maxBarWidth.isFinite, maxBarWidth > 0, namedProfileCount > 0 else {
+            return defaultCap
+        }
+        let outerPadding: CGFloat = 8
+        let allPillWidth: CGFloat = hasAll ? 42 : 0
+        let profileCountF = CGFloat(namedProfileCount)
+        let totalPills = profileCountF + (hasAll ? 1 : 0)
+        let interPillSpacing = max(0, totalPills - 1) * 4
+        let namedPillChrome = profileCountF * 24
+        let availableForLabels = maxBarWidth - outerPadding - allPillWidth - interPillSpacing - namedPillChrome
+        let perLabel = floor(availableForLabels / profileCountF)
+        guard perLabel.isFinite else { return defaultCap }
+        return max(20, min(defaultCap, perLabel))
+    }
+
+    private static func estimatedProfilePillLabelWidth(_ name: String, maxLabelWidth: CGFloat) -> CGFloat {
+        var width: CGFloat = 0
+        for scalar in name.unicodeScalars {
+            if scalar.isASCII {
+                width += (scalar.value >= 65 && scalar.value <= 90) ? 10.0 : 8.0
+            } else {
+                width += 13.5
+            }
+            if width >= maxLabelWidth {
+                return maxLabelWidth
+            }
+        }
+        return min(maxLabelWidth, max(16, ceil(width)))
+    }
+
+    /// Estimates the rendered horizontal X span (in wheel-center-relative
+    /// coordinates) of `ProfileTabBar` padded by `approachPadding` on each
+    /// side, matching `RadialView`'s horizontal clamping against
+    /// `visibleBounds`. Returns `nil` when fewer than 2 pills exist or
+    /// `canvasDiameter` is non-finite / non-positive.
+    public static func profileStripHorizontalBounds(
+        pills: [ProfilePill],
+        canvasDiameter: CGFloat,
+        visibleBounds: CGRect?,
+        edgeMargin: CGFloat = 8,
+        approachPadding: CGFloat = 12
+    ) -> ClosedRange<CGFloat>? {
+        guard pills.count > 1,
+              canvasDiameter.isFinite, canvasDiameter > 0 else {
+            return nil
+        }
+        let safeMargin: CGFloat = edgeMargin.isFinite ? max(0, edgeMargin) : 8
+        let safeApproachPadding: CGFloat = approachPadding.isFinite ? max(0, approachPadding) : 12
+        let hBounds = profileTabStripHorizontalBounds(
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds,
+            edgeMargin: safeMargin
+        )
+        let hasAll = pills.contains { $0.id == GridProfile.id }
+        let namedCount = pills.count - (hasAll ? 1 : 0)
+        let maxLabelWidth = maxProfilePillLabelWidth(
+            namedProfileCount: namedCount,
+            hasAll: hasAll,
+            maxBarWidth: hBounds.maxWidth > 0 ? hBounds.maxWidth : nil
+        )
+        let outerPadding: CGFloat = 8
+        let allPillWidth: CGFloat = 42
+        let namedPillChrome: CGFloat = 24
+        let interPillSpacing: CGFloat = 4
+        var pillsWidth: CGFloat = 0
+        for pill in pills {
+            if pill.id == GridProfile.id {
+                pillsWidth += allPillWidth
+            } else {
+                pillsWidth += estimatedProfilePillLabelWidth(pill.name, maxLabelWidth: maxLabelWidth) + namedPillChrome
+            }
+        }
+        let totalSpacing = CGFloat(max(0, pills.count - 1)) * interPillSpacing
+        let estimatedWidth = outerPadding + pillsWidth + totalSpacing
+        let clampedWidth = min(hBounds.maxWidth, max(0, estimatedWidth))
+        let centerX = clampedHorizontalCenter(
+            contentWidth: clampedWidth,
+            leftBound: hBounds.left,
+            rightBound: hBounds.right
+        )
+        let halfWidth = clampedWidth * 0.5 + safeApproachPadding
+        let lower = centerX - halfWidth
+        let upper = centerX + halfWidth
+        guard lower.isFinite, upper.isFinite, lower <= upper else {
+            return nil
+        }
+        return lower...upper
+    }
+
+    /// Distance from the wheel center to the start of the profile-strip Y band
+    /// (the strip's inner edge minus `approachMargin`), accounting for any
+    /// vertical clamping inside `visibleBounds`.
+    public static func profileStripBandInnerRadius(
+        canvasDiameter: CGFloat,
+        edgeAnchor: SummonEdgeAnchor,
+        visibleBounds: CGRect?,
+        basePadding: CGFloat = 38,
+        edgeMargin: CGFloat = 8,
+        stripHeight: CGFloat = 36,
+        approachMargin: CGFloat = 12
+    ) -> CGFloat {
+        guard canvasDiameter.isFinite, canvasDiameter > 0 else { return 0 }
+        let safeStripHeight: CGFloat = (stripHeight.isFinite && stripHeight >= 0) ? stripHeight : 36
+        let safeApproachMargin: CGFloat = (approachMargin.isFinite && approachMargin >= 0) ? approachMargin : 12
+        let stripPadding = profileTabStripVerticalPadding(
+            canvasDiameter: canvasDiameter,
+            placeBelow: edgeAnchor == .top,
+            visibleBounds: visibleBounds,
+            basePadding: basePadding,
+            edgeMargin: edgeMargin,
+            stripHeight: safeStripHeight
+        )
+        let stripInnerY = canvasDiameter / 2 - stripPadding - safeStripHeight
+        guard stripInnerY.isFinite else { return 0 }
+        return max(0, stripInnerY - safeApproachMargin)
+    }
+
     /// Returns true when `point` (wheel-center y-up coordinates) sits past the
-    /// corridor threshold on the side occupied by the profile tab strip.
+    /// corridor threshold on the side occupied by the profile tab strip and
+    /// within its horizontal extent.
+    ///
+    /// Uses two-zone horizontal clipping when `stripHorizontalRange` is
+    /// provided:
+    /// - Inside the strip Y band (`depth >= stripBandInnerRadius`), protects
+    ///   the full `stripHorizontalRange` (including outer pills on wide
+    ///   multi-profile bars and horizontally clamped strips).
+    /// - In the approach corridor between `visibleOuterRadius` and
+    ///   `stripBandInnerRadius`, clips horizontally to a narrow centered
+    ///   corridor so diagonal flicks past the visible disc rim stay live.
+    ///
     /// Always returns `false` when fewer than 2 profiles exist or when an
     /// Action Arc is open (`hasActiveArc == true`), because `ProfileTabBar`
     /// hides and disables hit-testing while the arc is active.
@@ -1086,20 +1283,41 @@ public enum RadialGeometry {
         edgeAnchor: SummonEdgeAnchor,
         visibleOuterRadius: CGFloat,
         profileCount: Int,
-        hasActiveArc: Bool = false
+        hasActiveArc: Bool = false,
+        stripHorizontalRange: ClosedRange<CGFloat>? = nil,
+        stripBandInnerRadius: CGFloat? = nil
     ) -> Bool {
         guard !hasActiveArc,
               profileCount > 1,
               point.x.isFinite, point.y.isFinite,
-              visibleOuterRadius.isFinite else {
+              visibleOuterRadius.isFinite,
+              visibleOuterRadius >= 0 else {
             return false
         }
-        switch edgeAnchor {
-        case .top:
-            return point.y <= -visibleOuterRadius
-        case .none, .bottom:
-            return point.y >= visibleOuterRadius
+        let depth = (edgeAnchor == .top) ? -point.y : point.y
+        guard depth >= visibleOuterRadius else {
+            return false
         }
+        let defaultHalfWidth = max(visibleOuterRadius * 0.45, 72)
+        if let range = stripHorizontalRange {
+            guard range.lowerBound.isFinite, range.upperBound.isFinite else {
+                return false
+            }
+            if let bandInner = stripBandInnerRadius,
+               bandInner.isFinite,
+               depth >= bandInner {
+                return range.contains(point.x)
+            }
+            let stripCenterX = range.lowerBound * 0.5 + range.upperBound * 0.5
+            let stripHalfWidth = range.upperBound * 0.5 - range.lowerBound * 0.5
+            guard stripCenterX.isFinite, stripHalfWidth.isFinite, stripHalfWidth >= 0 else {
+                return false
+            }
+            let approachHalfWidth = min(stripHalfWidth, defaultHalfWidth)
+            let dx = abs(point.x - stripCenterX)
+            return dx.isFinite && dx <= approachHalfWidth
+        }
+        return abs(point.x) <= defaultHalfWidth
     }
 }
 

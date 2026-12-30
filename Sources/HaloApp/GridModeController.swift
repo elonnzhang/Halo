@@ -770,7 +770,8 @@ final class GridModeController {
             panelFrame: gridWindow.panel.frame,
             topSafeInset: GridState.viewportTopSafeInset(
                 profilePillCount: state.profilePills.count,
-                menuBarInset: state.gridState.menuBarInset
+                menuBarInset: state.gridState.menuBarInset,
+                panelScale: HaloUI.Geometry.panelScale
             )
         )
     }

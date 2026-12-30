@@ -779,6 +779,29 @@ public struct PracticeSession: Equatable, Sendable {
         }
     }
 
+    /// Whether Practice Arena's local key monitor should route a non-Command
+    /// key event (after `⌘` shortcuts have already been handled).
+    ///
+    /// Unmodified keys always pass this gate. Any `⌥` or `⌃` modifier always
+    /// returns `false` so system shortcuts (`⌃Space`, `⌃←/→`, `⌥←/→`, `⌥1`,
+    /// etc.) are never hijacked. Pure `⇧` returns `true` only for top-row
+    /// digit slot keys while `numberKeyCommit` is enabled and a round is
+    /// active (supporting AZERTY and other international keyboard layouts
+    /// where digits live on the shifted layer).
+    public static func allowsNonCommandKeyEvent(
+        hasOption: Bool,
+        hasControl: Bool,
+        hasShift: Bool,
+        isDigitSlotKey: Bool,
+        numberKeyCommit: Bool,
+        showsSummary: Bool,
+        isUnavailable: Bool
+    ) -> Bool {
+        guard !hasOption && !hasControl else { return false }
+        if !hasShift { return true }
+        return isDigitSlotKey && numberKeyCommit && !showsSummary && !isUnavailable
+    }
+
     /// Whether Practice Arena's digit-key quick-commit shortcut may highlight
     /// and submit a wheel slot. Blocked while feedback is animating, once the
     /// run is completed, or when the mode is unavailable so digit presses never

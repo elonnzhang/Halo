@@ -439,7 +439,8 @@ public final class HaloGridWindow {
         let localY = f.maxY - mouse.y
         let topSafeInset = GridState.viewportTopSafeInset(
             profilePillCount: state.profilePills.count,
-            menuBarInset: state.gridState.menuBarInset
+            menuBarInset: state.gridState.menuBarInset,
+            panelScale: HaloUI.Geometry.panelScale
         )
         state.gridState.hoverSelect(
             at: CGPoint(x: localX, y: localY),

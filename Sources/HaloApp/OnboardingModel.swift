@@ -1096,18 +1096,19 @@ final class OnboardingModel: ObservableObject {
         recoverFromSystemSuspendIfNeeded()
         let code = Int(event.keyCode)
         let hasCommand = event.modifierFlags.contains(.command)
-        let hasOtherModifiers = !event.modifierFlags.intersection([.option, .control, .shift]).isEmpty
+        let hasOptionOrControl = !event.modifierFlags.intersection([.option, .control]).isEmpty
+        let hasShift = event.modifierFlags.contains(.shift)
         // Under Full Keyboard Access, let AppKit activate a focused button or
         // control when plain Return/Enter (or Space on `.aim`) is pressed, and
         // pass ←/→ through to arrow-navigable controls (segmented pickers,
         // pop-ups, text views) instead of hijacking them for step/wheel navigation.
         let responder = hostWindow?.firstResponder
         let activatesFocusedControl = (code == 36 || code == 76) || (flow.step == .aim && code == 49)
-        if activatesFocusedControl, !hasCommand, !hasOtherModifiers,
+        if activatesFocusedControl, !hasCommand, !hasOptionOrControl, !hasShift,
            Self.isFocusedInteractiveControl(responder) {
             return false
         }
-        if (code == 123 || code == 124), !hasCommand, !hasOtherModifiers,
+        if (code == 123 || code == 124), !hasCommand, !hasOptionOrControl, !hasShift,
            Self.isFocusedArrowNavigableControl(responder) {
             return false
         }
@@ -1116,7 +1117,8 @@ final class OnboardingModel: ObservableObject {
         let input = OnboardingKeyInput(
             keyCode: code,
             hasCommand: hasCommand,
-            hasOtherModifiers: hasOtherModifiers,
+            hasOtherModifiers: hasOptionOrControl,
+            hasShift: hasShift,
             matchesSummonChord: UInt32(code) == summonHotkey.keyCode && mods == summonHotkey.modifiers,
             numberKeyCommitEnabled: prefs.numberKeyCommit,
             slotCount: wheelState.slotCount,

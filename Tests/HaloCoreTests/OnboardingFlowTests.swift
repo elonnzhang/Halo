@@ -1005,4 +1005,261 @@ final class OnboardingFlowTests: XCTestCase {
             []
         )
     }
+
+    func testShiftedDigitSlotCommitOnActiveAimAndStrictPassThroughElsewhere() {
+        var flow = OnboardingFlow(accessibilityTrusted: false)
+        XCTAssertTrue(flow.go(to: .aim))
+
+        // 1. Active `.aim` + pure `⇧` + in-range digit + numberKeyCommitEnabled -> `.chooseDigitSlot`.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(
+                keyCode: 18,
+                hasShift: true,
+                numberKeyCommitEnabled: true,
+                slotCount: 8,
+                digitSlot: 0
+            )),
+            .chooseDigitSlot(0)
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(
+                keyCode: 28,
+                hasShift: true,
+                numberKeyCommitEnabled: true,
+                slotCount: 8,
+                digitSlot: 7
+            )),
+            .chooseDigitSlot(7)
+        )
+
+        // Key-repeat folds `.chooseDigitSlot` to `.swallow`.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(
+                keyCode: 18,
+                hasShift: true,
+                numberKeyCommitEnabled: true,
+                slotCount: 8,
+                digitSlot: 0,
+                isRepeat: true
+            )),
+            .swallow
+        )
+
+        // Aim settling swallows valid shifted digits (both initial and repeat).
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(
+                    keyCode: 18,
+                    hasShift: true,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    digitSlot: 0
+                ),
+                isAimSettling: true
+            ),
+            .swallow
+        )
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(
+                    keyCode: 18,
+                    hasShift: true,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    digitSlot: 0,
+                    isRepeat: true
+                ),
+                isAimSettling: true
+            ),
+            .swallow
+        )
+
+        // 2. Disabled number-key commit or out-of-range digit slots pass through as `.ignore`.
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(
+                keyCode: 18,
+                hasShift: true,
+                numberKeyCommitEnabled: false,
+                slotCount: 8,
+                digitSlot: 0
+            )),
+            .ignore
+        )
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(
+                    keyCode: 18,
+                    hasShift: true,
+                    numberKeyCommitEnabled: false,
+                    slotCount: 8,
+                    digitSlot: 0
+                ),
+                isAimSettling: true
+            ),
+            .ignore
+        )
+        for badSlot in [-1, 8, 11] {
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(
+                    keyCode: 25,
+                    hasShift: true,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    digitSlot: badSlot
+                )),
+                .ignore,
+                "Out-of-range shifted digitSlot(\(badSlot)) should be ignored"
+            )
+        }
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(
+                keyCode: 18,
+                hasShift: true,
+                numberKeyCommitEnabled: true,
+                slotCount: 0,
+                digitSlot: 0
+            )),
+            .ignore
+        )
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(
+                keyCode: 0,
+                hasShift: true,
+                numberKeyCommitEnabled: true,
+                slotCount: 8,
+                digitSlot: nil
+            )),
+            .ignore
+        )
+
+        // 3. Every non-digit shifted key (`⇧Esc`, `⇧Return`, `⇧Enter`, `⇧Space`, `⇧←/→/↓/↑`) -> `.ignore`.
+        for nonDigitKeyCode in [53, 36, 76, 49, 123, 124, 125, 126, 0] {
+            let input = OnboardingKeyInput(
+                keyCode: nonDigitKeyCode,
+                hasShift: true,
+                numberKeyCommitEnabled: true,
+                slotCount: 8,
+                currentHoverSlot: 2,
+                digitSlot: nil
+            )
+            XCTAssertEqual(
+                flow.routeKey(input, hasHighlightedAimSlot: true, isAimSettling: false),
+                .ignore,
+                "Shifted keyCode(\(nonDigitKeyCode)) must pass through on active .aim"
+            )
+            XCTAssertEqual(
+                flow.routeKey(input, hasHighlightedAimSlot: true, isAimSettling: true),
+                .ignore,
+                "Shifted keyCode(\(nonDigitKeyCode)) must pass through while .aim is settling"
+            )
+        }
+
+        // 4. Multi-modifier chords (`⌘⇧`, `⌥⇧`/`⌃⇧`, `⌘⌥⇧`) on `.aim` always pass through.
+        for (cmd, other) in [(true, false), (false, true), (true, true)] {
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(
+                    keyCode: 18,
+                    hasCommand: cmd,
+                    hasOtherModifiers: other,
+                    hasShift: true,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    digitSlot: 0
+                )),
+                .ignore,
+                "cmd=\(cmd) other=\(other) shift=true must pass through"
+            )
+        }
+
+        // 5. Completed `.aim`: swallows valid shifted digit while settling, ignores once settled.
+        for _ in 0..<OnboardingFlow.aimHitsRequired {
+            flow.recordAimHit()
+        }
+        XCTAssertTrue(flow.isCompleted(.aim))
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(
+                    keyCode: 18,
+                    hasShift: true,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    digitSlot: 0
+                ),
+                isAimSettling: true
+            ),
+            .swallow
+        )
+        XCTAssertEqual(
+            flow.routeKey(
+                OnboardingKeyInput(
+                    keyCode: 18,
+                    hasShift: true,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    digitSlot: 0
+                ),
+                isAimSettling: false
+            ),
+            .ignore
+        )
+
+        // 6. Every non-`.aim` step ignores shifted digits and shifted navigation keys,
+        //    while `matchesSummonChord: true` on `.summon` still fires `.chordPressed`.
+        for step in OnboardingStep.allCases where step != .aim {
+            XCTAssertTrue(flow.go(to: step))
+            XCTAssertEqual(
+                flow.routeKey(OnboardingKeyInput(
+                    keyCode: 18,
+                    hasShift: true,
+                    numberKeyCommitEnabled: true,
+                    slotCount: 8,
+                    digitSlot: 0
+                )),
+                .ignore,
+                "Shifted digit should be ignored on \(step)"
+            )
+            for keyCode in [53, 36, 76, 49, 123, 124] {
+                XCTAssertEqual(
+                    flow.routeKey(OnboardingKeyInput(
+                        keyCode: keyCode,
+                        hasShift: true,
+                        numberKeyCommitEnabled: true,
+                        slotCount: 8,
+                        currentHoverSlot: 1,
+                        digitSlot: nil
+                    )),
+                    .ignore,
+                    "Shifted keyCode(\(keyCode)) should be ignored on \(step)"
+                )
+            }
+
+            let expectedChord: OnboardingKeyAction = (step == .summon) ? .chordPressed : .ignore
+            for (cmd, other) in [(false, false), (true, false), (false, true), (true, true)] {
+                XCTAssertEqual(
+                    flow.routeKey(OnboardingKeyInput(
+                        keyCode: 49,
+                        hasCommand: cmd,
+                        hasOtherModifiers: other,
+                        hasShift: true,
+                        matchesSummonChord: true
+                    )),
+                    expectedChord,
+                    "Shifted summon chord (cmd=\(cmd) other=\(other)) on \(step)"
+                )
+            }
+        }
+
+        // Repeat of shifted summon chord on `.summon` swallows.
+        XCTAssertTrue(flow.go(to: .summon))
+        XCTAssertEqual(
+            flow.routeKey(OnboardingKeyInput(
+                keyCode: 49,
+                hasCommand: true,
+                hasShift: true,
+                matchesSummonChord: true,
+                isRepeat: true
+            )),
+            .swallow
+        )
+    }
 }

@@ -2455,4 +2455,118 @@ final class PracticeSessionTests: XCTestCase {
         XCTAssertEqual(renamedCompleted.weakestDirection?.slotIndex, missedSlot)
         XCTAssertEqual(renamedCompleted.weakestDirection?.appName, "Localized Weakest")
     }
+
+    func test_allowsNonCommandKeyEvent_exhaustiveMatrix() {
+        let bools = [false, true]
+        var checked = 0
+        for hasOption in bools {
+            for hasControl in bools {
+                for hasShift in bools {
+                    for isDigitSlotKey in bools {
+                        for numberKeyCommit in bools {
+                            for showsSummary in bools {
+                                for isUnavailable in bools {
+                                    checked += 1
+                                    let expected: Bool
+                                    if hasOption || hasControl {
+                                        expected = false
+                                    } else if !hasShift {
+                                        expected = true
+                                    } else {
+                                        expected = isDigitSlotKey
+                                            && numberKeyCommit
+                                            && !showsSummary
+                                            && !isUnavailable
+                                    }
+                                    XCTAssertEqual(
+                                        PracticeSession.allowsNonCommandKeyEvent(
+                                            hasOption: hasOption,
+                                            hasControl: hasControl,
+                                            hasShift: hasShift,
+                                            isDigitSlotKey: isDigitSlotKey,
+                                            numberKeyCommit: numberKeyCommit,
+                                            showsSummary: showsSummary,
+                                            isUnavailable: isUnavailable
+                                        ),
+                                        expected,
+                                        "opt=\(hasOption) ctrl=\(hasControl) shift=\(hasShift) digit=\(isDigitSlotKey) commit=\(numberKeyCommit) summary=\(showsSummary) unavailable=\(isUnavailable)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 128)
+
+        // Spot-check key user scenarios explicitly.
+        // 1. Pure ⇧ + top-row digit slot during active round with numberKeyCommit enabled -> allowed.
+        XCTAssertTrue(PracticeSession.allowsNonCommandKeyEvent(
+            hasOption: false,
+            hasControl: false,
+            hasShift: true,
+            isDigitSlotKey: true,
+            numberKeyCommit: true,
+            showsSummary: false,
+            isUnavailable: false
+        ))
+        // 2. Pure ⇧ + non-digit key (Space / Return / Esc / Arrows) -> blocked.
+        XCTAssertFalse(PracticeSession.allowsNonCommandKeyEvent(
+            hasOption: false,
+            hasControl: false,
+            hasShift: true,
+            isDigitSlotKey: false,
+            numberKeyCommit: true,
+            showsSummary: false,
+            isUnavailable: false
+        ))
+        // 3. Pure ⇧ + digit slot blocked when numberKeyCommit is off, summary is shown, or unavailable.
+        XCTAssertFalse(PracticeSession.allowsNonCommandKeyEvent(
+            hasOption: false,
+            hasControl: false,
+            hasShift: true,
+            isDigitSlotKey: true,
+            numberKeyCommit: false,
+            showsSummary: false,
+            isUnavailable: false
+        ))
+        XCTAssertFalse(PracticeSession.allowsNonCommandKeyEvent(
+            hasOption: false,
+            hasControl: false,
+            hasShift: true,
+            isDigitSlotKey: true,
+            numberKeyCommit: true,
+            showsSummary: true,
+            isUnavailable: false
+        ))
+        XCTAssertFalse(PracticeSession.allowsNonCommandKeyEvent(
+            hasOption: false,
+            hasControl: false,
+            hasShift: true,
+            isDigitSlotKey: true,
+            numberKeyCommit: true,
+            showsSummary: false,
+            isUnavailable: true
+        ))
+        // 4. ⌥⇧ and ⌃⇧ digit chords always pass through.
+        XCTAssertFalse(PracticeSession.allowsNonCommandKeyEvent(
+            hasOption: true,
+            hasControl: false,
+            hasShift: true,
+            isDigitSlotKey: true,
+            numberKeyCommit: true,
+            showsSummary: false,
+            isUnavailable: false
+        ))
+        XCTAssertFalse(PracticeSession.allowsNonCommandKeyEvent(
+            hasOption: false,
+            hasControl: true,
+            hasShift: true,
+            isDigitSlotKey: true,
+            numberKeyCommit: true,
+            showsSummary: false,
+            isUnavailable: false
+        ))
+    }
 }

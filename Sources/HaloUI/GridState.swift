@@ -1098,13 +1098,23 @@ public final class GridState: ObservableObject {
     }
 
     /// Height reserved above the honeycomb viewport: the ProfileTabBar row
-    /// (when more than one profile exists) or the search pill, plus the menu
-    /// bar band the full-screen ALL panel covers. Matches the inset used by
-    /// `HoneycombGridView` and `HaloGridWindow` hover hit-testing.
-    nonisolated public static func viewportTopSafeInset(profilePillCount: Int, menuBarInset: CGFloat) -> CGFloat {
+    /// (when more than one profile exists, including any extra height when
+    /// `panelScale > 1.0`) or the search pill, plus the menu bar band the
+    /// full-screen ALL panel covers. Matches the inset used by
+    /// `HoneycombGridView`, `HaloGridWindow` hover hit-testing, and
+    /// `GridModeController` cursor-anchored zoom.
+    nonisolated public static func viewportTopSafeInset(
+        profilePillCount: Int,
+        menuBarInset: CGFloat,
+        panelScale: CGFloat = 1.0
+    ) -> CGFloat {
         let topPadding = topChromeTopPadding(menuBarInset: menuBarInset)
-        let chromeContentHeight: CGFloat = profilePillCount > 1 ? 78 : 42
-        return topPadding + chromeContentHeight
+        guard profilePillCount > 1 else {
+            return topPadding + 42
+        }
+        let safeScale = panelScale.isFinite ? min(max(panelScale, 0.5), 1.15) : 1.0
+        let scaledTabBarExtra = ceil(48 * max(0, safeScale - 1.0))
+        return topPadding + 78 + scaledTabBarExtra
     }
 
     /// Cursor offset from the honeycomb viewport centre in SwiftUI view

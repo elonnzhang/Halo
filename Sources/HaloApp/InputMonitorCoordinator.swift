@@ -540,19 +540,32 @@ final class InputMonitorCoordinator {
         )
         let wheelLayout = RadialGeometry.liveRingLayout(slotCount: state.slotCount)
         let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
+        let corridorRadius = RadialGeometry.profileStripCorridorRadius(
+            wheelVisibleOuterRadius: wheelLayout.visibleOuterRadius,
+            envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
+            canvasDiameter: envelopeLayout.totalDiameter,
+            edgeAnchor: state.edgeAnchor,
+            visibleBounds: state.visibleCanvasBounds,
+            deadzoneRadius: wheelLayout.deadzoneRadius
+        )
+        let stripHorizontalRange = RadialGeometry.profileStripHorizontalBounds(
+            pills: state.profilePills,
+            canvasDiameter: envelopeLayout.totalDiameter,
+            visibleBounds: state.visibleCanvasBounds
+        )
+        let stripBandInnerRadius = RadialGeometry.profileStripBandInnerRadius(
+            canvasDiameter: envelopeLayout.totalDiameter,
+            edgeAnchor: state.edgeAnchor,
+            visibleBounds: state.visibleCanvasBounds
+        )
         return RadialGeometry.isInProfileStripCorridor(
             centeredPoint: centered,
             edgeAnchor: state.edgeAnchor,
-            visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
-                wheelVisibleOuterRadius: wheelLayout.visibleOuterRadius,
-                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
-                canvasDiameter: envelopeLayout.totalDiameter,
-                edgeAnchor: state.edgeAnchor,
-                visibleBounds: state.visibleCanvasBounds,
-                deadzoneRadius: wheelLayout.deadzoneRadius
-            ),
+            visibleOuterRadius: corridorRadius,
             profileCount: state.profilePills.count,
-            hasActiveArc: state.activeArc != nil
+            hasActiveArc: state.activeArc != nil,
+            stripHorizontalRange: stripHorizontalRange,
+            stripBandInnerRadius: stripBandInnerRadius
         )
     }
 

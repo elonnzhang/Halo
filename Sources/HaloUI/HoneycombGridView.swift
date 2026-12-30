@@ -550,7 +550,8 @@ public struct HoneycombGridView: View {
     private var topSafeInset: CGFloat {
         GridState.viewportTopSafeInset(
             profilePillCount: state.profilePills.count,
-            menuBarInset: gridState.menuBarInset
+            menuBarInset: gridState.menuBarInset,
+            panelScale: HaloUI.Geometry.panelScale
         )
     }
 

@@ -1131,19 +1131,32 @@ public final class HaloWindow {
         // sector hover" so the wedge releases before the cursor
         // reaches the pill row. Only kicks in when the strip is
         // actually rendered (≥2 profiles).
+        let corridorRadius = RadialGeometry.profileStripCorridorRadius(
+            wheelVisibleOuterRadius: layout.visibleOuterRadius,
+            envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
+            canvasDiameter: envelopeLayout.totalDiameter,
+            edgeAnchor: state.edgeAnchor,
+            visibleBounds: state.visibleCanvasBounds,
+            deadzoneRadius: layout.deadzoneRadius
+        )
+        let stripHorizontalRange = RadialGeometry.profileStripHorizontalBounds(
+            pills: state.profilePills,
+            canvasDiameter: envelopeLayout.totalDiameter,
+            visibleBounds: state.visibleCanvasBounds
+        )
+        let stripBandInnerRadius = RadialGeometry.profileStripBandInnerRadius(
+            canvasDiameter: envelopeLayout.totalDiameter,
+            edgeAnchor: state.edgeAnchor,
+            visibleBounds: state.visibleCanvasBounds
+        )
         let inStripCorridor = state.activeArc == nil && RadialGeometry.isInProfileStripCorridor(
             centeredPoint: centered,
             edgeAnchor: state.edgeAnchor,
-            visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
-                wheelVisibleOuterRadius: layout.visibleOuterRadius,
-                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
-                canvasDiameter: envelopeLayout.totalDiameter,
-                edgeAnchor: state.edgeAnchor,
-                visibleBounds: state.visibleCanvasBounds,
-                deadzoneRadius: layout.deadzoneRadius
-            ),
+            visibleOuterRadius: corridorRadius,
             profileCount: state.profilePills.count,
-            hasActiveArc: false
+            hasActiveArc: false,
+            stripHorizontalRange: stripHorizontalRange,
+            stripBandInnerRadius: stripBandInnerRadius
         )
 
         let index: Int?

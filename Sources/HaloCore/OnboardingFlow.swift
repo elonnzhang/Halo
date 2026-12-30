@@ -46,6 +46,7 @@ public struct OnboardingKeyInput: Equatable, Sendable {
     public var keyCode: Int
     public var hasCommand: Bool
     public var hasOtherModifiers: Bool
+    public var hasShift: Bool
     public var matchesSummonChord: Bool
     public var numberKeyCommitEnabled: Bool
     public var slotCount: Int
@@ -57,6 +58,7 @@ public struct OnboardingKeyInput: Equatable, Sendable {
         keyCode: Int,
         hasCommand: Bool = false,
         hasOtherModifiers: Bool = false,
+        hasShift: Bool = false,
         matchesSummonChord: Bool = false,
         numberKeyCommitEnabled: Bool = false,
         slotCount: Int = 0,
@@ -67,6 +69,7 @@ public struct OnboardingKeyInput: Equatable, Sendable {
         self.keyCode = keyCode
         self.hasCommand = hasCommand
         self.hasOtherModifiers = hasOtherModifiers
+        self.hasShift = hasShift
         self.matchesSummonChord = matchesSummonChord
         self.numberKeyCommitEnabled = numberKeyCommitEnabled
         self.slotCount = slotCount
@@ -203,6 +206,19 @@ public struct OnboardingFlow: Equatable, Sendable {
             return .chordPressed
         }
         guard !input.hasCommand && !input.hasOtherModifiers else {
+            return .ignore
+        }
+        if input.hasShift {
+            // Pure ⇧ is only allowed for top-row digit slot commit on active
+            // `.aim` (international layouts such as AZERTY where digits sit on
+            // the shifted layer). Every other shifted key passes through.
+            if step == .aim && (isAimSettling || !isCompleted(.aim)),
+               input.numberKeyCommitEnabled,
+               let slot = input.digitSlot,
+               slot >= 0,
+               slot < input.slotCount {
+                return isAimSettling ? .swallow : .chooseDigitSlot(slot)
+            }
             return .ignore
         }
         if input.keyCode == 53 { // Esc

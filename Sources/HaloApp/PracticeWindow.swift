@@ -458,12 +458,29 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
                 return event
             }
 
-            // Never swallow ⌃ / ⌥ / ⇧ / multi-modifier system shortcuts
-            // (⌃Space, ⌃←/→, ⌥←/→, ⌥1, ⇧Space, etc.).
-            guard mods.isEmpty else { return event }
+            // Never swallow multi-modifier ⌘ chords (⌘⇧3/4/5 Screenshots,
+            // ⌘⌥Esc Force Quit, ⌘⌃Q Lock Screen, etc.).
+            guard !mods.contains(.command) else { return event }
 
             let keyCode = Int(event.keyCode)
-            if keyCode == 53 { // Esc
+            let isDigitSlotKey = PracticeArenaModel.digitSlot(forKeyCode: keyCode) != nil
+            let hasShift = mods.contains(.shift)
+
+            // Never swallow ⌃ / ⌥ / non-digit ⇧ / multi-modifier system
+            // shortcuts (⌃Space, ⌃←/→, ⌥←/→, ⌥1, ⇧Space, etc.); allow pure
+            // ⇧ + top-row digit slot keys during an active round when
+            // `numberKeyCommit` is enabled (e.g. AZERTY layouts).
+            guard PracticeSession.allowsNonCommandKeyEvent(
+                hasOption: mods.contains(.option),
+                hasControl: mods.contains(.control),
+                hasShift: hasShift,
+                isDigitSlotKey: isDigitSlotKey,
+                numberKeyCommit: prefs.numberKeyCommit,
+                showsSummary: self.model?.showsSummary ?? false,
+                isUnavailable: self.model?.session.isUnavailable ?? true
+            ) else { return event }
+
+            if !hasShift, keyCode == 53 { // Esc
                 if !event.isARepeat || PracticeSession.allowsKeyRepeat(forKeyCode: event.keyCode) {
                     window.performClose(nil)
                 }
@@ -476,7 +493,7 @@ final class PracticeWindowController: NSObject, NSWindowDelegate {
             // navigation or play-again.
             let isControlKey = keyCode == 36 || keyCode == 76 || keyCode == 49
                 || (123...126).contains(keyCode)
-            if isControlKey, Self.isFocusedInteractiveControl(window.firstResponder) {
+            if !hasShift, isControlKey, Self.isFocusedInteractiveControl(window.firstResponder) {
                 return event
             }
 

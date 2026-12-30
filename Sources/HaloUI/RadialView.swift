@@ -406,32 +406,11 @@ public struct RadialView: View {
         visibleBounds: CGRect?,
         edgeMargin: CGFloat = 8
     ) -> (left: CGFloat, right: CGFloat, maxWidth: CGFloat) {
-        let canvasHalf: CGFloat = (canvasDiameter.isFinite && canvasDiameter > 0) ? canvasDiameter / 2 : 0
-        let safeMargin: CGFloat = edgeMargin.isFinite ? max(0, edgeMargin) : 8
-        let fallbackLeft = -canvasHalf + safeMargin
-        let fallbackRight = canvasHalf - safeMargin
-
-        if let visibleBounds,
-           !visibleBounds.isNull,
-           !visibleBounds.isInfinite,
-           visibleBounds.origin.x.isFinite,
-           visibleBounds.origin.y.isFinite,
-           visibleBounds.size.width.isFinite,
-           visibleBounds.size.height.isFinite,
-           visibleBounds.size.width > 0,
-           visibleBounds.size.height > 0,
-           visibleBounds.minX.isFinite,
-           visibleBounds.maxX.isFinite {
-            let left = max(-canvasHalf, visibleBounds.minX) + safeMargin
-            let right = min(canvasHalf, visibleBounds.maxX) - safeMargin
-            if left.isFinite, right.isFinite, right > left {
-                return (left, right, max(0, right - left))
-            }
-        }
-
-        let left = fallbackLeft.isFinite ? fallbackLeft : 0
-        let right = fallbackRight.isFinite ? fallbackRight : 0
-        return (left, right, max(0, right - left))
+        RadialGeometry.profileTabStripHorizontalBounds(
+            canvasDiameter: canvasDiameter,
+            visibleBounds: visibleBounds,
+            edgeMargin: edgeMargin
+        )
     }
 
     nonisolated internal static func profileTabStripVerticalPadding(
@@ -457,21 +436,11 @@ public struct RadialView: View {
         leftBound: CGFloat,
         rightBound: CGFloat
     ) -> CGFloat {
-        guard leftBound.isFinite, rightBound.isFinite else { return 0 }
-        let safeWidth = contentWidth.isFinite ? max(0, contentWidth) : 0
-        let span = rightBound - leftBound
-        let mid = span.isFinite ? (leftBound + span / 2) : (leftBound / 2 + rightBound / 2)
-        guard span > 0 else { return mid.isFinite ? mid : 0 }
-        if !span.isFinite || safeWidth < span {
-            let half = safeWidth / 2
-            let minCenter = leftBound + half
-            let maxCenter = rightBound - half
-            if minCenter.isFinite, maxCenter.isFinite, minCenter <= maxCenter {
-                let result = min(max(0, minCenter), maxCenter)
-                return result.isFinite ? result : 0
-            }
-        }
-        return mid.isFinite ? mid : 0
+        RadialGeometry.clampedHorizontalCenter(
+            contentWidth: contentWidth,
+            leftBound: leftBound,
+            rightBound: rightBound
+        )
     }
 
     private struct ClampedHorizontalStripLayout: Layout {
@@ -925,19 +894,32 @@ public struct RadialView: View {
             let envelopeLayout = RadialGeometry.liveRingLayout(
                 slotCount: state.effectiveEnvelopeSlotCount
             )
+            let corridorRadius = RadialGeometry.profileStripCorridorRadius(
+                wheelVisibleOuterRadius: layout.visibleOuterRadius,
+                envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
+                canvasDiameter: envelopeLayout.totalDiameter,
+                edgeAnchor: state.edgeAnchor,
+                visibleBounds: state.visibleCanvasBounds,
+                deadzoneRadius: layout.deadzoneRadius
+            )
+            let stripHorizontalRange = RadialGeometry.profileStripHorizontalBounds(
+                pills: state.profilePills,
+                canvasDiameter: envelopeLayout.totalDiameter,
+                visibleBounds: state.visibleCanvasBounds
+            )
+            let stripBandInnerRadius = RadialGeometry.profileStripBandInnerRadius(
+                canvasDiameter: envelopeLayout.totalDiameter,
+                edgeAnchor: state.edgeAnchor,
+                visibleBounds: state.visibleCanvasBounds
+            )
             if RadialGeometry.isInProfileStripCorridor(
                 centeredPoint: centered,
                 edgeAnchor: state.edgeAnchor,
-                visibleOuterRadius: RadialGeometry.profileStripCorridorRadius(
-                    wheelVisibleOuterRadius: layout.visibleOuterRadius,
-                    envelopeVisibleOuterRadius: envelopeLayout.visibleOuterRadius,
-                    canvasDiameter: envelopeLayout.totalDiameter,
-                    edgeAnchor: state.edgeAnchor,
-                    visibleBounds: state.visibleCanvasBounds,
-                    deadzoneRadius: layout.deadzoneRadius
-                ),
+                visibleOuterRadius: corridorRadius,
                 profileCount: state.profilePills.count,
-                hasActiveArc: false
+                hasActiveArc: false,
+                stripHorizontalRange: stripHorizontalRange,
+                stripBandInnerRadius: stripBandInnerRadius
             ) {
                 return nil
             }
