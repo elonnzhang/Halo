@@ -35,7 +35,7 @@ public struct KeyboardShortcut: Equatable, Sendable {
     /// Permissive parser. Accepts:
     ///   - `cmd+shift+n` — English tokens with `+` / `-` / space separators
     ///   - `⌃⌥F`, `⌘-`, `⌘Page Up` — symbol modifiers packed against the key
-    ///   - mixed forms like `cmd+⇧+n` and literal ANSI punctuation like `cmd+-`
+    ///   - mixed forms like `cmd+⇧+n`, `cmd+⇧n`, and literal ANSI punctuation like `cmd+-`
     /// Returns nil for empty input, unknown key glyphs, dangling separators,
     /// a bare `"-"` without modifiers, or multiple non-modifier tokens that do
     /// not form a multi-word key name.
@@ -91,11 +91,32 @@ public struct KeyboardShortcut: Equatable, Sendable {
             let lower = token.lowercased()
             if keyTokens.isEmpty, let mod = modifierMask(for: lower) {
                 flags |= mod
-            } else if keyTokens.isEmpty, token.count == 1, let first = token.first, let mask = symbolMask(first) {
-                // Inline symbol modifier inside an otherwise tokenised form.
-                flags |= mask
             } else if keyTokens.isEmpty {
-                keyTokens.append(lower)
+                var remaining = Substring(token)
+                var peeledCount = 0
+                while let first = remaining.first, let mask = symbolMask(first) {
+                    flags |= mask
+                    peeledCount += 1
+                    remaining = remaining.dropFirst()
+                }
+                if peeledCount > 0 {
+                    if remaining.isEmpty {
+                        // Packed inline symbol modifier(s) immediately followed by
+                        // literal `"-"` (e.g. `"cmd+⇧-"`, `"ctrl+⇧⌥-"`).
+                        if rest == "-" {
+                            return KeyboardShortcut(keyCode: 27, modifierMask: flags)
+                        }
+                    } else {
+                        let suffixLower = remaining.lowercased()
+                        if let mod = modifierMask(for: suffixLower) {
+                            flags |= mod
+                        } else {
+                            keyTokens.append(suffixLower)
+                        }
+                    }
+                } else {
+                    keyTokens.append(lower)
+                }
             } else if lastSeparator == .space {
                 // Multi-word key names emitted by `displaySymbols` /
                 // `displayKeyName` (`"Page Up"`, `"Page Down"`, `"Forward Delete"`).

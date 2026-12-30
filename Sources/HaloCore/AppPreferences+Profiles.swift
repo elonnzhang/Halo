@@ -660,11 +660,9 @@ extension AppPreferences {
     public var autoSwitchProfileEnabled: Bool {
         get { defaults.bool(forKey: Keys.autoSwitchProfile) }
         set {
-            guard newValue != autoSwitchProfileEnabled else { return }
+            guard !hasPersistedBool(newValue, forKey: Keys.autoSwitchProfile) else { return }
             objectWillChange.send()
-            withInternalDefaultsWrite {
-                defaults.set(newValue, forKey: Keys.autoSwitchProfile)
-            }
+            writeBoolDefault(newValue, forKey: Keys.autoSwitchProfile)
         }
     }
 

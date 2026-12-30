@@ -479,7 +479,6 @@ struct SystemSettings: View {
     @State private var showingConfigDoctor = false
     @State private var exportLogHandle: SettingsDiagnostics.ExportHandle?
     @State private var exportLogTaskID = UUID()
-    @AppStorage(OnboardingOverlay.defaultsKey) private var onboardingShown = false
 
     private var canExportDiagnosticLog: Bool {
         SettingsExportGate.canInitiateExportButton(
@@ -565,7 +564,6 @@ struct SystemSettings: View {
                 LabeledContent("Onboarding overlay") {
                     Button("Reset") {
                         prefs.resetOnboarding()
-                        onboardingShown = false
                         SettingsToastCenter.shared.show(
                             NSLocalizedString(
                                 "Onboarding hint will show on your next summon.",
@@ -577,7 +575,7 @@ struct SystemSettings: View {
                         )
                     }
                     .compatGlassButtonStyle()
-                    .disabled(!onboardingShown)
+                    .disabled(!prefs.onboardingShown)
                 }
                 LabeledContent("Gesture practice") {
                     Button("Open Practice…") { (NSApp.delegate as? AppDelegate)?.openPractice() }

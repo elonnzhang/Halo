@@ -288,7 +288,7 @@ public final class AppPreferences: ObservableObject {
             lensEllipseAuto: lensEllipseAuto,
             lensEllipseRatio: lensEllipseRatio,
             lensRimFade: lensRimFade,
-            onboardingShown: defaults.bool(forKey: Keys.onboardingShown)
+            onboardingShown: onboardingShown
         )
     }
 
@@ -878,6 +878,10 @@ public final class AppPreferences: ObservableObject {
     }
 
     // MARK: - Onboarding
+
+    public var onboardingShown: Bool {
+        defaults.bool(forKey: Keys.onboardingShown)
+    }
 
     public func resetOnboarding() {
         guard defaults.object(forKey: Keys.onboardingShown) != nil else { return }

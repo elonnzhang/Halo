@@ -165,7 +165,16 @@ public struct StudioSector: Shape {
         if s.shape == .bubble {
             return s.bubblePath(center: center, radius: radius)
         }
-        if s.count == 1 { return Path(ellipseIn: rect) }
+        if s.count == 1 {
+            let r = radius * s.length
+            let diameter = r * 2
+            guard r > 0, r.isFinite, diameter.isFinite,
+                  (center.x - r).isFinite, (center.x + r).isFinite,
+                  (center.y - r).isFinite, (center.y + r).isFinite else {
+                return Path()
+            }
+            return Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: diameter, height: diameter))
+        }
         let width = max(0.004, s.halfAngle - min(0.008, s.halfAngle * 0.15))
         var path = Path()
         path.move(to: center)

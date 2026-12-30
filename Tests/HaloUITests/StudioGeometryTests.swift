@@ -1672,4 +1672,97 @@ final class StudioGeometryTests: XCTestCase {
         XCTAssertFalse(forged.history.allSnapshots.contains(midDragTheme))
         XCTAssertFalse(forged.staleSessionAccepted)
     }
+
+    @MainActor
+    func testSingleSlotGlassSectorHonorsLengthCircularAspectAndOverflowGuards() throws {
+        var theme = StudioTheme()
+        theme.shape = .glass
+
+        func assertAllPathPointsFinite(_ path: Path, _ message: String) {
+            path.forEach { element in
+                let points: [CGPoint]
+                switch element {
+                case .move(let to), .line(let to):
+                    points = [to]
+                case .quadCurve(let to, let control):
+                    points = [control, to]
+                case .curve(let to, let c1, let c2):
+                    points = [c1, c2, to]
+                case .closeSubpath:
+                    points = []
+                }
+                for pt in points {
+                    XCTAssertTrue(pt.x.isFinite && pt.y.isFinite, "Non-finite point \(pt): \(message)")
+                }
+            }
+        }
+
+        // 1. Square 380 × 380 rect honors length scaling and collapses at length <= 0.
+        let squareRect = CGRect(x: 0, y: 0, width: 380, height: 380)
+        for length in [0.84, 1.0, 1.02] {
+            let path = StudioSector(index: 0, count: 1, theme: theme, length: length).path(in: squareRect)
+            XCTAssertFalse(path.isEmpty, "length=\(length) must produce a non-empty circle")
+            assertAllPathPointsFinite(path, "square length=\(length)")
+
+            let expectedDiameter = 380.0 * length
+            let expectedRadius = expectedDiameter / 2
+            let bounds = path.boundingRect
+            XCTAssertEqual(bounds.minX, squareRect.midX - expectedRadius, accuracy: 0.01, "minX length=\(length)")
+            XCTAssertEqual(bounds.minY, squareRect.midY - expectedRadius, accuracy: 0.01, "minY length=\(length)")
+            XCTAssertEqual(bounds.width, expectedDiameter, accuracy: 0.01, "width length=\(length)")
+            XCTAssertEqual(bounds.height, expectedDiameter, accuracy: 0.01, "height length=\(length)")
+        }
+
+        for collapsedLength in [0.0, -0.5] {
+            let path = StudioSector(index: 0, count: 1, theme: theme, length: collapsedLength).path(in: squareRect)
+            XCTAssertTrue(path.isEmpty, "length=\(collapsedLength) must produce an empty path")
+        }
+
+        // 2. Non-square 380 × 240 rect produces a centered circle based on min(width, height),
+        //    not a stretched 380 × 240 ellipse.
+        let wideRect = CGRect(x: 0, y: 0, width: 380, height: 240)
+        for length in [0.84, 1.0] {
+            let path = StudioSector(index: 0, count: 1, theme: theme, length: length).path(in: wideRect)
+            XCTAssertFalse(path.isEmpty, "wide rect length=\(length) must be non-empty")
+            assertAllPathPointsFinite(path, "wide length=\(length)")
+
+            let expectedDiameter = 240.0 * length
+            let expectedRadius = expectedDiameter / 2
+            let bounds = path.boundingRect
+            XCTAssertEqual(bounds.width, expectedDiameter, accuracy: 0.01, "wide width length=\(length)")
+            XCTAssertEqual(bounds.height, expectedDiameter, accuracy: 0.01, "wide height length=\(length)")
+            XCTAssertEqual(bounds.width, bounds.height, accuracy: 0.01, "must stay circular on non-square rect")
+            XCTAssertEqual(bounds.midX, wideRect.midX, accuracy: 0.01, "midX length=\(length)")
+            XCTAssertEqual(bounds.midY, wideRect.midY, accuracy: 0.01, "midY length=\(length)")
+            XCTAssertEqual(bounds.minX, wideRect.midX - expectedRadius, accuracy: 0.01)
+            XCTAssertEqual(bounds.minY, wideRect.midY - expectedRadius, accuracy: 0.01)
+        }
+
+        // 3. Overflow guard: huge finite length (1e307) returns an empty path with zero non-finite points.
+        let overflowPath = StudioSector(index: 0, count: 1, theme: theme, length: 1e307).path(in: squareRect)
+        XCTAssertTrue(overflowPath.isEmpty, "huge finite length must return empty path")
+        assertAllPathPointsFinite(overflowPath, "overflow length=1e307")
+
+        // 4. StudioSectorFill renders cleanly via ImageRenderer (zero NSPanel) for count == 1 .glass.
+        let artwork = StudioArtwork(theme: theme)
+        for length in [0.84, 1.0] {
+            let sector = StudioSector(index: 0, count: 1, theme: theme, length: length)
+            let view = StudioSectorFill(
+                sector: sector,
+                artwork: artwork,
+                color: Color(red: 0.35, green: 0.58, blue: 0.88),
+                discDiameter: 380
+            )
+            .frame(width: 380, height: 380)
+
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let cgImage = try XCTUnwrap(
+                renderer.cgImage,
+                "Expected ImageRenderer CGImage for count == 1 .glass (length=\(length))"
+            )
+            XCTAssertEqual(cgImage.width, 380)
+            XCTAssertEqual(cgImage.height, 380)
+        }
+    }
 }

@@ -67,7 +67,7 @@ final class AppPreferencesNoOpWriteTests: XCTestCase {
             XCTAssertGreaterThan(defaultsWriteCounter.value, beforeWrites, "\(label) should write to UserDefaults", file: file, line: line)
         }
 
-        // All 20 scalar properties + resetOnboarding() at fresh defaults are strict no-ops.
+        // All 21 scalar properties + resetOnboarding() at fresh defaults are strict no-ops.
         assertNoOp("summonPosition default") { prefs.summonPosition = .mouse }
         assertNoOp("hotkeyKeyCode default") { prefs.hotkeyKeyCode = 49 }
         assertNoOp("hotkeyKeyCode invalid falls back to default") { prefs.hotkeyKeyCode = 999 }
@@ -95,6 +95,7 @@ final class AppPreferencesNoOpWriteTests: XCTestCase {
         assertNoOp("highContrastWheel default") { prefs.highContrastWheel = false }
         assertNoOp("presenterModeEnabled default") { prefs.presenterModeEnabled = false }
         assertNoOp("showAllProfile default") { prefs.showAllProfile = false }
+        assertNoOp("autoSwitchProfileEnabled default") { prefs.autoSwitchProfileEnabled = true }
         assertNoOp("appearanceMode default") { prefs.appearanceMode = .system }
         assertNoOp("resetOnboarding when absent") { prefs.resetOnboarding() }
 
@@ -174,6 +175,9 @@ final class AppPreferencesNoOpWriteTests: XCTestCase {
         assertChangesOnce("showAllProfile -> true") { prefs.showAllProfile = true }
         assertNoOp("showAllProfile repeat true") { prefs.showAllProfile = true }
 
+        assertChangesOnce("autoSwitchProfileEnabled -> false") { prefs.autoSwitchProfileEnabled = false }
+        assertNoOp("autoSwitchProfileEnabled repeat false") { prefs.autoSwitchProfileEnabled = false }
+
         assertChangesOnce("appearanceMode -> dark") { prefs.appearanceMode = .dark }
         assertNoOp("appearanceMode repeat dark") { prefs.appearanceMode = .dark }
 
@@ -237,6 +241,7 @@ final class AppPreferencesNoOpWriteTests: XCTestCase {
             ("highContrastWheel", AppPreferences.Keys.highContrastWheel, false, { prefs.highContrastWheel = $0 }),
             ("presenterModeEnabled", AppPreferences.Keys.presenterMode, false, { prefs.presenterModeEnabled = $0 }),
             ("showAllProfile", AppPreferences.Keys.showAllProfile, false, { prefs.showAllProfile = $0 }),
+            ("autoSwitchProfileEnabled", AppPreferences.Keys.autoSwitchProfile, true, { prefs.autoSwitchProfileEnabled = $0 }),
         ]
 
         for (name, key, defaultBool, setter) in boolKeyPairs {
@@ -256,10 +261,19 @@ final class AppPreferencesNoOpWriteTests: XCTestCase {
                 verify: { prefs.hasPersistedBool(defaultBool, forKey: key) }
             )
             assertRepairs(
-                "\(name) numeric Int matching bool value",
+                "\(name) Int(1)",
                 corrupt: {
                     defaults.removeObject(forKey: key)
-                    defaults.set(defaultBool ? 1 : 0, forKey: key)
+                    defaults.set(1, forKey: key)
+                },
+                repair: { setter(defaultBool) },
+                verify: { prefs.hasPersistedBool(defaultBool, forKey: key) }
+            )
+            assertRepairs(
+                "\(name) Int(0)",
+                corrupt: {
+                    defaults.removeObject(forKey: key)
+                    defaults.set(0, forKey: key)
                 },
                 repair: { setter(defaultBool) },
                 verify: { prefs.hasPersistedBool(defaultBool, forKey: key) }
@@ -694,5 +708,48 @@ final class AppPreferencesNoOpWriteTests: XCTestCase {
                 }
             )
         }
+    }
+
+    // MARK: - 5. onboardingShown tracks persisted state, external writes, and clean reset
+
+    func test_onboardingShown_tracksPersistedStateExternalWritesAndResetCleanly() {
+        let defaults = freshDefaults()
+        let prefs = AppPreferences(defaults: defaults)
+
+        var willChangeCount = 0
+        let willChangeToken = prefs.objectWillChange.sink { willChangeCount += 1 }
+        let defaultsWriteCounter = WriteCounter()
+        let defaultsObserver = observeDefaultsWrites(on: defaults, counter: defaultsWriteCounter)
+        defer {
+            willChangeToken.cancel()
+            NotificationCenter.default.removeObserver(defaultsObserver)
+        }
+
+        // Fresh state: onboardingShown is false and key is absent.
+        XCTAssertFalse(prefs.onboardingShown)
+        XCTAssertNil(defaults.object(forKey: AppPreferences.Keys.onboardingShown))
+
+        // External write (e.g. OnboardingOverlay writing directly to UserDefaults) flips state and emits objectWillChange.
+        defaults.set(true, forKey: AppPreferences.Keys.onboardingShown)
+        XCTAssertTrue(prefs.onboardingShown)
+        XCTAssertEqual(willChangeCount, 1)
+
+        // resetOnboarding() flips onboardingShown to false, removes the key (nil, not false), and emits once.
+        let beforeResetWill = willChangeCount
+        let beforeResetWrites = defaultsWriteCounter.value
+        prefs.resetOnboarding()
+        XCTAssertFalse(prefs.onboardingShown)
+        XCTAssertNil(defaults.object(forKey: AppPreferences.Keys.onboardingShown))
+        XCTAssertEqual(willChangeCount, beforeResetWill + 1)
+        XCTAssertGreaterThan(defaultsWriteCounter.value, beforeResetWrites)
+
+        // Second resetOnboarding() is a strict 0-emit / 0-write no-op.
+        let afterResetWill = willChangeCount
+        let afterResetWrites = defaultsWriteCounter.value
+        prefs.resetOnboarding()
+        XCTAssertFalse(prefs.onboardingShown)
+        XCTAssertNil(defaults.object(forKey: AppPreferences.Keys.onboardingShown))
+        XCTAssertEqual(willChangeCount, afterResetWill)
+        XCTAssertEqual(defaultsWriteCounter.value, afterResetWrites)
     }
 }

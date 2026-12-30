@@ -32,6 +32,66 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertEqual(packedAndMixed?.displaySymbols, "⌥⌘↩")
     }
 
+    func test_parse_mixedWordAndPackedSymbolModifiers() {
+        let cmd: UInt64 = 0x100000
+        let shift: UInt64 = 0x020000
+        let opt: UInt64 = 0x080000
+        let ctrl: UInt64 = 0x040000
+
+        let validCases: [(String, UInt16, UInt64, String)] = [
+            ("cmd+⇧n", 45, cmd | shift, "⇧⌘N"),
+            ("ctrl+⌥f", 3, ctrl | opt, "⌃⌥F"),
+            ("cmd+⇧⌥n", 45, cmd | shift | opt, "⌥⇧⌘N"),
+            ("cmd+⇧⌥+n", 45, cmd | shift | opt, "⌥⇧⌘N"),
+            ("opt+⌘space", 49, opt | cmd, "⌥⌘Space"),
+            ("⌘+⇧n", 45, cmd | shift, "⇧⌘N"),
+            ("cmd+⇧↩", 36, cmd | shift, "⇧⌘↩"),
+            ("cmd+⇧Page Up", 116, cmd | shift, "⇧⌘Page Up"),
+            ("cmd+⇧opt+n", 45, cmd | shift | opt, "⌥⇧⌘N"),
+            ("cmd+⇧-", 27, cmd | shift, "⇧⌘-"),
+            ("ctrl+⇧⌥-", 27, ctrl | shift | opt, "⌃⌥⇧-"),
+            ("cmd+⇧+-", 27, cmd | shift, "⇧⌘-"),
+            ("cmd+⇧ -", 27, cmd | shift, "⇧⌘-"),
+            ("cmd+⇧--", 27, cmd | shift, "⇧⌘-"),
+        ]
+        for (input, expectedCode, expectedMask, expectedDisplay) in validCases {
+            let parsed = KeyboardShortcut.parse(input)
+            XCTAssertEqual(
+                parsed,
+                KeyboardShortcut(keyCode: expectedCode, modifierMask: expectedMask),
+                "Failed to parse \(input.debugDescription)"
+            )
+            XCTAssertEqual(parsed?.displaySymbols, expectedDisplay, input)
+        }
+
+        let invalidCases = [
+            "cmd+⇧",
+            "cmd+⇧⌥",
+            "cmd+a⇧",
+            "cmd+⇧+",
+            "cmd+⇧++n",
+            "cmd+⇧---",
+        ]
+        for invalid in invalidCases {
+            XCTAssertNil(
+                KeyboardShortcut.parse(invalid),
+                "Expected nil for \(invalid.debugDescription)"
+            )
+        }
+
+        let existing = [
+            HaloAction(label: "New Private Window", kind: .keyboardShortcut, payload: "cmd+shift+n"),
+        ]
+        XCTAssertEqual(
+            KeyboardShortcut.duplicateActionName(
+                forShortcutPayload: "cmd+⇧n",
+                excluding: nil,
+                in: existing
+            ),
+            "New Private Window"
+        )
+    }
+
     func test_parse_namedKeysAndFunctionKeys() {
         let cases: [(String, UInt16, String)] = [
             ("cmd+space", 49, "⌘Space"),
