@@ -379,6 +379,50 @@ final class ActionExecutorTests: XCTestCase {
             .failed
         )
         XCTAssertNil(fake.openedURL)
+        XCTAssertNil(ActionExecutor.shortcutURL(forName: "   \n\t"))
+    }
+
+    func test_runShortcut_percentEncodesPlusAsPercent2B() throws {
+        let fake = FakeRuntime()
+        let exec = ActionExecutor(runtime: fake)
+        let samples: [(raw: String, expected: String)] = [
+            ("C++ Build", "C++ Build"),
+            ("Work + Focus", "Work + Focus"),
+            ("A+B & C=D #1", "A+B & C=D #1"),
+            ("  C++ Build \n", "C++ Build"),
+        ]
+
+        for (raw, expected) in samples {
+            fake.openedURL = nil
+            let helperURL = try XCTUnwrap(ActionExecutor.shortcutURL(forName: raw), raw)
+            let result = exec.execute(
+                HaloAction(label: "Shortcut", kind: .runShortcut, payload: raw),
+                forBundleID: "com.x"
+            )
+            XCTAssertEqual(result, .executed, raw)
+            let url = try XCTUnwrap(fake.openedURL, raw)
+            XCTAssertEqual(url, helperURL, raw)
+            XCTAssertTrue(
+                url.absoluteString.contains("%2B"),
+                "expected %2B in \(url.absoluteString) for \(raw)"
+            )
+            XCTAssertFalse(
+                url.query?.contains("+") ?? true,
+                "raw '+' must not appear in url.query for \(raw): \(url.absoluteString)"
+            )
+            let comps = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(comps.scheme, "shortcuts")
+            XCTAssertEqual(comps.host, "run-shortcut")
+            XCTAssertFalse(
+                comps.percentEncodedQuery?.contains("+") ?? true,
+                "raw '+' must not appear in percentEncodedQuery for \(raw): \(url.absoluteString)"
+            )
+            XCTAssertEqual(
+                comps.queryItems?.first(where: { $0.name == "name" })?.value,
+                expected,
+                raw
+            )
+        }
     }
 
     // MARK: - AppleScript

@@ -1003,23 +1003,31 @@ public final class GridState: ObservableObject {
         return adjustedAlt
     }
 
-    /// Extract lowercase, diacritic-folded word-start and CamelCase initials from an app name.
+    /// Shared word-boundary predicate for both `extractInitials(from:)` and
+    /// `foldedCharacters(from:)`, run on original (unfolded) character indices.
+    /// Recognizes start-of-string, post-separator, CamelCase, acronym-to-word
+    /// (e.g. `"VSCode"` → `'C'`, `"SQLPro"` → `'P'`), and digit↔letter
+    /// transitions (e.g. `"1Password"` → `'P'`, `"iTerm2"` → `'2'`).
+    nonisolated private static func isSearchWordBoundary(in chars: [Character], at index: Int) -> Bool {
+        guard index > 0 else { return true }
+        let prev = chars[index - 1]
+        let ch = chars[index]
+        let afterSeparator = !prev.isLetter && !prev.isNumber
+        let camelBoundary = prev.isLowercase && ch.isUppercase
+        let acronymToWord = prev.isUppercase && ch.isUppercase && index + 1 < chars.count && chars[index + 1].isLowercase
+        let digitLetterBoundary = (prev.isNumber && ch.isLetter) || (prev.isLetter && ch.isNumber)
+        return afterSeparator || camelBoundary || acronymToWord || digitLetterBoundary
+    }
+
+    /// Extract lowercase, diacritic-folded word-start, CamelCase, acronym-to-word,
+    /// and digit↔letter boundary initials from an app name.
     nonisolated private static func extractInitials(from name: String) -> String {
-        let scalars = Array(name)
+        let chars = Array(name)
         var out = ""
-        for i in scalars.indices {
-            let ch = scalars[i]
+        for i in chars.indices {
+            let ch = chars[i]
             guard ch.isLetter || ch.isNumber else { continue }
-            let isInitial: Bool
-            if i == 0 {
-                isInitial = true
-            } else {
-                let prev = scalars[i - 1]
-                let afterSeparator = !prev.isLetter && !prev.isNumber
-                let camelBoundary = prev.isLowercase && ch.isUppercase
-                isInitial = afterSeparator || camelBoundary
-            }
-            if isInitial {
+            if isSearchWordBoundary(in: chars, at: i) {
                 if let ascii = foldedASCII(ch) {
                     out.append(ascii)
                 } else {
@@ -1036,9 +1044,10 @@ public final class GridState: ObservableObject {
     }
 
     /// Fold `text` into search-normalized characters while preserving each
-    /// character's original word/CamelCase boundary flag. Multi-character
-    /// expansions (e.g. `"ß"` → `"ss"`, `"ﬁ"` → `"fi"`, `"ﬃ"` → `"ffi"`)
-    /// inherit the boundary flag only on their first expanded character.
+    /// character's original word/CamelCase/acronym/digit boundary flag.
+    /// Multi-character expansions (e.g. `"ß"` → `"ss"`, `"ﬁ"` → `"fi"`,
+    /// `"ﬃ"` → `"ffi"`) inherit the boundary flag only on their first
+    /// expanded character.
     nonisolated private static func foldedCharacters(from text: String) -> [FoldedCharacter] {
         let origChars = Array(text)
         var result: [FoldedCharacter] = []
@@ -1046,13 +1055,7 @@ public final class GridState: ObservableObject {
 
         for i in origChars.indices {
             let ch = origChars[i]
-            let isBoundary: Bool
-            if i == 0 {
-                isBoundary = true
-            } else {
-                let prev = origChars[i - 1]
-                isBoundary = (!prev.isLetter && !prev.isNumber) || (prev.isLowercase && ch.isUppercase)
-            }
+            let isBoundary = isSearchWordBoundary(in: origChars, at: i)
 
             if let ascii = foldedASCII(ch) {
                 result.append(FoldedCharacter(char: ascii, isWordBoundary: isBoundary))

@@ -408,6 +408,7 @@ public enum StudioGeometry {
         guard !bounds.isNull,
               bounds.minX.isFinite, bounds.minY.isFinite,
               bounds.width.isFinite, bounds.height.isFinite,
+              bounds.maxX.isFinite, bounds.maxY.isFinite,
               bounds.width >= size.width, bounds.height >= size.height else {
             return nil
         }
@@ -442,20 +443,47 @@ public enum StudioGeometry {
     }
 
     /// Normalized coordinates refer to available travel, so edge placement
-    /// stays in bounds when the screen or the widget size changes.
+    /// stays in bounds when the screen or the widget size changes. When the
+    /// preferred frame is occluded, relocates to the nearest unobstructed
+    /// corner (breaking exact distance ties in canonical top-left → top-right →
+    /// bottom-left → bottom-right order).
     public static func widget(_ widget: StudioTheme.Widget, size: CGSize, in area: CGRect, avoiding: [CGRect]) -> CGRect? {
         guard let bounds = widgetBounds(in: area, for: size) else {
             return nil
         }
-        func frame(x: Double, y: Double) -> CGRect {
-            CGRect(x: bounds.minX + (bounds.width - size.width) * x,
-                   y: bounds.minY + (bounds.height - size.height) * y, width: size.width, height: size.height)
+        let preferred = widgetFrame(widget, size: size, inBounds: bounds)
+        if !overlapsObstacles(preferred, avoiding: avoiding) {
+            return preferred
         }
-        let candidates = [widgetFrame(widget, size: size, inBounds: bounds), frame(x: 0, y: 0), frame(x: 1, y: 0),
-                          frame(x: 0, y: 1), frame(x: 1, y: 1)]
-        return candidates.first { rect in
-            !overlapsObstacles(rect, avoiding: avoiding)
+
+        let safeX = widget.x.isFinite ? max(0, min(1, widget.x)) : 0.5
+        let safeY = widget.y.isFinite ? max(0, min(1, widget.y)) : 0.5
+        let spanX = bounds.width - size.width
+        let spanY = bounds.height - size.height
+        let corners: [(Double, Double)] = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+
+        var best: (rect: CGRect, dist: CGFloat)?
+        for (cx, cy) in corners {
+            let rect = CGRect(
+                x: bounds.minX + spanX * cx,
+                y: bounds.minY + spanY * cy,
+                width: size.width,
+                height: size.height
+            )
+            guard !overlapsObstacles(rect, avoiding: avoiding) else { continue }
+            let dx = (spanX * (cx - safeX)) * 0.25
+            let dy = (spanY * (cy - safeY)) * 0.25
+            let rawDist = hypot(dx, dy)
+            let dist = rawDist.isFinite ? rawDist : .greatestFiniteMagnitude
+            if let current = best {
+                if dist < current.dist {
+                    best = (rect, dist)
+                }
+            } else {
+                best = (rect, dist)
+            }
         }
+        return best?.rect
     }
 
     /// Converts a visible widget frame back to clamped `[0, 1]` normalized

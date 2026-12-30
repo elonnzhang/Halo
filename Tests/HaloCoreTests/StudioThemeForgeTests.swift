@@ -193,13 +193,55 @@ final class StudioThemeForgeTests: XCTestCase {
         }
     }
 
+    func testSRGBHexGamutMappingPreservesHueAndLightnessForOutOfGamutOKLCH() {
+        let cases: [(lightness: Double, chroma: Double)] = [
+            (0.74, 0.28),
+            (0.66, 0.25),
+        ]
+
+        for (lightness, chroma) in cases {
+            for step in 0..<24 {
+                let hue = Double(step) * 15
+                let source = IdentityColor(lightness: lightness, chroma: chroma, hue: hue)
+                let hex = StudioThemeForge.srgbHex(from: source)
+                assertStrictHex(hex)
+
+                let rgb = Self.rgb(from: hex)
+                let reparsed = IdentityColor.fromSRGB(r: rgb.r, g: rgb.g, b: rgb.b)
+                let hueError = IdentityColor.hueDistance(reparsed.hue, hue)
+                let lightnessError = abs(reparsed.lightness - lightness)
+
+                XCTAssertLessThanOrEqual(
+                    hueError, 2.0,
+                    "L=\(lightness) C=\(chroma) H=\(hue) mapped to \(hex) (reparsed H=\(reparsed.hue), error=\(hueError)°)"
+                )
+                XCTAssertLessThanOrEqual(
+                    lightnessError, 0.02,
+                    "L=\(lightness) C=\(chroma) H=\(hue) mapped to \(hex) (reparsed L=\(reparsed.lightness), error=\(lightnessError))"
+                )
+            }
+        }
+
+        // Achromatic boundary cases: L <= 0, L >= 1, and C == 0 neutral grey.
+        XCTAssertEqual(StudioThemeForge.srgbHex(from: IdentityColor(lightness: 0.0, chroma: 0.2, hue: 120)), "#000000")
+        XCTAssertEqual(StudioThemeForge.srgbHex(from: IdentityColor(lightness: 1.0, chroma: 0.2, hue: 120)), "#FFFFFF")
+        let midGrayHex = StudioThemeForge.srgbHex(from: IdentityColor(lightness: 0.5, chroma: 0.0, hue: 210))
+        assertStrictHex(midGrayHex)
+        let midGrayRGB = Self.rgb(from: midGrayHex)
+        XCTAssertEqual(midGrayRGB.r, midGrayRGB.g, accuracy: 1e-12)
+        XCTAssertEqual(midGrayRGB.g, midGrayRGB.b, accuracy: 1e-12)
+        let midGrayOKLCH = IdentityColor.fromSRGB(r: midGrayRGB.r, g: midGrayRGB.g, b: midGrayRGB.b)
+        XCTAssertEqual(midGrayOKLCH.lightness, 0.5, accuracy: 0.01)
+    }
+
     // MARK: - Hue extraction from hex
 
     func testHueDegreesRoundTripsForgedHuesAcrossAllMoods() throws {
-        // Hues whose forged vibrant/calm/midnight wheel colours stay in sRGB gamut
-        // round-trip within ±2° (8-bit sRGB quantization tolerance).
-        let inGamutHues: [Double] = [0, 15, 30, 45, 105, 120, 135, 150, 195, 315, 330, 345]
-        for hue in inGamutHues {
+        // Perceptual OKLCH chroma-bisection gamut mapping keeps forged wheel
+        // colours within ±2° (8-bit sRGB quantization tolerance) across all
+        // 360° and all three moods, including high-chroma vibrant and midnight.
+        for step in 0..<24 {
+            let hue = Double(step) * 15
             for mood in StudioForgeMood.allCases {
                 let forged = StudioThemeForge.forge(hueDegrees: hue, shape: .glass, mood: mood)
                 let extracted = try XCTUnwrap(
@@ -212,25 +254,6 @@ final class StudioThemeForgeTests: XCTestCase {
                 XCTAssertLessThanOrEqual(
                     delta, 2.0,
                     "hue \(hue) mood \(mood) hex \(forged.color) round-tripped to \(extracted) (delta \(delta)°)"
-                )
-            }
-        }
-
-        // Full 360° sweep: `.calm` stays inside sRGB gamut everywhere (≤ 2°),
-        // while high-chroma `.vibrant`/`.midnight` colours remain chromatic and
-        // close to their requested hue even where sRGB channel clamping applies.
-        for step in 0..<24 {
-            let hue = Double(step) * 15
-            for mood in StudioForgeMood.allCases {
-                let forged = StudioThemeForge.forge(hueDegrees: hue, shape: .glass, mood: mood)
-                let extracted = try XCTUnwrap(StudioThemeForge.hueDegrees(fromHex: forged.color))
-                XCTAssertGreaterThanOrEqual(extracted, 0)
-                XCTAssertLessThan(extracted, 360)
-                let tolerance = mood == .calm ? 2.0 : 8.0
-                XCTAssertLessThanOrEqual(
-                    IdentityColor.hueDistance(extracted, hue),
-                    tolerance,
-                    "hue \(hue) mood \(mood) hex \(forged.color) round-tripped to \(extracted)"
                 )
             }
         }

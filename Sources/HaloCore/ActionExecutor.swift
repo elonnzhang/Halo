@@ -91,19 +91,13 @@ public struct ActionExecutor: Sendable {
             // `shortcuts://run-shortcut?name=<name>` — system handles
             // permission prompt and "shortcut not found" UI. We treat
             // URL-open success as success; if the Shortcuts app pops a
-            // "not found" toast that's its surface, not ours. URLComponents
-            // takes care of percent-encoding the query value, including
-            // reserved characters that bare `.urlQueryAllowed` lets through.
+            // "not found" toast that's its surface, not ours.
             let trimmed = action.payload.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 HaloLog.switcher.info("action runShortcut → FAILED (empty)")
                 return .failed
             }
-            var components = URLComponents()
-            components.scheme = "shortcuts"
-            components.host = "run-shortcut"
-            components.queryItems = [URLQueryItem(name: "name", value: trimmed)]
-            guard let url = components.url else {
+            guard let url = Self.shortcutURL(forName: trimmed) else {
                 HaloLog.switcher.info("action runShortcut → FAILED (encode)")
                 return .failed
             }
@@ -162,6 +156,24 @@ public struct ActionExecutor: Sendable {
         case .keyboardShortcut:
             return KeyboardShortcut.parse(trimmed) == nil ? .invalidShortcut : .valid
         }
+    }
+
+    /// Builds a `shortcuts://run-shortcut?name=…` URL for a macOS Shortcut
+    /// name, trimming surrounding whitespace/newlines and returning `nil` when
+    /// blank. Literal `+` characters in the encoded query are explicitly
+    /// percent-encoded as `%2B` so Shortcuts' form-urlencoded parser preserves
+    /// `+` instead of decoding it as a space.
+    public static func shortcutURL(forName rawName: String) -> URL? {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = "shortcuts"
+        components.host = "run-shortcut"
+        components.queryItems = [URLQueryItem(name: "name", value: trimmed)]
+        if let encodedQuery = components.percentEncodedQuery {
+            components.percentEncodedQuery = encodedQuery.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return components.url
     }
 
     /// Parses and validates an `.openFolder` payload. Trims surrounding

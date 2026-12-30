@@ -24,17 +24,40 @@ public enum StudioThemeForge {
     /// consecutive forge results evenly around the colour wheel.
     public static let goldenAngle: Double = 137.5
 
-    /// Converts an OKLCH colour to an uppercase `#RRGGBB` sRGB hex string.
-    /// Out-of-gamut channels are clamped to `0...255` and non-finite values
-    /// fall back to zero so the result is always a valid `StudioTheme` colour.
+    /// Converts an OKLCH colour to an uppercase `#RRGGBB` sRGB hex string using
+    /// perceptual OKLCH chroma-bisection gamut mapping so out-of-gamut colours
+    /// preserve their lightness and hue instead of clipping raw RGB channels.
+    /// Non-finite inputs are sanitized so the result is always a valid
+    /// `StudioTheme` colour.
     public static func srgbHex(from color: IdentityColor) -> String {
-        let rgb = color.toSRGB()
-        let channels = [rgb.r, rgb.g, rgb.b].map { channel -> Int in
-            guard channel.isFinite else { return 0 }
-            let byte = Int((min(1, max(0, channel)) * 255).rounded())
-            return min(255, max(0, byte))
+        let safe = color.sanitized()
+        if safe.lightness <= 0 {
+            return "#000000"
         }
-        return String(format: "#%02X%02X%02X", channels[0], channels[1], channels[2])
+        if safe.lightness >= 1 {
+            return "#FFFFFF"
+        }
+        if safe.chroma <= 0 {
+            let grayLinear = safe.lightness * safe.lightness * safe.lightness
+            let byte = srgbByte(fromLinear: grayLinear)
+            return String(format: "#%02X%02X%02X", byte, byte, byte)
+        }
+
+        let hueRadians = safe.hue * .pi / 180.0
+        let cosH = cos(hueRadians)
+        let sinH = sin(hueRadians)
+        let mapped = gamutMappedLinearSRGB(
+            lightness: safe.lightness,
+            chroma: safe.chroma,
+            cosH: cosH,
+            sinH: sinH
+        )
+        return String(
+            format: "#%02X%02X%02X",
+            srgbByte(fromLinear: mapped.r),
+            srgbByte(fromLinear: mapped.g),
+            srgbByte(fromLinear: mapped.b)
+        )
     }
 
     /// Extracts the OKLCH hue in `[0, 360)` from a `#RRGGBB` sRGB hex string.
@@ -159,6 +182,81 @@ public enum StudioThemeForge {
 
     private static func hex(lightness: Double, chroma: Double, hue: Double) -> String {
         srgbHex(from: IdentityColor(lightness: lightness, chroma: chroma, hue: hue))
+    }
+
+    private static func linearSRGB(
+        lightness: Double,
+        chroma: Double,
+        cosH: Double,
+        sinH: Double
+    ) -> (r: Double, g: Double, b: Double) {
+        let a = chroma * cosH
+        let b = chroma * sinH
+
+        let l = lightness + 0.3963377774 * a + 0.2158037573 * b
+        let m = lightness - 0.1055613458 * a - 0.0638541728 * b
+        let s = lightness - 0.0894841775 * a - 1.2914855480 * b
+
+        let lc = l * l * l
+        let mc = m * m * m
+        let sc = s * s * s
+
+        let lr = 4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc
+        let lg = -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc
+        let lb = -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc
+        return (lr, lg, lb)
+    }
+
+    private static func gamutMappedLinearSRGB(
+        lightness: Double,
+        chroma: Double,
+        cosH: Double,
+        sinH: Double
+    ) -> (r: Double, g: Double, b: Double) {
+        let epsilon = 1e-6
+        let initial = linearSRGB(lightness: lightness, chroma: chroma, cosH: cosH, sinH: sinH)
+        if initial.r >= -epsilon, initial.r <= 1.0 + epsilon,
+           initial.g >= -epsilon, initial.g <= 1.0 + epsilon,
+           initial.b >= -epsilon, initial.b <= 1.0 + epsilon {
+            return (
+                min(1.0, max(0.0, initial.r)),
+                min(1.0, max(0.0, initial.g)),
+                min(1.0, max(0.0, initial.b))
+            )
+        }
+
+        let gray = lightness * lightness * lightness
+        var best = (r: gray, g: gray, b: gray)
+        var lo = 0.0
+        var hi = chroma
+        for _ in 0..<24 {
+            let mid = (lo + hi) * 0.5
+            let candidate = linearSRGB(lightness: lightness, chroma: mid, cosH: cosH, sinH: sinH)
+            if candidate.r >= 0.0, candidate.r <= 1.0,
+               candidate.g >= 0.0, candidate.g <= 1.0,
+               candidate.b >= 0.0, candidate.b <= 1.0 {
+                lo = mid
+                best = candidate
+            } else {
+                hi = mid
+            }
+        }
+        return best
+    }
+
+    private static func linearToSRGB(_ c: Double) -> Double {
+        guard c.isFinite else { return 0 }
+        let clamped = max(0.0, min(1.0, c))
+        return clamped <= 0.0031308
+            ? 12.92 * clamped
+            : 1.055 * pow(clamped, 1.0 / 2.4) - 0.055
+    }
+
+    private static func srgbByte(fromLinear channel: Double) -> Int {
+        let srgb = linearToSRGB(channel)
+        guard srgb.isFinite else { return 0 }
+        let byte = Int((min(1.0, max(0.0, srgb)) * 255.0).rounded())
+        return min(255, max(0, byte))
     }
 
     /// OKLCH recipe for one mood. Background hues are an offset from the
