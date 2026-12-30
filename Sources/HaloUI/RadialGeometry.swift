@@ -1349,8 +1349,9 @@ public struct RadialPanelPlacement: Equatable, Sendable {
 /// near a screen edge — minimising the warp distance that `HaloWindow.summon`
 /// applies to the system cursor.
 ///
-/// Degenerate fallback: if `visibleFrame` can't even fit the disc, the panel
-/// is centred on the visible frame.
+/// Degenerate fallback: if `visibleFrame` can't fit the disc along an axis,
+/// that axis is centred independently on the visible frame while any fitting
+/// axis continues clamping normally around the cursor.
 public enum RadialPanelFrame {
     /// Tolerance in points when classifying a panel frame as flush against the
     /// top or bottom visible edge. Rasterized panel frames can land a
@@ -1373,15 +1374,6 @@ public enum RadialPanelFrame {
               visibleFrame.maxX.isFinite, visibleFrame.maxY.isFinite else {
             return CGRect(origin: .zero, size: size)
         }
-        if visibleFrame.width < safeDiscSize || visibleFrame.height < safeDiscSize {
-            return CGRect(
-                origin: CGPoint(
-                    x: visibleFrame.midX - safePanelSize / 2,
-                    y: visibleFrame.midY - safePanelSize / 2
-                ),
-                size: size
-            )
-        }
         let safeCursor = (cursor.x.isFinite && cursor.y.isFinite)
             ? cursor
             : CGPoint(x: visibleFrame.midX, y: visibleFrame.midY)
@@ -1390,12 +1382,33 @@ public enum RadialPanelFrame {
         let overhang = (safePanelSize - safeDiscSize) / 2
         let desiredX = safeCursor.x - safePanelSize / 2
         let desiredY = safeCursor.y - safePanelSize / 2
-        let minX = visibleFrame.minX - overhang
-        let maxX = visibleFrame.maxX - safePanelSize + overhang
-        let minY = visibleFrame.minY - overhang
-        let maxY = visibleFrame.maxY - safePanelSize + overhang
-        let clampedX = max(minX, min(desiredX, maxX))
-        let clampedY = max(minY, min(desiredY, maxY))
+
+        let clampedX: CGFloat
+        if visibleFrame.width < safeDiscSize {
+            clampedX = visibleFrame.midX - safePanelSize / 2
+        } else {
+            let minX = visibleFrame.minX - overhang
+            let maxX = visibleFrame.maxX - safePanelSize + overhang
+            if minX.isFinite && maxX.isFinite && minX <= maxX {
+                clampedX = min(maxX, max(minX, desiredX))
+            } else {
+                clampedX = visibleFrame.midX - safePanelSize / 2
+            }
+        }
+
+        let clampedY: CGFloat
+        if visibleFrame.height < safeDiscSize {
+            clampedY = visibleFrame.midY - safePanelSize / 2
+        } else {
+            let minY = visibleFrame.minY - overhang
+            let maxY = visibleFrame.maxY - safePanelSize + overhang
+            if minY.isFinite && maxY.isFinite && minY <= maxY {
+                clampedY = min(maxY, max(minY, desiredY))
+            } else {
+                clampedY = visibleFrame.midY - safePanelSize / 2
+            }
+        }
+
         return CGRect(origin: CGPoint(x: clampedX, y: clampedY), size: size)
     }
 

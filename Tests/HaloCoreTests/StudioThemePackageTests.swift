@@ -1554,4 +1554,115 @@ final class StudioThemePackageTests: XCTestCase {
         XCTAssertEqual(parsed.theme.petals["com.target.Notes"], notesPetal)
         XCTAssertEqual(parsed.theme.petals.count, 2)
     }
+
+    // MARK: - Batch 398 / Wave-184: Fail-closed missing texture asset on export with images
+
+    func testExportWithImagesThrowsMissingAssetWhenTexturePayloadMissing() {
+        var pondTheme = StudioTheme()
+        pondTheme.backdrop = .pond
+        pondTheme.texture = UUID()
+
+        assertThrowsStudioError(
+            .missingAsset,
+            try StudioThemePackage.encodeExportPackage(
+                theme: pondTheme,
+                apps: [],
+                pictureBase64: nil,
+                textureBase64: nil,
+                includeImages: true
+            ),
+            ".pond backdrop with configured texture and nil textureBase64"
+        )
+
+        var imageTheme = StudioTheme()
+        imageTheme.backdrop = .image
+        imageTheme.picture = UUID()
+        imageTheme.texture = UUID()
+        let validPictureB64 = Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02]).base64EncodedString()
+
+        assertThrowsStudioError(
+            .missingAsset,
+            try StudioThemePackage.encodeExportPackage(
+                theme: imageTheme,
+                apps: [],
+                pictureBase64: validPictureB64,
+                textureBase64: nil,
+                includeImages: true
+            ),
+            ".image backdrop with valid pictureBase64, configured texture, and nil textureBase64"
+        )
+    }
+
+    func testExportWithoutImagesSucceedsWhenTextureConfiguredAndBase64Nil() throws {
+        var pondTheme = StudioTheme()
+        pondTheme.backdrop = .pond
+        pondTheme.texture = UUID()
+
+        let pondExport = try StudioThemePackage.encodeExportPackage(
+            theme: pondTheme,
+            apps: [],
+            pictureBase64: nil,
+            textureBase64: nil,
+            includeImages: false
+        )
+        let pondRoot = try jsonObject(pondExport)
+        XCTAssertNil(pondRoot["images"])
+        let parsedPond = try StudioThemePackage.parseImportPackage(pondExport, apps: [])
+        XCTAssertEqual(parsedPond.theme.backdrop, .pond)
+        XCTAssertNil(parsedPond.theme.texture)
+        XCTAssertTrue(parsedPond.rawImages.isEmpty)
+
+        var imageTheme = StudioTheme()
+        imageTheme.backdrop = .image
+        imageTheme.picture = UUID()
+        imageTheme.texture = UUID()
+
+        let imageExport = try StudioThemePackage.encodeExportPackage(
+            theme: imageTheme,
+            apps: [],
+            pictureBase64: nil,
+            textureBase64: nil,
+            includeImages: false
+        )
+        let imageRoot = try jsonObject(imageExport)
+        XCTAssertNil(imageRoot["images"])
+        let parsedImage = try StudioThemePackage.parseImportPackage(imageExport, apps: [])
+        XCTAssertEqual(parsedImage.theme.backdrop, .gradient)
+        XCTAssertNil(parsedImage.theme.picture)
+        XCTAssertNil(parsedImage.theme.texture)
+        XCTAssertTrue(parsedImage.rawImages.isEmpty)
+    }
+
+    func testExportWithImagesAndValidTextureBase64RoundTrips() throws {
+        var theme = StudioTheme()
+        theme.backdrop = .pond
+        theme.texture = UUID()
+        let texBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0A, 0x0B, 0x0C])
+        let texB64 = texBytes.base64EncodedString()
+
+        let exported = try StudioThemePackage.encodeExportPackage(
+            theme: theme,
+            apps: [],
+            pictureBase64: nil,
+            textureBase64: texB64,
+            includeImages: true
+        )
+
+        let root = try jsonObject(exported)
+        let images = try XCTUnwrap(root["images"] as? [String: String])
+        XCTAssertEqual(images, ["texture": texB64])
+
+        let parsed = try StudioThemePackage.parseImportPackage(exported, apps: [])
+        XCTAssertEqual(parsed.theme.backdrop, .pond)
+        XCTAssertNil(parsed.theme.texture)
+        XCTAssertEqual(parsed.rawImages, ["texture": texBytes])
+
+        let restoredTextureID = UUID()
+        let finalized = try StudioThemePackage.finalizeImportedTheme(
+            parsed.theme,
+            pictureID: nil,
+            textureID: restoredTextureID
+        )
+        XCTAssertEqual(finalized.texture, restoredTextureID)
+    }
 }

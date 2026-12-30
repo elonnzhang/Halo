@@ -665,9 +665,10 @@ public struct RadialView: View {
     }
 
     /// Handles pointer release commits on the wheel. Blocks trailing releases
-    /// after dismiss (`.hidden`) and duplicate commits on the already
-    /// committing slot, while preserving the ability to switch to a different
-    /// slot during a cold-launch dwell.
+    /// after dismiss (`.hidden`), duplicate commits on the already committing
+    /// slot, and Action Arc chip/window activations during `.committing`, while
+    /// preserving the ability to switch to a different slot during a cold-launch
+    /// dwell.
     @MainActor
     static func handleGestureEnded(
         on state: HaloState,
@@ -678,6 +679,12 @@ public struct RadialView: View {
         sectorIndex: () -> Int?
     ) {
         guard isInteractive, state.phase != .hidden else { return }
+        let isCommitting: Bool
+        if case .committing = state.phase {
+            isCommitting = true
+        } else {
+            isCommitting = false
+        }
         if !isPracticeMode, let arc = state.activeArc {
             if let chip = arcChipIndex(arc) {
                 guard arc.isChipAvailable(at: chip) else { return }
@@ -685,6 +692,7 @@ public struct RadialView: View {
                 return
             }
             if let winIdx = arcWindowIndex(arc) {
+                guard !isCommitting else { return }
                 let displayed = min(arc.windows.count, WindowSwitcher.maxDisplayedWindows)
                 guard displayed >= 2, (0..<displayed).contains(winIdx) else { return }
                 state.updateArcPointer(chip: nil, windowIndex: winIdx, pointerMoved: true)
@@ -692,7 +700,12 @@ public struct RadialView: View {
                 return
             }
             // A stale chip hover or window focus must not hijack a slot commit.
-            clearStaleArcSelectionForSlotCommit(on: state)
+            // During `.committing`, deadzone / same-slot releases are no-ops and
+            // must leave arc state untouched; redirecting to a different slot
+            // clears stale arc selection inside `handleSlotActivate`.
+            if !isCommitting {
+                clearStaleArcSelectionForSlotCommit(on: state)
+            }
         }
         if let i = sectorIndex() {
             handleSlotActivate(slotID: i, on: state, isInteractive: isInteractive)
@@ -700,12 +713,13 @@ public struct RadialView: View {
     }
 
     /// Handles Action Arc chip activation (pointer click or VoiceOver action).
-    /// Inert once the wheel is `.hidden`, the arc has closed, or the chip
-    /// index is out of range.
+    /// Inert once the wheel is `.hidden` or `.committing`, the arc has closed,
+    /// or the chip index is out of range.
     @MainActor
     static func handleSelectArcChip(_ chipIndex: Int, on state: HaloState) {
-        guard state.phase != .hidden,
-              let arc = state.activeArc,
+        guard state.phase != .hidden else { return }
+        if case .committing = state.phase { return }
+        guard let arc = state.activeArc,
               arc.chips.indices.contains(chipIndex),
               arc.isChipAvailable(at: chipIndex)
         else { return }

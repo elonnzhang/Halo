@@ -73,11 +73,11 @@ public final class HoneycombLensModel: ObservableObject {
 
     private var isReflowingCells: Bool = false
     private var isEntryAnimating: Bool = false
-    private var entryStartTime: TimeInterval = 0
-    private let entryDuration: TimeInterval = 0.34
+    private var entryElapsed: TimeInterval = 0
+    internal static let entryDuration: TimeInterval = 0.34
     private var isCommitAnimating: Bool = false
-    private var commitStartTime: TimeInterval = 0
-    private let commitDuration: TimeInterval = 0.22
+    private var commitElapsed: TimeInterval = 0
+    internal static let commitDuration: TimeInterval = 0.22
 
     /// Test hook mirroring `HaloWindow.reduceMotionOverride` and
     /// `StudioBackdropPanel.reduceMotionOverride` so unit tests can exercise
@@ -300,15 +300,17 @@ public final class HoneycombLensModel: ObservableObject {
         let shouldReduce = reduceMotionOverride ?? reduceMotion
         isCommitAnimating = false
         commitProgress = 0
+        commitElapsed = 0
         if shouldReduce {
             isEntryAnimating = false
             entryProgress = 1
+            entryElapsed = 0
             pauseDisplayIfIdle()
             bumpInput()
             return
         }
         entryProgress = 0
-        entryStartTime = now
+        entryElapsed = 0
         isEntryAnimating = true
         wakeDisplay()
         bumpInput()
@@ -319,14 +321,16 @@ public final class HoneycombLensModel: ObservableObject {
         if shouldReduce {
             isEntryAnimating = false
             entryProgress = 1
+            entryElapsed = 0
             isCommitAnimating = false
             commitProgress = 1
+            commitElapsed = 0
             pauseDisplayIfIdle()
             bumpInput()
             return
         }
         commitProgress = 0
-        commitStartTime = now
+        commitElapsed = 0
         isCommitAnimating = true
         wakeDisplay()
         bumpInput()
@@ -777,7 +781,9 @@ public final class HoneycombLensModel: ObservableObject {
         zoom = 1.0
         rawPinchZoom = 1.0
         entryProgress = 1
+        entryElapsed = 0
         commitProgress = 0
+        commitElapsed = 0
         hoverBlend = 0
         lastHoveredID = nil
         zoomBadgePercent = nil
@@ -803,8 +809,10 @@ public final class HoneycombLensModel: ObservableObject {
         isReflowingCells = false
         if isEntryAnimating { entryProgress = 1 }
         isEntryAnimating = false
+        entryElapsed = 0
         if isCommitAnimating { commitProgress = 0 }
         isCommitAnimating = false
+        commitElapsed = 0
         cancelPanMotion()
         zoomTarget = nil
         zoomVelocity = 0
@@ -1034,24 +1042,28 @@ public final class HoneycombLensModel: ObservableObject {
 
         // 5. Entry radial bloom
         if isEntryAnimating {
-            let elapsed = now - entryStartTime
-            let raw = CGFloat(min(max(elapsed / entryDuration, 0), 1))
-            entryProgress = raw
+            entryElapsed += Double(dt)
+            let raw = CGFloat(min(max(entryElapsed / Self.entryDuration, 0), 1))
             if raw >= 1 {
+                entryProgress = 1
+                entryElapsed = Self.entryDuration
                 isEntryAnimating = false
             } else {
+                entryProgress = raw
                 active = true
             }
         }
 
         // 6. Commit zoom-to-launch scatter
         if isCommitAnimating {
-            let elapsed = now - commitStartTime
-            let raw = CGFloat(min(max(elapsed / commitDuration, 0), 1))
-            commitProgress = raw
+            commitElapsed += Double(dt)
+            let raw = CGFloat(min(max(commitElapsed / Self.commitDuration, 0), 1))
             if raw >= 1 {
+                commitProgress = 1
+                commitElapsed = Self.commitDuration
                 isCommitAnimating = false
             } else {
+                commitProgress = raw
                 active = true
             }
         }
@@ -1121,10 +1133,12 @@ public final class HoneycombLensModel: ObservableObject {
             entryProgress = 1
             isEntryAnimating = false
         }
+        entryElapsed = 0
         if isCommitAnimating {
             commitProgress = 1
             isCommitAnimating = false
         }
+        commitElapsed = 0
         hoverBlend = desiredHoverBlend
         if hoverBlend == 0 { lastHoveredID = nil }
         notePanOverscrollIfNeeded()

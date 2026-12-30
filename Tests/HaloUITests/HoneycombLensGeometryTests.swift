@@ -3472,4 +3472,142 @@ final class HoneycombLensGeometryTests: XCTestCase {
             lens.stop()
         }
     }
+
+    // MARK: - Batch 398 / Wave-184: Deterministic clamped-dt timers for entry bloom & commit scatter
+
+    func testEntryAndCommitAnimationsAdvanceDeterministicallyWithClampedDt() {
+        let ids = (0..<12).map { "app.\($0)" }
+        let maxStepDt: CGFloat = 1.0 / 24.0
+
+        // 1. Entry bloom: exact progression without sleeping, hitch clamping, settlement, and zero @Published writes.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            lens.sync(ids: ids, metrics: m)
+
+            lens.startEntryBloom(reduceMotion: false)
+            XCTAssertEqual(lens.entryProgress, 0, accuracy: 0.0001)
+            XCTAssertTrue(lens.hasActiveAnimation)
+
+            var publishedWrites = 0
+            let cancellable = lens.objectWillChange.sink { _ in
+                publishedWrites += 1
+            }
+
+            // 2 × 0.017s = 0.034s -> exact 0.1 of 0.34s entryDuration.
+            XCTAssertTrue(lens.advance(dt: 0.017))
+            XCTAssertEqual(lens.entryProgress, 0.05, accuracy: 0.0001)
+            XCTAssertTrue(lens.advance(dt: 0.017))
+            XCTAssertEqual(lens.entryProgress, 0.10, accuracy: 0.0001)
+
+            // Huge 1.0s hitch must clamp to maxStepDt (1/24 s) instead of jumping to 1.0.
+            XCTAssertTrue(lens.advance(dt: 1.0))
+            let expectedAfterHitch = (0.034 + Double(maxStepDt)) / HoneycombLensModel.entryDuration
+            XCTAssertLessThan(lens.entryProgress, 1.0)
+            XCTAssertEqual(Double(lens.entryProgress), expectedAfterHitch, accuracy: 0.0001)
+
+            // Subsequent clamped steps settle cleanly to 1.0 with hasActiveAnimation == false.
+            var steps = 0
+            while lens.hasActiveAnimation && steps < 20 {
+                _ = lens.advance(dt: maxStepDt)
+                steps += 1
+            }
+            XCTAssertEqual(lens.entryProgress, 1.0, accuracy: 0.0001)
+            XCTAssertFalse(lens.hasActiveAnimation)
+            XCTAssertEqual(publishedWrites, 0, "advance(dt:) must perform zero @Published writes during entry bloom")
+            cancellable.cancel()
+
+            // Verify stop() and reset() clear virtual entry timer cleanly so a restarted bloom starts at 0.
+            lens.startEntryBloom(reduceMotion: false)
+            _ = lens.advance(dt: maxStepDt)
+            XCTAssertGreaterThan(lens.entryProgress, 0)
+            lens.stop()
+            XCTAssertEqual(lens.entryProgress, 1.0, accuracy: 0.0001)
+            XCTAssertFalse(lens.hasActiveAnimation)
+
+            lens.startEntryBloom(reduceMotion: false)
+            XCTAssertTrue(lens.advance(dt: 0.017))
+            XCTAssertEqual(lens.entryProgress, 0.05, accuracy: 0.0001)
+            lens.reset()
+            XCTAssertEqual(lens.entryProgress, 1.0, accuracy: 0.0001)
+            XCTAssertFalse(lens.hasActiveAnimation)
+
+            lens.sync(ids: ids, metrics: m)
+            lens.startEntryBloom(reduceMotion: false)
+            XCTAssertTrue(lens.advance(dt: 0.017))
+            XCTAssertEqual(lens.entryProgress, 0.05, accuracy: 0.0001)
+            lens.stop()
+        }
+
+        // 2. Commit scatter: deterministic 0.22s progression, 1.0s hitch clamping, completion, stop/reset, and zero @Published writes.
+        do {
+            let state = GridState()
+            let lens = state.lens
+            lens.reduceMotionOverride = false
+            lens.sync(ids: ids, metrics: m)
+
+            lens.startCommitAnimation(reduceMotion: false)
+            XCTAssertEqual(lens.commitProgress, 0, accuracy: 0.0001)
+            XCTAssertTrue(lens.hasActiveAnimation)
+
+            var publishedWrites = 0
+            let cancellable = lens.objectWillChange.sink { _ in
+                publishedWrites += 1
+            }
+
+            // Single-frame 1.0s hitch must clamp to maxStepDt (1/24 s), staying < 1.0.
+            XCTAssertTrue(lens.advance(dt: 1.0))
+            let expectedFirst = Double(maxStepDt) / HoneycombLensModel.commitDuration
+            XCTAssertLessThan(lens.commitProgress, 1.0)
+            XCTAssertEqual(Double(lens.commitProgress), expectedFirst, accuracy: 0.0001)
+
+            // Exact deterministic delta accumulation on subsequent steps.
+            XCTAssertTrue(lens.advance(dt: 0.022))
+            let expectedSecond = (Double(maxStepDt) + 0.022) / HoneycombLensModel.commitDuration
+            XCTAssertEqual(Double(lens.commitProgress), expectedSecond, accuracy: 0.0001)
+
+            // Non-positive and non-finite dt must not mutate commitProgress.
+            let beforeBadDt = lens.commitProgress
+            XCTAssertTrue(lens.advance(dt: 0))
+            XCTAssertTrue(lens.advance(dt: -0.1))
+            XCTAssertTrue(lens.advance(dt: .nan))
+            XCTAssertTrue(lens.advance(dt: .infinity))
+            XCTAssertEqual(lens.commitProgress, beforeBadDt, accuracy: 0.0001)
+
+            // Step to completion at 1.0.
+            var steps = 0
+            while lens.hasActiveAnimation && steps < 20 {
+                _ = lens.advance(dt: maxStepDt)
+                steps += 1
+            }
+            XCTAssertEqual(lens.commitProgress, 1.0, accuracy: 0.0001)
+            XCTAssertFalse(lens.hasActiveAnimation)
+            XCTAssertEqual(publishedWrites, 0, "advance(dt:) must perform zero @Published writes during commit scatter")
+            cancellable.cancel()
+
+            // stop() mid-commit resets progress and elapsed timer cleanly.
+            lens.startCommitAnimation(reduceMotion: false)
+            _ = lens.advance(dt: maxStepDt)
+            XCTAssertGreaterThan(lens.commitProgress, 0)
+            lens.stop()
+            XCTAssertEqual(lens.commitProgress, 0, accuracy: 0.0001)
+            XCTAssertFalse(lens.hasActiveAnimation)
+
+            lens.startCommitAnimation(reduceMotion: false)
+            XCTAssertTrue(lens.advance(dt: 0.022))
+            XCTAssertEqual(lens.commitProgress, 0.10, accuracy: 0.0001)
+
+            // reset() mid-commit also clears progress and elapsed timer cleanly.
+            lens.reset()
+            XCTAssertEqual(lens.commitProgress, 0, accuracy: 0.0001)
+            XCTAssertFalse(lens.hasActiveAnimation)
+
+            lens.sync(ids: ids, metrics: m)
+            lens.startCommitAnimation(reduceMotion: false)
+            XCTAssertTrue(lens.advance(dt: 0.022))
+            XCTAssertEqual(lens.commitProgress, 0.10, accuracy: 0.0001)
+            lens.stop()
+        }
+    }
 }

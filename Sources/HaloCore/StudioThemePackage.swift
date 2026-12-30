@@ -189,7 +189,11 @@ public enum StudioThemePackage {
                 guard !pictureBase64.isEmpty else { throw StudioError.invalidImage }
                 images["picture"] = pictureBase64
             }
-            if let textureBase64 {
+            if valid.texture != nil {
+                guard let textureBase64 else { throw StudioError.missingAsset }
+                guard !textureBase64.isEmpty else { throw StudioError.invalidImage }
+                images["texture"] = textureBase64
+            } else if let textureBase64 {
                 guard !textureBase64.isEmpty else { throw StudioError.invalidImage }
                 images["texture"] = textureBase64
             }

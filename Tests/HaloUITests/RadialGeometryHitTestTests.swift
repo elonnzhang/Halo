@@ -931,6 +931,68 @@ final class RadialGeometryHitTestTests: XCTestCase {
         }
     }
 
+    func test_panelFrame_singleAxisOverflow_centersOnlyOverflowingAxisAndPreservesCursorOnFittingAxis() {
+        let discSize: CGFloat = 570
+        let panelSize: CGFloat = 990
+
+        // 1. Short-wide viewport (height 500 < discSize 570; width 1280 fits).
+        let shortWide = CGRect(x: 0, y: 40, width: 1280, height: 500)
+        let shortInteriorCursor = CGPoint(x: 420, y: 180)
+        let shortInterior = RadialPanelFrame.frame(
+            forCursor: shortInteriorCursor,
+            in: shortWide,
+            panelSize: panelSize,
+            discSize: discSize
+        )
+        XCTAssertEqual(shortInterior.midX, shortInteriorCursor.x, accuracy: 0.01)
+        XCTAssertEqual(shortInterior.midY, shortWide.midY, accuracy: 0.01)
+        XCTAssertEqual(shortInterior.size, CGSize(width: panelSize, height: panelSize))
+
+        let shortRightEdgeCursor = CGPoint(x: shortWide.maxX - 10, y: 180)
+        let shortRightEdge = RadialPanelFrame.frame(
+            forCursor: shortRightEdgeCursor,
+            in: shortWide,
+            panelSize: panelSize,
+            discSize: discSize
+        )
+        XCTAssertEqual(shortRightEdge.midX + discSize / 2, shortWide.maxX, accuracy: 0.01)
+        XCTAssertEqual(shortRightEdge.midY, shortWide.midY, accuracy: 0.01)
+
+        // 2. Narrow-tall portrait viewport (width 500 < discSize 570; height 1280 fits).
+        let narrowTall = CGRect(x: 100, y: 0, width: 500, height: 1280)
+        let portraitInteriorCursor = CGPoint(x: 220, y: 440)
+        let portraitInterior = RadialPanelFrame.frame(
+            forCursor: portraitInteriorCursor,
+            in: narrowTall,
+            panelSize: panelSize,
+            discSize: discSize
+        )
+        XCTAssertEqual(portraitInterior.midX, narrowTall.midX, accuracy: 0.01)
+        XCTAssertEqual(portraitInterior.midY, portraitInteriorCursor.y, accuracy: 0.01)
+        XCTAssertEqual(portraitInterior.size, CGSize(width: panelSize, height: panelSize))
+
+        let portraitTopEdgeCursor = CGPoint(x: 220, y: narrowTall.maxY - 10)
+        let portraitTopEdge = RadialPanelFrame.frame(
+            forCursor: portraitTopEdgeCursor,
+            in: narrowTall,
+            panelSize: panelSize,
+            discSize: discSize
+        )
+        XCTAssertEqual(portraitTopEdge.midX, narrowTall.midX, accuracy: 0.01)
+        XCTAssertEqual(portraitTopEdge.midY + discSize / 2, narrowTall.maxY, accuracy: 0.01)
+
+        // 3. Both axes too small (400×400 < discSize 570): centers both X and Y.
+        let tiny = CGRect(x: 50, y: 60, width: 400, height: 400)
+        let tinyFrame = RadialPanelFrame.frame(
+            forCursor: CGPoint(x: 80, y: 430),
+            in: tiny,
+            panelSize: panelSize,
+            discSize: discSize
+        )
+        XCTAssertEqual(tinyFrame.midX, tiny.midX, accuracy: 0.01)
+        XCTAssertEqual(tinyFrame.midY, tiny.midY, accuracy: 0.01)
+    }
+
     func test_isInProfileStripCorridor_nonFiniteInputs_returnFalse() {
         let visibleOuter: CGFloat = 185
         for anchor in [SummonEdgeAnchor.none, .top, .bottom] {

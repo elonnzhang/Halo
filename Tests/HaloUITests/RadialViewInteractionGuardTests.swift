@@ -356,6 +356,121 @@ final class RadialViewInteractionGuardTests: XCTestCase {
         XCTAssertEqual(commitCount, 2)
     }
 
+    func test_selectArcChip_isNoOpWhenCommitting() {
+        let state = makeState(phase: .hovering(2))
+        var commitCount = 0
+        state.onCommit = { commitCount += 1 }
+        state.showArc(makeArc(slot: 2))
+        XCTAssertNotNil(state.activeArc)
+        state.phase = .committing(2)
+
+        // Preserves keyboard window focus without setting chip hover or committing.
+        state.arcSelectedWindowIndex = 1
+        RadialView.handleSelectArcChip(2, on: state)
+        XCTAssertEqual(state.phase, .committing(2))
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 1)
+        XCTAssertEqual(commitCount, 0)
+
+        // Preserves existing chip hover without switching chips or committing.
+        state.arcHoverChip = 0
+        RadialView.handleSelectArcChip(2, on: state)
+        XCTAssertEqual(state.phase, .committing(2))
+        XCTAssertEqual(state.arcHoverChip, 0)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertEqual(commitCount, 0)
+    }
+
+    func test_gestureEnded_arcChipAndWindow_blockedWhenCommitting_andDifferentSlotRedirectPreserved() {
+        let state = makeState(slotCount: 8, phase: .hovering(2))
+        var commitCount = 0
+        var selectedWindows: [(Int, String)] = []
+        state.onCommit = { commitCount += 1 }
+        state.onSelectArcWindow = { id, bundleID in selectedWindows.append((id, bundleID)) }
+
+        var arc = makeArc(slot: 2)
+        arc.windows = [
+            AppWindowSummary(id: 101, title: "Window One", isMinimized: false),
+            AppWindowSummary(id: 202, title: "Window Two", isMinimized: false),
+        ]
+        state.showArc(arc)
+        XCTAssertNotNil(state.activeArc)
+        state.phase = .committing(2)
+        state.arcSelectedWindowIndex = 0
+
+        // 1. Chip release during `.committing` is a no-op and preserves arc selection.
+        RadialView.handleGestureEnded(
+            on: state,
+            arcChipIndex: { _ in 1 },
+            arcWindowIndex: { _ in nil },
+            sectorIndex: { 5 }
+        )
+        XCTAssertEqual(state.phase, .committing(2))
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertEqual(commitCount, 0)
+        XCTAssertTrue(selectedWindows.isEmpty)
+
+        // 2. Window capsule release during `.committing` is a no-op and does not invoke onSelectArcWindow.
+        RadialView.handleGestureEnded(
+            on: state,
+            arcChipIndex: { _ in nil },
+            arcWindowIndex: { _ in 1 },
+            sectorIndex: { 5 }
+        )
+        XCTAssertEqual(state.phase, .committing(2))
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertEqual(commitCount, 0)
+        XCTAssertTrue(selectedWindows.isEmpty)
+
+        // 3. Deadzone release during `.committing` is a no-op and leaves stale arc selection untouched.
+        RadialView.handleGestureEnded(
+            on: state,
+            arcChipIndex: { _ in nil },
+            arcWindowIndex: { _ in nil },
+            sectorIndex: { nil }
+        )
+        XCTAssertEqual(state.phase, .committing(2))
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertEqual(commitCount, 0)
+        XCTAssertTrue(selectedWindows.isEmpty)
+
+        // 4. Same-slot release during `.committing` is a no-op and leaves stale arc selection untouched.
+        RadialView.handleGestureEnded(
+            on: state,
+            arcChipIndex: { _ in nil },
+            arcWindowIndex: { _ in nil },
+            sectorIndex: { 2 }
+        )
+        XCTAssertEqual(state.phase, .committing(2))
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertEqual(state.arcSelectedWindowIndex, 0)
+        XCTAssertEqual(commitCount, 0)
+        XCTAssertTrue(selectedWindows.isEmpty)
+
+        // 5. Different-slot redirect during `.committing` clears stale arc selection and commits.
+        RadialView.handleGestureEnded(
+            on: state,
+            arcChipIndex: { _ in nil },
+            arcWindowIndex: { _ in nil },
+            sectorIndex: { 5 }
+        )
+        XCTAssertEqual(state.phase, .previewing(5))
+        XCTAssertNil(state.arcHoverChip)
+        XCTAssertNil(state.arcHoverWindowIndex)
+        XCTAssertNil(state.arcSelectedWindowIndex)
+        XCTAssertEqual(commitCount, 1)
+        XCTAssertTrue(selectedWindows.isEmpty)
+    }
+
     func test_embeddedHoverChanged_blocksStationaryAndSubThreshold_reclaimsOnRealMovement() {
         let state = makeState(slotCount: 8, phase: .idle)
         var gate = PointerReclaimGate()
