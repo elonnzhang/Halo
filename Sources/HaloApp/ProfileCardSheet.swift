@@ -1798,7 +1798,7 @@ struct ProfileCardCanvas: View {
             HStack(spacing: 12) {
                 Image(systemName: emptyLegendSymbol)
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(palette.accent)
+                    .foregroundStyle(palette.badgeIconAccent)
                 Text(emptyLegendMessage)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(palette.secondaryText)
@@ -1900,10 +1900,9 @@ struct ProfileCardCanvas: View {
     }
 
     private func slotDotColor(for slot: ProfileCardSlot) -> Color {
-        if let color = slot.identityColor, color.chroma > 0.01 {
-            return color.swiftUIColor
-        }
-        return palette.neutralDot
+        CardPalette.color(
+            ProfileCardPaletteTokens.slotDotColor(for: slot.identityColor, theme: theme)
+        )
     }
 
     private var footerMark: some View {
@@ -1913,10 +1912,10 @@ struct ProfileCardCanvas: View {
                     .strokeBorder(
                         AngularGradient(
                             colors: [
-                                palette.accent,
-                                palette.accent.opacity(0.45),
+                                palette.badgeIconAccent,
+                                palette.badgeIconAccent.opacity(0.45),
                                 palette.primaryText.opacity(0.45),
-                                palette.accent,
+                                palette.badgeIconAccent,
                             ],
                             center: .center
                         ),
@@ -1924,7 +1923,7 @@ struct ProfileCardCanvas: View {
                     )
                     .frame(width: 18, height: 18)
                 Circle()
-                    .fill(palette.accent.opacity(0.85))
+                    .fill(palette.badgeIconAccent.opacity(0.85))
                     .frame(width: 4.5, height: 4.5)
             }
 
@@ -2251,9 +2250,9 @@ struct ProfileCardCanvas: View {
                     .tracking(-0.3)
                     .foregroundStyle(palette.primaryText)
                 Circle()
-                    .fill(palette.accent)
+                    .fill(palette.badgeIconAccent)
                     .frame(width: 6 * hubScale, height: 6 * hubScale)
-                    .shadow(color: palette.accent.opacity(0.7), radius: 4)
+                    .shadow(color: palette.badgeIconAccent.opacity(0.7), radius: 4)
             }
         }
         .frame(width: hubDiameter, height: hubDiameter)
@@ -2429,7 +2428,7 @@ private struct CardPalette {
     }
 
     var neutralDot: Color {
-        isDark ? Color.white.opacity(0.45) : Color.black.opacity(0.30)
+        Self.color(tokens.neutralDot)
     }
 
     var wheelDiscGradient: [Color] {

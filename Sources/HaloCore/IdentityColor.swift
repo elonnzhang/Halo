@@ -187,21 +187,31 @@ public struct IdentityConflictResolver {
 
         // Hue-collision push: when two extracted colours land within
         // `conflictThreshold` of each other, the lower-frequency slot's hue is
-        // nudged by one `pushAmount`. Capped at one push per pass to prevent
-        // the cascading "green icon → pink" regression covered by
+        // nudged away from the conflicting higher-frequency neighbour by one
+        // `pushAmount` along the shortest circular direction. `lockedOrder`
+        // preserves `usageOrder` iteration so multi-neighbour ties are
+        // deterministic. Capped at one push per pass to prevent the cascading
+        // "green icon → pink" regression covered by
         // `test_resolver_pushIsCappedAtOnePerPass…`.
         //
         // Neutral (chroma 0) slots have no hue identity, so they don't push
         // and aren't pushed against.
         var locked: Set<Int> = []
+        var lockedOrder: [Int] = []
         for slot in usageOrder {
             guard resolved.indices.contains(slot), !locked.contains(slot) else { continue }
-            defer { locked.insert(slot) }
+            defer {
+                if locked.insert(slot).inserted {
+                    lockedOrder.append(slot)
+                }
+            }
             guard resolved[slot].chroma > 0 else { continue }
-            for previous in locked where resolved[previous].chroma > 0 {
+            for previous in lockedOrder where resolved[previous].chroma > 0 {
                 let d = IdentityColor.hueDistance(resolved[slot].hue, resolved[previous].hue)
                 if d < conflictThreshold {
-                    let pushedHue = resolved[slot].hue + pushAmount
+                    let delta = IdentityColor.wrapHue(resolved[slot].hue - resolved[previous].hue)
+                    let signedPush = (delta == 0 || delta <= 180.0) ? pushAmount : -pushAmount
+                    let pushedHue = IdentityColor.wrapHue(resolved[slot].hue + signedPush)
                     resolved[slot] = IdentityColor(
                         lightness: resolved[slot].lightness,
                         chroma: resolved[slot].chroma,

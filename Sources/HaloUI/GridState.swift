@@ -888,10 +888,12 @@ public final class GridState: ObservableObject {
 
         // Tier 4: contiguous substring in app name
         if let range = lowerName.range(of: q) {
-            let offset = lowerName.distance(from: lowerName.startIndex, to: range.lowerBound)
             let foldedName = foldedCharacters(from: name)
-            let boundaryOffset = firstContiguousMatchOffset(of: Array(q), in: foldedName) ?? offset
-            let wordStartBonus = isWordBoundary(in: foldedName, atOffset: boundaryOffset) ? 80 : 0
+            if let bestScore = bestContiguousMatchScore(of: Array(q), in: foldedName) {
+                return bestScore
+            }
+            let offset = lowerName.distance(from: lowerName.startIndex, to: range.lowerBound)
+            let wordStartBonus = isWordBoundary(in: foldedName, atOffset: offset) ? 80 : 0
             return 640 + wordStartBonus - min(offset, 30) * 4
         }
 
@@ -1012,9 +1014,10 @@ public final class GridState: ObservableObject {
         return foldedChars[offset].isWordBoundary
     }
 
-    /// Linear-time O(N + M) KMP search so very long names and repetitive
-    /// queries stay fast and deterministic.
-    nonisolated private static func firstContiguousMatchOffset(
+    /// Linear-time O(N + M) KMP scan over all contiguous occurrences of `needle`
+    /// in `foldedChars`, returning the highest Tier 4 score (`[520, 720]`) so a
+    /// later word-boundary occurrence beats an earlier mid-word substring.
+    nonisolated private static func bestContiguousMatchScore(
         of needle: [Character],
         in foldedChars: [FoldedCharacter]
     ) -> Int? {
@@ -1040,12 +1043,21 @@ public final class GridState: ObservableObject {
 
         var hi = 0
         var ni = 0
+        var bestScore: Int?
         while hi < n {
             if foldedChars[hi].char == needle[ni] {
                 hi += 1
                 ni += 1
                 if ni == m {
-                    return hi - m
+                    let start = hi - m
+                    let wordStartBonus = isWordBoundary(in: foldedChars, atOffset: start) ? 80 : 0
+                    let score = 640 + wordStartBonus - min(start, 30) * 4
+                    if let currentBest = bestScore {
+                        if score > currentBest { bestScore = score }
+                    } else {
+                        bestScore = score
+                    }
+                    ni = lps[ni - 1]
                 }
             } else if ni > 0 {
                 ni = lps[ni - 1]
@@ -1053,24 +1065,30 @@ public final class GridState: ObservableObject {
                 hi += 1
             }
         }
-        return nil
+        return bestScore
     }
 
     /// Match `needle` (already folded and whitespace-stripped) as an ordered
     /// subsequence of `haystack`, rewarding consecutive runs, word boundaries,
-    /// and tight spans.
+    /// and tight spans. Runs an O(N) fast existence check first so non-matches
+    /// return `nil` with zero DP allocations, then solves exact O(m × n)
+    /// rolling-row DP for normal names (`m <= 32 && n <= 128`) with an O(N)
+    /// greedy fallback for oversized synthetic strings.
     nonisolated private static func subsequenceScore(needle: String, haystack: String) -> Int? {
         let qChars = Array(needle)
         let foldedHaystack = foldedCharacters(from: haystack)
-        guard !qChars.isEmpty, qChars.count <= foldedHaystack.count else { return nil }
+        let m = qChars.count
+        let n = foldedHaystack.count
+        guard m > 0, m <= n else { return nil }
 
+        // O(N) zero-allocation subsequence existence check + greedy fallback score.
         var qi = 0
         var firstMatch = -1
         var lastMatch = -1
         var bonus = 0
 
-        for hi in foldedHaystack.indices {
-            guard qi < qChars.count else { break }
+        for hi in 0..<n {
+            guard qi < m else { break }
             if foldedHaystack[hi].char == qChars[qi] {
                 if firstMatch == -1 { firstMatch = hi }
                 if lastMatch == hi - 1 {
@@ -1086,12 +1104,80 @@ public final class GridState: ObservableObject {
             }
         }
 
-        guard qi == qChars.count, firstMatch >= 0 else { return nil }
-        let span = lastMatch - firstMatch + 1
-        let gaps = max(0, span - qChars.count)
+        guard qi == m, firstMatch >= 0 else { return nil }
+
         // Tier 4's floor is 640 - 30 * 4 = 520, so cap Tier 5 (340 + subScore)
         // strictly below 520 (`340 + 179 = 519`).
-        return min(179, max(1, bonus - gaps * 6 - firstMatch * 2))
+        if m > 32 || n > 128 {
+            let span = lastMatch - firstMatch + 1
+            let gaps = max(0, span - m)
+            return min(179, max(1, bonus - gaps * 6 - firstMatch * 2))
+        }
+
+        // Exact O(m × n) rolling 2-row DP maximizing:
+        //   sum(posBonus[j_k]) + 24 * consecutiveCount - 6 * totalGaps - 2 * j_0
+        let unreachable = Int.min
+        var prev = Array(repeating: unreachable, count: n)
+        var curr = Array(repeating: unreachable, count: n)
+
+        let firstChar = qChars[0]
+        for j in 0..<(n - m + 1) {
+            if foldedHaystack[j].char == firstChar {
+                let posBonus = j == 0 ? 20 : (foldedHaystack[j].isWordBoundary ? 28 : 0)
+                prev[j] = posBonus - j * 2
+            }
+        }
+
+        if m > 1 {
+            for k in 1..<m {
+                let target = qChars[k]
+                let minJ = k
+                let maxJ = n - (m - k)
+                var bestGapTerm = unreachable
+
+                for idx in 0..<n {
+                    curr[idx] = unreachable
+                }
+
+                for j in minJ...maxJ {
+                    if j >= 2 {
+                        let p = j - 2
+                        if prev[p] != unreachable {
+                            let candidate = prev[p] + p * 6
+                            if candidate > bestGapTerm {
+                                bestGapTerm = candidate
+                            }
+                        }
+                    }
+
+                    guard foldedHaystack[j].char == target else { continue }
+                    let posBonus = foldedHaystack[j].isWordBoundary ? 28 : 0
+                    var best = unreachable
+
+                    if prev[j - 1] != unreachable {
+                        best = prev[j - 1] + 24 + posBonus
+                    }
+                    if bestGapTerm != unreachable {
+                        let gapScore = bestGapTerm - (j - 1) * 6 + posBonus
+                        if gapScore > best {
+                            best = gapScore
+                        }
+                    }
+                    curr[j] = best
+                }
+
+                swap(&prev, &curr)
+            }
+        }
+
+        var rawBest = unreachable
+        for j in (m - 1)..<n {
+            if prev[j] > rawBest {
+                rawBest = prev[j]
+            }
+        }
+        guard rawBest != unreachable else { return nil }
+        return min(179, max(1, rawBest))
     }
 
     private func invalidateFilteredAppsCache() {

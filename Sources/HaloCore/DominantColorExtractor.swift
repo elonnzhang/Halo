@@ -11,8 +11,9 @@ import CoreImage
 /// near-greyscale (chroma < 0.04) and near-extreme-lightness pixels (so the
 /// white background of icons like Codex doesn't drown out the brand element),
 /// then accumulate weight = chroma × alpha into the pixel's hue bin together
-/// with the running RGB sum. The winning bin's weighted average RGB is what we
-/// return.
+/// with the running RGB sum. The strongest circular adjacent 2-bin window
+/// (30° span) wins so gradients straddling a 15° bin edge or the 360°/0° seam
+/// aren't split, and its weighted average RGB is what we return.
 ///
 /// Why a histogram instead of CIKMeans: K-means with k=3 collapses small but
 /// chromatic elements into the dominant cluster. For icons with a white
@@ -143,7 +144,7 @@ public struct DominantColorExtractor {
         }
     }
 
-    private func extract(
+    func extract(
         fromRGBA8Bytes ptr: UnsafePointer<UInt8>,
         byteCount: Int,
         width: Int,
@@ -192,15 +193,36 @@ public struct DominantColorExtractor {
             }
         }
 
-        guard let best = weight.indices.max(by: { weight[$0] < weight[$1] }),
-              weight[best] > 0
-        else { return nil }
+        var bestA = -1
+        var bestB = -1
+        var bestWeight = 0.0
+        var bestPrimaryWeight = 0.0
 
-        let total = weight[best]
+        for b in 0..<binCount {
+            let next = (b + 1) % binCount
+            let wb = weight[b]
+            let wn = weight[next]
+            let pairWeight = wb + wn
+            guard pairWeight > 0 else { continue }
+            let primaryWeight = max(wb, wn)
+            if bestA < 0
+                || pairWeight > bestWeight
+                || (pairWeight == bestWeight && (primaryWeight > bestPrimaryWeight
+                    || (primaryWeight == bestPrimaryWeight && wb > weight[bestA])))
+            {
+                bestA = b
+                bestB = next
+                bestWeight = pairWeight
+                bestPrimaryWeight = primaryWeight
+            }
+        }
+
+        guard bestA >= 0, bestWeight > 0 else { return nil }
+
         return IdentityColor.fromSRGB(
-            r: sumR[best] / total,
-            g: sumG[best] / total,
-            b: sumB[best] / total
+            r: (sumR[bestA] + sumR[bestB]) / bestWeight,
+            g: (sumG[bestA] + sumG[bestB]) / bestWeight,
+            b: (sumB[bestA] + sumB[bestB]) / bestWeight
         )
     }
 }

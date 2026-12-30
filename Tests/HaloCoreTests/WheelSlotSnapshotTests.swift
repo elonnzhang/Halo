@@ -157,7 +157,7 @@ final class WheelSlotSnapshotTests: XCTestCase {
         // Slot 0: pinned rarely-used app ("com.pinned.low", not in top-N) with blue hue 210°.
         // Slot 1: usage-filled high-frequency app ("com.freq.high", rank 0) with near-identical blue hue 212°.
         // Slot 2: pinned app ("com.pinned.override") whose extracted color is red (10°),
-        //         but user manually overrode it to green (130°).
+        //         but user manually overrode it to yellow-green (100°), clear of Slot 0's pushed 174° (74° >= 54°).
         let records = [
             record("com.freq.high", name: "HighFreq", activations: 100, minutesAgo: 1),
         ]
@@ -166,7 +166,7 @@ final class WheelSlotSnapshotTests: XCTestCase {
             "com.freq.high": color(hue: 212),
             "com.pinned.override": color(hue: 10),
         ]
-        let manualOverride = color(hue: 130, chroma: 0.18, lightness: 0.66)
+        let manualOverride = color(hue: 100, chroma: 0.18, lightness: 0.66)
 
         let snapshot = WheelSlotResolver.resolve(
             slotCount: 4,
@@ -179,19 +179,20 @@ final class WheelSlotSnapshotTests: XCTestCase {
         )
 
         // Slot 1 (high frequency, rank 0) MUST keep its original hue (212°),
-        // while slot 0 (pinned but unranked) gets pushed by 360/4 * 0.4 = 36° → 246°!
+        // while slot 0 (pinned but unranked, 210° CCW of 212°) gets pushed away
+        // by 360/4 * 0.4 = 36° → 174°!
         XCTAssertEqual(snapshot.slots[1].identityColor.hue, 212, accuracy: 0.001)
-        XCTAssertEqual(snapshot.slots[0].identityColor.hue, 246, accuracy: 0.001)
+        XCTAssertEqual(snapshot.slots[0].identityColor.hue, 174, accuracy: 0.001)
 
-        // Slot 2 MUST use the manual override (130°), not the extracted red (10°).
-        XCTAssertEqual(snapshot.slots[2].identityColor.hue, 130, accuracy: 0.001)
+        // Slot 2 MUST use the manual override (100°), not the extracted red (10°).
+        XCTAssertEqual(snapshot.slots[2].identityColor.hue, 100, accuracy: 0.001)
         XCTAssertEqual(snapshot.slots[2].identityColor.chroma, 0.18, accuracy: 0.001)
 
         // Practice targets carry the exact resolved hues.
         let targets = snapshot.practiceTargets()
-        XCTAssertEqual(targets[0].color?.hue ?? -1, 246, accuracy: 0.001)
+        XCTAssertEqual(targets[0].color?.hue ?? -1, 174, accuracy: 0.001)
         XCTAssertEqual(targets[1].color?.hue ?? -1, 212, accuracy: 0.001)
-        XCTAssertEqual(targets[2].color?.hue ?? -1, 130, accuracy: 0.001)
+        XCTAssertEqual(targets[2].color?.hue ?? -1, 100, accuracy: 0.001)
         XCTAssertNil(targets[3].color)
     }
 

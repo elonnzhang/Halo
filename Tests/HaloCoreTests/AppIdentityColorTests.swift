@@ -100,7 +100,10 @@ final class AppIdentityColorTests: XCTestCase {
         // Regression: previously a single slot could chain N-1 +pushAmount
         // shifts in one resolve pass, taking a green icon (~145°) all the way
         // to pink (~321°). Cap is one push per pass.
-        let target = IdentityColor(lightness: 0.7, chroma: 0.2, hue: 195)
+        // Target (205°) is clockwise of 200°, so its first push lands at 223°,
+        // right inside the conflict zone of locked neighbours 233° and 212°;
+        // without the single-push `break`, it would keep cascading.
+        let target = IdentityColor(lightness: 0.7, chroma: 0.2, hue: 205)
         let neighbours = stride(from: 200.0, through: 290.0, by: 15.0).map {
             IdentityColor(lightness: 0.7, chroma: 0.2, hue: $0)
         }
@@ -113,9 +116,10 @@ final class AppIdentityColorTests: XCTestCase {
             n: 8
         )
 
-        // Capped: target shifts by at most one pushAmount (18° at N=8).
-        XCTAssertEqual(resolved[7].hue, 213, accuracy: 0.5,
-                       "low-frequency slot should be pushed by exactly one pushAmount, not cascade")
+        // Capped: target (205°) pushes away from 200° by exactly one pushAmount
+        // (18° at N=8) to 223°, stopping instead of cascading against 233°/212°.
+        XCTAssertEqual(resolved[7].hue, 223, accuracy: 0.5,
+                       "low-frequency slot should be pushed away by exactly one pushAmount, not cascade")
     }
 
     func test_resolver_neutralSlotsDoNotParticipateInConflict() {

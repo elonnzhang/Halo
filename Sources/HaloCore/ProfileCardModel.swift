@@ -180,6 +180,7 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
     public let slotNumberText: ProfileCardRGBA
     public let badgeFill: ProfileCardRGBA
     public let badgeText: ProfileCardRGBA
+    public let neutralDot: ProfileCardRGBA
 
     public var backgroundStops: [ProfileCardRGBA] {
         [bgTop, bgMid, bgBottom]
@@ -196,7 +197,8 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
         footerText: ProfileCardRGBA,
         slotNumberText: ProfileCardRGBA,
         badgeFill: ProfileCardRGBA = ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.075),
-        badgeText: ProfileCardRGBA = ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.88)
+        badgeText: ProfileCardRGBA = ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.88),
+        neutralDot: ProfileCardRGBA = ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.45)
     ) {
         self.bgTop = bgTop
         self.bgMid = bgMid
@@ -209,6 +211,7 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
         self.slotNumberText = slotNumberText
         self.badgeFill = badgeFill
         self.badgeText = badgeText
+        self.neutralDot = neutralDot
     }
 
     public static func resolve(for theme: ProfileCardTheme) -> ProfileCardPaletteTokens {
@@ -225,7 +228,8 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
                 footerText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.48),
                 slotNumberText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.56),
                 badgeFill: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.075),
-                badgeText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.88)
+                badgeText: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.88),
+                neutralDot: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.45)
             )
         case .light:
             return ProfileCardPaletteTokens(
@@ -239,9 +243,24 @@ public struct ProfileCardPaletteTokens: Equatable, Sendable {
                 footerText: ProfileCardRGBA(r: 0.36, g: 0.40, b: 0.50, a: 1.0),
                 slotNumberText: ProfileCardRGBA(r: 0.35, g: 0.39, b: 0.49, a: 1.0),
                 badgeFill: ProfileCardRGBA(r: 1.0, g: 1.0, b: 1.0, a: 0.74),
-                badgeText: ProfileCardRGBA(r: 0.16, g: 0.20, b: 0.29, a: 1.0)
+                badgeText: ProfileCardRGBA(r: 0.16, g: 0.20, b: 0.29, a: 1.0),
+                neutralDot: ProfileCardRGBA(r: 0.0, g: 0.0, b: 0.0, a: 0.45)
             )
         }
+    }
+
+    /// Resolves a legend-row slot indicator dot color meeting WCAG non-text AA
+    /// (`>= 3.0:1`) over `legendRowFill` composited on any card background stop.
+    /// Chromatic app identity colors preserve their hue via `readableAccent`;
+    /// neutral or missing colors fall back to `neutralDot`.
+    public static func slotDotColor(
+        for identityColor: IdentityColor?,
+        theme: ProfileCardTheme
+    ) -> ProfileCardRGBA {
+        if let color = identityColor?.sanitized(), color.chroma > 0.01 {
+            return readableAccent(from: color, for: theme)
+        }
+        return resolve(for: theme).neutralDot
     }
 
     /// Resolves a hue-preserving, gamut-mapped accent color for badge icons,
