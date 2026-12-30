@@ -46,14 +46,16 @@ public final class UsageStore: @unchecked Sendable {
     }
 
     /// Normalize a `names` dictionary to trimmed non-empty bundleID keys and
-    /// trimmed non-empty display names, giving canonical (`rawKey == trimmed`)
-    /// keys precedence over whitespace-padded duplicates.
+    /// trimmed non-empty display names (omitting raw bundleID placeholders
+    /// where `value == key`), giving canonical (`rawKey == trimmed`) keys
+    /// precedence over whitespace-padded duplicates.
     private static func normalizedNames(_ names: [String: String]) -> [String: String] {
         var result: [String: String] = [:]
         var hasCanonicalKey: Set<String> = []
         for rawKey in names.keys.sorted() {
             guard let key = normalizedBundleID(rawKey),
-                  let value = names[rawKey].flatMap(normalizedDisplayName)
+                  let value = names[rawKey].flatMap(normalizedDisplayName),
+                  value != key
             else { continue }
             if rawKey == key {
                 result[key] = value
@@ -73,7 +75,8 @@ public final class UsageStore: @unchecked Sendable {
         var bestDate: Date?
         for (app, stamps) in timestamps {
             guard normalizedBundleID(app.bundleID) == bundleID,
-                  let candidateName = normalizedDisplayName(app.name)
+                  let candidateName = normalizedDisplayName(app.name),
+                  candidateName != bundleID
             else { continue }
             let candidateDate = stamps.filter(isFiniteDate).max()
             if let currentName = bestName {
@@ -188,6 +191,9 @@ public final class UsageStore: @unchecked Sendable {
             var blob = loadBlob()
             let now = currentDate()
             let incomingName = Self.normalizedDisplayName(app.name)
+                .flatMap { $0 != bid ? $0 : nil }
+            let priorName = Self.normalizedNames(blob.names)[bid]
+                ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
             if let incomingName {
                 blob.names[bid] = incomingName
             }
@@ -196,9 +202,9 @@ public final class UsageStore: @unchecked Sendable {
             // time but never wrote the filtered view back, so the on-disk
             // representation kept every activation forever.
             blob = pruned(blob, now: now)
-            let existingName = blob.names[bid].flatMap(Self.normalizedDisplayName)
+            let existingName = Self.normalizedNames(blob.names)[bid]
                 ?? Self.bestTimestampDisplayName(for: bid, in: blob.timestamps)
-            let resolvedName = incomingName ?? existingName ?? bid
+            let resolvedName = incomingName ?? existingName ?? priorName ?? bid
             let canonicalApp = AppRef(bundleID: bid, name: resolvedName)
             var stamps = blob.timestamps[canonicalApp] ?? []
             stamps.append(now)
@@ -206,10 +212,10 @@ public final class UsageStore: @unchecked Sendable {
                 stamps.sort()
             }
             blob.timestamps[canonicalApp] = stamps
-            if let incomingName {
-                blob.names[bid] = incomingName
-            } else if blob.names[bid].flatMap(Self.normalizedDisplayName) == nil {
+            if resolvedName != bid {
                 blob.names[bid] = resolvedName
+            } else {
+                blob.names.removeValue(forKey: bid)
             }
             saveBlob(blob)
         }

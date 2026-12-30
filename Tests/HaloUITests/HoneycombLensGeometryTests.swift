@@ -3212,4 +3212,75 @@ final class HoneycombLensGeometryTests: XCTestCase {
             lens.stop()
         }
     }
+
+    // MARK: - Batch 358 / Wave-164: Reduce Motion resetZoom(recenterCamera: false) clamps overscroll
+
+    func test_resetZoom_reduceMotionWithoutRecenter_clampsOverscrolledCameraToBounds() {
+        let ids = (0..<19).map { "app.\($0)" }
+        let state = GridState()
+        let lens = state.lens
+        lens.reduceMotionOverride = true
+        lens.sync(ids: ids, metrics: m)
+        let bounds = HoneycombLensGeometry.bounds(of: lens.cells)
+
+        // 1. Zoom in and scroll past positive bounds, then resetZoom(recenterCamera: false):
+        //    camera clamps onto bounds, overscroll latch clears, and display stays idle.
+        lens.magnify(by: 0.4, phase: .began)
+        lens.magnify(by: 0, phase: .ended)
+        XCTAssertEqual(lens.zoom, 1.4, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, 1.4, accuracy: 0.0001)
+
+        lens.scroll(by: CGSize(width: -3000, height: -2000), phase: .changed)
+        XCTAssertTrue(lens.isPanOverscrolled)
+        let overscrolledAt = lens.at
+        XCTAssertGreaterThan(overscrolledAt.x, bounds.maxX)
+        XCTAssertGreaterThan(overscrolledAt.y, bounds.maxY)
+
+        lens.resetZoom(centeringOn: ids[0], recenterCamera: false)
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.at, HoneycombLensGeometry.clamp(overscrolledAt, to: bounds))
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.isScrollingActive)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        // 2. Also verify overscroll from an active drag past negative bounds clamps cleanly.
+        lens.magnify(by: 0.35, phase: .began)
+        lens.magnify(by: 0, phase: .ended)
+        lens.drag(to: CGPoint(x: 0, y: 0))
+        lens.drag(to: CGPoint(x: 4000, y: 3000))
+        XCTAssertTrue(lens.isDragging)
+        XCTAssertTrue(lens.isPanOverscrolled)
+        let dragOverscrolledAt = lens.at
+        XCTAssertLessThan(dragOverscrolledAt.x, bounds.minX)
+        XCTAssertLessThan(dragOverscrolledAt.y, bounds.minY)
+
+        lens.resetZoom(centeringOn: ids[0], recenterCamera: false)
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.at, HoneycombLensGeometry.clamp(dragOverscrolledAt, to: bounds))
+        XCTAssertFalse(lens.isDragging)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.needsDisplayTick)
+
+        // 3. When `at` is already strictly inside bounds, resetZoom(recenterCamera: false)
+        //    preserves `at` unchanged.
+        lens.centre(on: ids[10])
+        let inBoundsAt = lens.at
+        XCTAssertNotEqual(inBoundsAt, lens.cells[0])
+        XCTAssertEqual(inBoundsAt, HoneycombLensGeometry.clamp(inBoundsAt, to: bounds))
+        XCTAssertFalse(lens.isPanOverscrolled)
+
+        lens.magnify(by: 0.35, phase: .began)
+        lens.magnify(by: 0, phase: .ended)
+        XCTAssertEqual(lens.zoom, 1.35, accuracy: 0.0001)
+
+        lens.resetZoom(centeringOn: ids[0], recenterCamera: false)
+        XCTAssertEqual(lens.zoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.rawPinchZoom, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(lens.at, inBoundsAt)
+        XCTAssertFalse(lens.isPanOverscrolled)
+        XCTAssertFalse(lens.needsDisplayTick)
+        lens.stop()
+    }
 }

@@ -38,7 +38,7 @@ public struct SnapshotProfile: Codable, Equatable, Sendable {
     public let triggerAppCount: Int
     /// Custom Action Arc chips bound to apps this profile pins (wheel + overflow).
     public let customActionCount: Int
-    /// Whether spatial memory mode is enabled on this profile.
+    /// Whether spatial memory mode is active on this profile.
     public let spatialMemoryMode: Bool
 
     private enum CodingKeys: String, CodingKey {
@@ -342,7 +342,7 @@ public struct DebugSessionSnapshot: Codable, Equatable, Sendable {
                 overflowPinCount: normalizedOverflow.count,
                 triggerAppCount: Set(profile.triggerBundleIDs.compactMap(normalizedBundleID)).count,
                 customActionCount: customActionCount,
-                spatialMemoryMode: profile.spatialMemoryMode
+                spatialMemoryMode: profile.isSpatialMemoryActive
             )
         }
 

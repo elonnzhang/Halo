@@ -1054,4 +1054,165 @@ final class UsageStoreTests: XCTestCase {
         XCTAssertEqual(writes.value, 0)
         XCTAssertEqual(defaults.data(forKey: UsageStore.storageKey), firstPayload)
     }
+
+    // MARK: - Wave-164 Batch 357: Pre-prune display name preservation & raw bundleID hygiene
+
+    func test_recordActivation_withBlankNameAfterWindowExpiry_preservesPriorDisplayName() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let t0 = Date(timeIntervalSince1970: 4_000_000)
+        let tExpired = t0.addingTimeInterval(UsageStore.windowSeconds + 86_400)
+        var current = t0
+        let defaults = makeIsolatedDefaults()
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: AppRef(bundleID: "com.apple.Safari", name: "Safari"))
+        store.flush()
+
+        current = tExpired
+        store.recordActivation(of: AppRef(bundleID: "com.apple.Safari", name: "   "))
+        store.flush()
+
+        for records in [store.allRecords(), UsageStore(defaults: defaults, clock: { current }).allRecords()] {
+            XCTAssertEqual(records.count, 1)
+            let rec = try XCTUnwrap(records.first)
+            XCTAssertEqual(rec.app, AppRef(bundleID: "com.apple.Safari", name: "Safari"))
+            XCTAssertEqual(rec.activations, 1)
+            XCTAssertEqual(rec.lastUsed, tExpired)
+        }
+
+        let payload = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let decoded = try JSONDecoder().decode(RawBlob.self, from: payload)
+        XCTAssertEqual(decoded.names, ["com.apple.Safari": "Safari"])
+
+        // Padded dirty key in `blob.names` with expired timestamps also preserves the real name cleanly.
+        let dirtyDefaults = makeIsolatedDefaults()
+        let dirtyBlob = RawBlob(
+            entries: [
+                RawEntry(app: AppRef(bundleID: " com.apple.Safari ", name: "   "), stamps: [t0]),
+            ],
+            names: [
+                " com.apple.Safari ": " Safari ",
+            ]
+        )
+        dirtyDefaults.set(try JSONEncoder().encode(dirtyBlob), forKey: UsageStore.storageKey)
+
+        let dirtyStore = UsageStore(defaults: dirtyDefaults, clock: { tExpired })
+        dirtyStore.recordActivation(of: AppRef(bundleID: "com.apple.Safari", name: " \t\n "))
+        dirtyStore.flush()
+
+        let dirtyRecords = dirtyStore.allRecords()
+        XCTAssertEqual(dirtyRecords.count, 1)
+        XCTAssertEqual(dirtyRecords[0].app, AppRef(bundleID: "com.apple.Safari", name: "Safari"))
+        XCTAssertEqual(dirtyRecords[0].activations, 1)
+        XCTAssertEqual(dirtyRecords[0].lastUsed, tExpired)
+
+        let dirtyPayload = try XCTUnwrap(dirtyDefaults.data(forKey: UsageStore.storageKey))
+        let dirtyDecoded = try JSONDecoder().decode(RawBlob.self, from: dirtyPayload)
+        XCTAssertEqual(dirtyDecoded.names, ["com.apple.Safari": "Safari"])
+
+        // Corrupt raw bundleID in `blob.names` does not shadow a real timestamp display name after expiry.
+        let corruptDefaults = makeIsolatedDefaults()
+        let corruptBlob = RawBlob(
+            entries: [
+                RawEntry(app: AppRef(bundleID: "com.apple.Safari", name: "Safari"), stamps: [t0]),
+            ],
+            names: [
+                "com.apple.Safari": "com.apple.Safari",
+            ]
+        )
+        corruptDefaults.set(try JSONEncoder().encode(corruptBlob), forKey: UsageStore.storageKey)
+
+        let corruptStore = UsageStore(defaults: corruptDefaults, clock: { tExpired })
+        corruptStore.recordActivation(of: AppRef(bundleID: "com.apple.Safari", name: ""))
+        corruptStore.flush()
+
+        let corruptRecords = corruptStore.allRecords()
+        XCTAssertEqual(corruptRecords.count, 1)
+        XCTAssertEqual(corruptRecords[0].app, AppRef(bundleID: "com.apple.Safari", name: "Safari"))
+        let corruptPayload = try XCTUnwrap(corruptDefaults.data(forKey: UsageStore.storageKey))
+        let corruptDecoded = try JSONDecoder().decode(RawBlob.self, from: corruptPayload)
+        XCTAssertEqual(corruptDecoded.names, ["com.apple.Safari": "Safari"])
+    }
+
+    func test_recordActivation_withBlankNameAndNoPriorName_doesNotPersistRawBundleIDInNamesMap() throws {
+        struct RawEntry: Codable {
+            let app: AppRef
+            let stamps: [Date]
+        }
+        struct RawBlob: Codable {
+            let entries: [RawEntry]
+            let names: [String: String]
+        }
+
+        let t0 = Date(timeIntervalSince1970: 5_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        var current = t0
+        let bid = "com.example.brandnew"
+        let defaults = makeIsolatedDefaults()
+
+        let store = UsageStore(defaults: defaults, clock: { current })
+        store.recordActivation(of: AppRef(bundleID: " \(bid) ", name: "   "))
+        store.flush()
+
+        let initialPayload = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let initialDecoded = try JSONDecoder().decode(RawBlob.self, from: initialPayload)
+        XCTAssertNil(initialDecoded.names[bid], "blank-name activation must not persist raw bundleID in names map")
+        XCTAssertTrue(initialDecoded.names.isEmpty)
+        XCTAssertEqual(store.allRecords().first?.app, AppRef(bundleID: bid, name: bid))
+
+        // Merging persisted `names` with a real-named timestamp entry is not clobbered by a raw bundleID.
+        let merged = UsageStore.mergeRecords(
+            timestamps: [
+                AppRef(bundleID: bid, name: "Brand New App"): [t1],
+            ],
+            names: initialDecoded.names,
+            now: t1
+        )
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].app, AppRef(bundleID: bid, name: "Brand New App"))
+
+        // Subsequent real-named activation cleanly populates `names[bid]` and consolidates records.
+        current = t1
+        store.recordActivation(of: AppRef(bundleID: bid, name: "Brand New App"))
+        store.flush()
+
+        let updatedPayload = try XCTUnwrap(defaults.data(forKey: UsageStore.storageKey))
+        let updatedDecoded = try JSONDecoder().decode(RawBlob.self, from: updatedPayload)
+        XCTAssertEqual(updatedDecoded.names[bid], "Brand New App")
+
+        for records in [store.allRecords(), UsageStore(defaults: defaults, clock: { current }).allRecords()] {
+            XCTAssertEqual(records.count, 1)
+            XCTAssertEqual(records[0].app, AppRef(bundleID: bid, name: "Brand New App"))
+            XCTAssertEqual(records[0].activations, 2)
+            XCTAssertEqual(records[0].lastUsed, t1)
+        }
+
+        // Stale legacy `names[bid] == bid` is not retained on blank-name activation.
+        let staleDefaults = makeIsolatedDefaults()
+        let staleBlob = RawBlob(
+            entries: [
+                RawEntry(app: AppRef(bundleID: bid, name: bid), stamps: [t0]),
+            ],
+            names: [
+                bid: bid,
+            ]
+        )
+        staleDefaults.set(try JSONEncoder().encode(staleBlob), forKey: UsageStore.storageKey)
+
+        let staleStore = UsageStore(defaults: staleDefaults, clock: { t1 })
+        staleStore.recordActivation(of: AppRef(bundleID: bid, name: "   "))
+        staleStore.flush()
+
+        let cleanedPayload = try XCTUnwrap(staleDefaults.data(forKey: UsageStore.storageKey))
+        let cleanedDecoded = try JSONDecoder().decode(RawBlob.self, from: cleanedPayload)
+        XCTAssertNil(cleanedDecoded.names[bid])
+    }
 }

@@ -403,4 +403,38 @@ final class HaloEngineTests: XCTestCase {
             AppRef(bundleID: "com.apple.mail", name: "Mail"),
         ])
     }
+
+    func test_top_ignoresNewerZeroAndNegativeActivationRecordsWhenMergingActiveApp() {
+        let t0 = Date(timeIntervalSince1970: 3_000_000)
+        let tMid = t0.addingTimeInterval(600)
+        let tNew = t0.addingTimeInterval(1_200)
+
+        let appA = AppRef(bundleID: "com.example.a", name: "Alpha")
+        let appB = AppRef(bundleID: "com.example.b", name: "Beta")
+        let appC = AppRef(bundleID: "com.example.c", name: "Gamma")
+
+        let records: [UsageRecord] = [
+            UsageRecord(app: appA, activations: 50, lastUsed: t0.addingTimeInterval(-300)),
+            UsageRecord(app: appB, activations: 40, lastUsed: t0.addingTimeInterval(-200)),
+            UsageRecord(app: appC, activations: 30, lastUsed: t0.addingTimeInterval(-100)),
+            UsageRecord(app: safari, activations: 5, lastUsed: t0),
+            UsageRecord(app: AppRef(bundleID: "com.apple.Safari", name: "Stale Stub"), activations: 0, lastUsed: tNew),
+            UsageRecord(app: AppRef(bundleID: " com.apple.Safari ", name: "Stale Stub"), activations: -3, lastUsed: tNew.addingTimeInterval(60)),
+            UsageRecord(app: notes, activations: 1, lastUsed: tMid),
+        ]
+
+        for input in [records, Array(records.reversed())] {
+            // mruOnly: `notes` (tMid) must rank ahead of `safari` (t0), and `safari`'s name must stay "Safari".
+            let mruTop = HaloEngine(profile: .mruOnly).top(n: 5, from: input)
+            XCTAssertEqual(mruTop, [notes, safari, appC, appB, appA])
+
+            // balanced (n=4 -> 3 MFU + 1 MRU): `notes` (tMid) must win the MRU slot over `safari` (t0).
+            let balancedTop4 = HaloEngine(profile: .balanced).top(n: 4, from: input)
+            XCTAssertEqual(balancedTop4, [appA, appB, appC, notes])
+
+            // balanced (n=5 -> 3 MFU + 2 MRU): `notes` ranks ahead of `safari`, and `safari.name` is preserved.
+            let balancedTop5 = HaloEngine(profile: .balanced).top(n: 5, from: input)
+            XCTAssertEqual(balancedTop5, [appA, appB, appC, notes, safari])
+        }
+    }
 }

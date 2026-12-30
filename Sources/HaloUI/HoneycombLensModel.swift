@@ -750,6 +750,8 @@ public final class HoneycombLensModel: ObservableObject {
             isZoomOverscrolled = false
             if recenterCamera {
                 at = targetCenter ?? .zero
+            } else if !cells.isEmpty {
+                at = HoneycombLensGeometry.clamp(at, to: bounds)
             }
             notePanOverscrollIfNeeded()
             pauseDisplayIfIdle()

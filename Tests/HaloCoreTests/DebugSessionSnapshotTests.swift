@@ -188,6 +188,7 @@ final class DebugSessionSnapshotTests: XCTestCase {
     @MainActor
     func test_makeFromPreferences_capturesActiveProfileAndSettings() throws {
         let prefs = AppPreferences(defaults: makeIsolatedDefaults())
+        prefs.slotSource = .usageAndPins
         prefs.summonPosition = .center
         prefs.hapticFeedbackEnabled = false
         prefs.spatialMemoryMode = true
@@ -861,5 +862,50 @@ final class DebugSessionSnapshotTests: XCTestCase {
         XCTAssertEqual(cappedSnapshot.usageSummary.last?.appToken, "app-30")
         XCTAssertEqual(cappedSnapshot.usageSummary.last?.activations7d, 1)
         XCTAssertTrue(cappedSnapshot.usageSummary.allSatisfy { $0.activations7d > 0 })
+    }
+
+    func test_make_reportsSpatialMemoryInactiveForRunningDockAppsEvenWhenDormantFlagIsTrue() throws {
+        let dockProfile = BindingProfile(
+            name: "Dock Live",
+            pinnedBundleIDs: ["com.apple.Safari", nil, nil, nil],
+            slotCount: 4,
+            slotSource: .runningDockApps,
+            spatialMemoryMode: true
+        )
+        let usageProfile = BindingProfile(
+            name: "Spatial Pinned",
+            pinnedBundleIDs: ["com.apple.Notes", nil, nil, nil],
+            slotCount: 4,
+            slotSource: .usageAndPins,
+            spatialMemoryMode: true
+        )
+
+        XCTAssertTrue(dockProfile.spatialMemoryMode)
+        XCTAssertFalse(dockProfile.isSpatialMemoryActive)
+        XCTAssertTrue(usageProfile.isSpatialMemoryActive)
+
+        let snapshot = DebugSessionSnapshot.make(
+            profiles: [dockProfile, usageProfile],
+            activeProfileID: dockProfile.id,
+            actions: [:],
+            usageRecords: [],
+            settings: settings,
+            anonymize: true,
+            now: now,
+            haloVersion: "1.4.0",
+            macOSVersion: "26.1.0"
+        )
+
+        XCTAssertEqual(snapshot.profiles.count, 2)
+        XCTAssertEqual(snapshot.profiles[0].slotSource, .runningDockApps)
+        XCTAssertFalse(snapshot.profiles[0].spatialMemoryMode)
+        XCTAssertEqual(snapshot.profiles[1].slotSource, .usageAndPins)
+        XCTAssertTrue(snapshot.profiles[1].spatialMemoryMode)
+
+        let encoded = try snapshot.encodedJSON()
+        let decoded = try DebugSessionSnapshot.decode(from: encoded)
+        XCTAssertEqual(decoded, snapshot)
+        XCTAssertFalse(decoded.profiles[0].spatialMemoryMode)
+        XCTAssertTrue(decoded.profiles[1].spatialMemoryMode)
     }
 }

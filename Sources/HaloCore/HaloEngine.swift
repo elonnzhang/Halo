@@ -49,9 +49,10 @@ public struct HaloEngine: Sendable {
         // Roll duplicate-bundle-id records up into a single canonical
         // entry: activations sum, lastUsed takes the most recent, and
         // equal-timestamp ties break deterministically by app name.
-        // Exclude zero-activation records so never-activated entries never
-        // steal MRU or backfill slots.
-        let activeRecords = Self.canonicalise(records).filter { $0.activations > 0 }
+        // Exclude zero- and negative-activation records before merging so
+        // never-activated stubs neither steal MRU/backfill slots nor raise
+        // an active app's `lastUsed` / overwrite its display name.
+        let activeRecords = Self.canonicalise(records.filter { $0.activations > 0 })
 
         // 2. Split remaining slots per profile.
         let remaining = n - result.count
