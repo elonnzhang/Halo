@@ -1119,25 +1119,30 @@ public final class HaloWindow {
     ) -> RadialPanelPlacement {
         let scale = state.wheelScale
         let layout = RadialGeometry.liveRingLayout(slotCount: state.effectiveEnvelopeSlotCount)
+        let panelSize = layout.totalDiameter * scale
+        let discSize = layout.discDiameter * scale
         let placement = RadialPanelFrame.placement(
             forAnchor: anchor,
             in: screen.visibleFrame,
-            panelSize: layout.totalDiameter * scale,
-            discSize: layout.discDiameter * scale
+            panelSize: panelSize,
+            discSize: discSize
         )
         var frame = placement.frame
         let resolvedEdgeAnchor: SummonEdgeAnchor
         if let locked = summonEdgeAnchor {
             // Keep the profile tab bar on the same side for the whole summon
             // session so pressing Tab across profiles with different Studio
-            // scales never teleports the tab bar between top and bottom.
+            // scales never teleports the tab bar between top and bottom, while
+            // never clipping the visible wheel disc off-screen.
             resolvedEdgeAnchor = locked
-            let stripClearance: CGFloat = 12 * scale
-            if locked != .top, frame.maxY > screen.visibleFrame.maxY + stripClearance {
-                frame.origin.y -= (frame.maxY - (screen.visibleFrame.maxY + stripClearance))
-            } else if locked == .top, frame.minY < screen.visibleFrame.minY - stripClearance {
-                frame.origin.y += (screen.visibleFrame.minY - stripClearance) - frame.minY
-            }
+            frame = RadialPanelFrame.clampedForLockedEdgeAnchor(
+                frame: frame,
+                edgeAnchor: locked,
+                in: screen.visibleFrame,
+                panelSize: panelSize,
+                discSize: discSize,
+                stripClearance: 12 * scale
+            )
         } else {
             resolvedEdgeAnchor = placement.edgeAnchor
         }

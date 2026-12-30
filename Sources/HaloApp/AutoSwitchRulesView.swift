@@ -308,11 +308,25 @@ private struct TriggerAppChip: View {
     var isSystemSuspended: Bool = false
     let onRemove: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var icon: NSImage?
     @State private var resolvedName: String?
     @State private var resolvedBundleID: String?
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let pill = SettingsSecondaryChromePolicy.resolve(
+            isDark: isDark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        ).compactPill
+        let capsule = Capsule(style: .circular)
+        let borderColor: Color = (pill.usesOpaqueBase || isIncreasedContrast)
+            ? (isDark ? Color.white : Color.black).opacity(pill.borderOpacity)
+            : SettingsLayout.groupStroke
         let isCurrent = resolvedBundleID == bundleID
         let label = (isCurrent ? resolvedName : nil) ?? bundleID
         let displayIcon = (isCurrent ? icon : nil) ?? AppIconResolver.cachedIcon(for: bundleID)
@@ -359,13 +373,24 @@ private struct TriggerAppChip: View {
         .padding(.leading, 8)
         .padding(.trailing, 5)
         .padding(.vertical, 5)
-        .background(
-            Capsule(style: .circular)
-                .fill(SettingsLayout.controlFill)
-        )
+        .background {
+            if pill.usesOpaqueBase {
+                ZStack {
+                    capsule
+                        .fill(Color(.sRGB, white: pill.opaqueBaseWhite, opacity: 1.0))
+                        .allowsHitTesting(false)
+                    capsule
+                        .fill(Color.primary.opacity(pill.neutralFillOpacity))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                capsule.fill(SettingsLayout.controlFill)
+            }
+        }
         .overlay(
-            Capsule(style: .circular)
-                .strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.75)
+            capsule
+                .strokeBorder(borderColor, lineWidth: pill.chipBorderWidth)
+                .allowsHitTesting(false)
         )
         .opacity(isDimmed ? 0.55 : 1)
         .task(id: WarmupKey(

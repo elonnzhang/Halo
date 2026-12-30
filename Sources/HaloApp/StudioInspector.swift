@@ -8,6 +8,7 @@ struct StudioInspector: View {
     var escapeEnabled: Bool = true
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var forgeHue: Double = 0
     @State private var forgeMood: StudioForgeMood = .vibrant
     /// Tracks the last hex colour forged so switching moods back and forth
@@ -17,6 +18,14 @@ struct StudioInspector: View {
     /// live draft still matches the last Theme Forge output.
     @State private var lastForgedTheme: StudioTheme?
     private var theme: StudioTheme { model.theme }
+
+    private var chromePolicy: StudioInspectorChromePolicy {
+        StudioInspectorChromePolicy.resolve(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -176,7 +185,13 @@ struct StudioInspector: View {
                 Spacer(minLength: 0)
             }
             HStack(spacing: 4) {
+                let isDark = colorScheme == .dark
                 let isIncreasedContrast = colorSchemeContrast == .increased
+                let moodChrome = chromePolicy.moodPill
+                let pillShape = RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
+                let unselectedBorder: Color = (moodChrome.usesOpaqueBase || isIncreasedContrast)
+                    ? (isDark ? Color.white : Color.black).opacity(moodChrome.unselectedBorderOpacity)
+                    : SettingsLayout.groupStroke
                 ForEach(StudioForgeMood.allCases, id: \.self) { mood in
                     let isActive = forgeMood == mood && model.theme == lastForgedTheme
                     Button {
@@ -186,18 +201,39 @@ struct StudioInspector: View {
                             .font(HaloFont.captionMedium)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
-                            .background(
-                                RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
-                                    .fill(isActive ? Color.accentColor.opacity(isIncreasedContrast ? 0.28 : 0.18) : SettingsLayout.controlFill)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
-                                    .strokeBorder(
-                                        isActive ? (isIncreasedContrast ? Color.accentColor : Color.accentColor.opacity(0.55)) : SettingsLayout.groupStroke,
-                                        lineWidth: isActive ? (isIncreasedContrast ? 1.5 : 1.0) : 0.75
+                            .background {
+                                if moodChrome.usesOpaqueBase {
+                                    ZStack {
+                                        pillShape
+                                            .fill(Color(.sRGB, white: moodChrome.opaqueBaseWhite, opacity: 1.0))
+                                            .allowsHitTesting(false)
+                                        pillShape
+                                            .fill(
+                                                isActive
+                                                    ? Color.accentColor.opacity(moodChrome.selectedFillOpacity)
+                                                    : Color.primary.opacity(moodChrome.unselectedFillOverlayOpacity)
+                                            )
+                                            .allowsHitTesting(false)
+                                    }
+                                } else {
+                                    pillShape.fill(
+                                        isActive
+                                            ? Color.accentColor.opacity(moodChrome.selectedFillOpacity)
+                                            : SettingsLayout.controlFill
                                     )
+                                }
+                            }
+                            .overlay(
+                                pillShape
+                                    .strokeBorder(
+                                        isActive
+                                            ? Color.accentColor.opacity(moodChrome.selectedBorderOpacity)
+                                            : unselectedBorder,
+                                        lineWidth: isActive ? moodChrome.selectedBorderWidth : moodChrome.unselectedBorderWidth
+                                    )
+                                    .allowsHitTesting(false)
                             )
-                            .contentShape(RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous))
+                            .contentShape(pillShape)
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isActive ? .isSelected : [])
@@ -212,10 +248,12 @@ struct StudioInspector: View {
         let sample = StudioThemeForge.theme(for: preset)
         let selected = theme == sample
         let badge = RoundedRectangle(cornerRadius: SettingsRadius.badge, style: .continuous)
+        let isDark = colorScheme == .dark
         let isIncreasedContrast = colorSchemeContrast == .increased
-        let borderColor: Color = isIncreasedContrast
-            ? (colorScheme == .dark ? Color.white.opacity(0.75) : Color.black.opacity(0.65))
-            : Color.white.opacity(0.32)
+        let moodChrome = chromePolicy.moodPill
+        let borderColor: Color = (moodChrome.usesOpaqueBase || isIncreasedContrast)
+            ? (isDark ? Color.white : Color.black).opacity(moodChrome.swatchBorderOpacity)
+            : Color.white.opacity(moodChrome.swatchBorderOpacity)
         return Button {
             guard StudioWindowLifecyclePolicy.canMutateInspectorDraft(canEditDraft: model.canEditDraft) else { return }
             if model.set(sample) {
@@ -224,27 +262,34 @@ struct StudioInspector: View {
                 model.setShowHandles(false)
             }
         } label: {
-            badge
-                .fill(LinearGradient(
-                    colors: [Color(studioHex: sample.color), Color(studioHex: sample.backgroundColor)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ))
-                .frame(width: 26, height: 26)
-                .overlay(
+            ZStack {
+                if moodChrome.swatchUsesOpaqueBase {
                     badge
-                        .strokeBorder(borderColor, lineWidth: isIncreasedContrast ? 1.25 : 0.75)
+                        .fill(Color(.sRGB, white: moodChrome.opaqueBaseWhite, opacity: 1.0))
                         .allowsHitTesting(false)
-                )
-                .overlay {
-                    if selected {
-                        badge
-                            .strokeBorder(Color.accentColor, lineWidth: 2)
-                            .padding(-2.5)
-                            .allowsHitTesting(false)
-                    }
                 }
-                .contentShape(badge)
+                badge
+                    .fill(LinearGradient(
+                        colors: [Color(studioHex: sample.color), Color(studioHex: sample.backgroundColor)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ))
+            }
+            .frame(width: 26, height: 26)
+            .overlay(
+                badge
+                    .strokeBorder(borderColor, lineWidth: moodChrome.swatchBorderWidth)
+                    .allowsHitTesting(false)
+            )
+            .overlay {
+                if selected {
+                    badge
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                        .padding(-2.5)
+                        .allowsHitTesting(false)
+                }
+            }
+            .contentShape(badge)
         }
         .buttonStyle(.plain)
         .help(Text(preset.name))
@@ -419,9 +464,11 @@ struct StudioInspector: View {
     private func tile<Content: View>(_ title: LocalizedStringKey, selected: Bool, height: CGFloat,
                                      action: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
         let border = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+        let isDark = colorScheme == .dark
         let isIncreasedContrast = colorSchemeContrast == .increased
-        let unselectedStroke: Color = isIncreasedContrast
-            ? (colorScheme == .dark ? Color.white.opacity(0.60) : Color.black.opacity(0.48))
+        let tileChrome = chromePolicy.selectorTile
+        let unselectedStroke: Color = (tileChrome.usesOpaqueBase || isIncreasedContrast)
+            ? (isDark ? Color.white : Color.black).opacity(tileChrome.unselectedBorderOpacity)
             : SettingsLayout.groupStroke
         let preview = content()
         return Button(action: action) {
@@ -429,13 +476,20 @@ struct StudioInspector: View {
                 preview
                     .frame(maxWidth: .infinity)
                     .frame(height: height)
-                    .background(.black.opacity(0.12))
+                    .background {
+                        if tileChrome.usesOpaqueBase {
+                            Color(.sRGB, white: tileChrome.opaqueBaseWhite, opacity: 1.0)
+                                .allowsHitTesting(false)
+                        } else {
+                            Color.black.opacity(tileChrome.backgroundFillOpacity)
+                        }
+                    }
                     .clipShape(border)
                     .overlay(
                         border
                             .strokeBorder(
-                                selected ? Color.accentColor : unselectedStroke,
-                                lineWidth: selected ? 2 : (isIncreasedContrast ? 1.25 : 0.75)
+                                selected ? Color.accentColor.opacity(tileChrome.selectedBorderOpacity) : unselectedStroke,
+                                lineWidth: selected ? tileChrome.selectedBorderWidth : tileChrome.unselectedBorderWidth
                             )
                             .allowsHitTesting(false)
                     )
@@ -452,6 +506,7 @@ struct StudioInspector: View {
     }
 
     @ViewBuilder private func backdropThumbnail(_ style: StudioTheme.Backdrop) -> some View {
+        let tileChrome = chromePolicy.selectorTile
         switch style {
         case .transparent:
             Image(systemName: "square.dashed").font(.title2)
@@ -461,7 +516,11 @@ struct StudioInspector: View {
             Image(systemName: backdropBlurSymbolName).font(.title2)
         case .image where model.artwork.image == nil:
             ZStack {
-                Color.secondary.opacity(0.16)
+                if tileChrome.usesOpaqueBase {
+                    Color(.sRGB, white: tileChrome.missingImageBaseWhite, opacity: 1.0)
+                } else {
+                    Color.secondary.opacity(tileChrome.missingImageFillOpacity)
+                }
                 Image(systemName: "photo")
                     .font(.title2)
                     .foregroundStyle(.secondary)

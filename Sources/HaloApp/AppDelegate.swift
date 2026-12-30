@@ -2392,13 +2392,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             trigger: prefs.doubleTapTrigger,
             anchorRectProvider: { [weak self] panel in
                 guard let self else { return panel.frame }
-                let layout = RadialGeometry.liveRingLayout(slotCount: self.state.slotCount)
+                let discLayout = RadialGeometry.liveRingLayout(slotCount: self.state.slotCount)
+                let envelopeLayout = RadialGeometry.liveRingLayout(slotCount: self.state.effectiveEnvelopeSlotCount)
                 return OnboardingOverlay.visibleAnchorFrame(
                     forPanelFrame: panel.frame,
-                    discDiameter: layout.discDiameter,
+                    discDiameter: discLayout.discDiameter,
                     wheelScale: self.state.wheelScale,
                     hasProfileStrip: self.state.profilePills.count > 1,
-                    edgeAnchor: self.state.edgeAnchor
+                    edgeAnchor: self.state.edgeAnchor,
+                    canvasDiameter: envelopeLayout.totalDiameter,
+                    visibleBounds: self.state.visibleCanvasBounds
                 )
             }
         )

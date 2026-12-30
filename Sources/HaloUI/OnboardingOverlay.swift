@@ -111,14 +111,17 @@ public final class OnboardingOverlay {
     ///
     /// When `hasProfileStrip` is true, `RadialView.profileTabStrip` is padded
     /// `38pt` (unscaled) inward from the canvas top edge (`.none`/`.bottom`)
-    /// or bottom edge (`.top`), so the strip's outer edge sits at
-    /// `panelFrame.height / 2 - 38 * wheelScale` from `panelFrame.midY`.
+    /// or bottom edge (`.top`), or further inward via
+    /// `RadialGeometry.profileTabStripVerticalPadding` when `visibleBounds`
+    /// indicates vertical panel overhang.
     public static func visibleAnchorFrame(
         forPanelFrame panelFrame: NSRect,
         discDiameter: CGFloat,
         wheelScale: CGFloat,
         hasProfileStrip: Bool,
-        edgeAnchor: SummonEdgeAnchor
+        edgeAnchor: SummonEdgeAnchor,
+        canvasDiameter: CGFloat? = nil,
+        visibleBounds: CGRect? = nil
     ) -> NSRect {
         guard !panelFrame.isNull,
               !panelFrame.isInfinite,
@@ -148,8 +151,32 @@ public final class OnboardingOverlay {
         var bottomExtent = scaledDiscRadius
 
         if hasProfileStrip {
-            let scaledInset = Self.profileStripCanvasEdgeInset * wheelScale
-            let rawStripExtent = scaledInset.isFinite
+            let scaledInset: CGFloat
+            if let visibleBounds {
+                let effectiveCanvas: CGFloat
+                if let canvasDiameter, canvasDiameter.isFinite, canvasDiameter > 0 {
+                    effectiveCanvas = canvasDiameter
+                } else {
+                    effectiveCanvas = panelFrame.height / wheelScale
+                }
+                if effectiveCanvas.isFinite, effectiveCanvas > 0 {
+                    let unscaledInset = RadialGeometry.profileTabStripVerticalPadding(
+                        canvasDiameter: effectiveCanvas,
+                        placeBelow: edgeAnchor == .top,
+                        visibleBounds: visibleBounds,
+                        basePadding: Self.profileStripCanvasEdgeInset
+                    )
+                    let scaled = unscaledInset * wheelScale
+                    scaledInset = (scaled.isFinite && scaled >= 0)
+                        ? scaled
+                        : (Self.profileStripCanvasEdgeInset * wheelScale)
+                } else {
+                    scaledInset = Self.profileStripCanvasEdgeInset * wheelScale
+                }
+            } else {
+                scaledInset = Self.profileStripCanvasEdgeInset * wheelScale
+            }
+            let rawStripExtent = (scaledInset.isFinite && scaledInset >= 0)
                 ? panelFrame.height / 2 - scaledInset
                 : scaledDiscRadius
             let stripExtent = rawStripExtent.isFinite

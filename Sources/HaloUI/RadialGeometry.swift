@@ -1238,6 +1238,64 @@ public enum RadialPanelFrame {
         return RadialPanelPlacement(frame: rect, edgeAnchor: anchor)
     }
 
+    /// Applies the session-locked profile-strip vertical clearance shift while
+    /// re-clamping `origin.y` so the visible wheel disc (`discSize`) is never
+    /// pushed past `visibleFrame.minY` or `visibleFrame.maxY`. When the
+    /// viewport is shorter than `discSize` or any input is invalid, returns
+    /// `frame` unchanged (preserving `placement(...)`'s vertical centering).
+    public static func clampedForLockedEdgeAnchor(
+        frame: CGRect,
+        edgeAnchor: SummonEdgeAnchor,
+        in visibleFrame: CGRect,
+        panelSize: CGFloat,
+        discSize: CGFloat,
+        stripClearance: CGFloat
+    ) -> CGRect {
+        guard isValidFiniteRect(frame),
+              isValidFiniteRect(visibleFrame),
+              panelSize.isFinite, panelSize > 0,
+              discSize.isFinite, discSize >= 0,
+              stripClearance.isFinite, stripClearance >= 0 else {
+            return frame
+        }
+        if visibleFrame.height < discSize {
+            return frame
+        }
+        let overhang = max(0, (panelSize - discSize) / 2)
+        let minOriginY = visibleFrame.minY - overhang
+        let maxOriginY = visibleFrame.maxY - panelSize + overhang
+        guard overhang.isFinite,
+              minOriginY.isFinite,
+              maxOriginY.isFinite,
+              minOriginY <= maxOriginY else {
+            return frame
+        }
+
+        var adjusted = frame
+        if edgeAnchor != .top {
+            let topLimit = visibleFrame.maxY + stripClearance
+            if topLimit.isFinite, adjusted.maxY > topLimit {
+                let delta = adjusted.maxY - topLimit
+                if delta.isFinite {
+                    adjusted.origin.y -= delta
+                }
+            }
+        } else {
+            let bottomLimit = visibleFrame.minY - stripClearance
+            if bottomLimit.isFinite, adjusted.minY < bottomLimit {
+                let delta = bottomLimit - adjusted.minY
+                if delta.isFinite {
+                    adjusted.origin.y += delta
+                }
+            }
+        }
+
+        let clampedY = min(max(adjusted.origin.y, minOriginY), maxOriginY)
+        guard clampedY.isFinite else { return frame }
+        adjusted.origin.y = clampedY
+        return adjusted
+    }
+
     private static func isValidFiniteRect(_ rect: CGRect) -> Bool {
         !rect.isNull
             && !rect.isInfinite

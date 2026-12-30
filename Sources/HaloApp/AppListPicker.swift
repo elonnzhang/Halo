@@ -476,31 +476,37 @@ private struct AppGridTileButtonStyle: ButtonStyle {
     private struct TileSurface: View {
         let configuration: Configuration
         let isTopMatch: Bool
+        @Environment(\.colorScheme) private var colorScheme
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
         @State private var isHovering = false
 
         var body: some View {
             let isPressed = configuration.isPressed
+            let isDark = colorScheme == .dark
             let isIncreasedContrast = colorSchemeContrast == .increased
+            let chrome = SettingsSecondaryChromePolicy.resolve(
+                isDark: isDark,
+                highContrast: isIncreasedContrast,
+                reduceTransparency: reduceTransparency
+            ).appTile
             let shape = RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
-            let fillOpacity: Double = isPressed ? 0.11 : (isHovering ? 0.085 : 0.045)
-            let borderOpacity: Double = isPressed ? 0.18 : (isHovering ? 0.15 : 0.07)
 
-            let backgroundFill: Color = if isTopMatch {
-                Color.accentColor.opacity(
-                    isIncreasedContrast
-                        ? (isPressed ? 0.26 : (isHovering ? 0.20 : 0.16))
-                        : (isPressed ? 0.16 : 0.10)
-                )
-            } else if isIncreasedContrast {
-                (isPressed || isHovering) ? SettingsLayout.controlHoverFill : SettingsLayout.controlFill
-            } else {
-                Color.primary.opacity(fillOpacity)
-            }
+            let fillOpacity: Double = isPressed
+                ? chrome.pressedFillOpacity
+                : (isHovering ? chrome.hoveredFillOpacity : chrome.normalFillOpacity)
+            let topMatchFillOpacity: Double = isPressed
+                ? chrome.topMatchPressedFillOpacity
+                : (isHovering ? chrome.topMatchHoveredFillOpacity : chrome.topMatchNormalFillOpacity)
+            let borderOpacity: Double = isPressed
+                ? chrome.pressedBorderOpacity
+                : (isHovering ? chrome.hoveredBorderOpacity : chrome.normalBorderOpacity)
 
             let borderColor: Color = if isTopMatch {
-                Color.accentColor.opacity(isIncreasedContrast ? 0.95 : 0.75)
+                Color.accentColor.opacity(chrome.topMatchBorderOpacity)
+            } else if chrome.usesOpaqueBase {
+                (isDark ? Color.white : Color.black).opacity(borderOpacity)
             } else if isIncreasedContrast {
                 SettingsLayout.groupStroke
             } else {
@@ -508,16 +514,39 @@ private struct AppGridTileButtonStyle: ButtonStyle {
             }
 
             let borderWidth: CGFloat = if isTopMatch {
-                1.5
-            } else if isIncreasedContrast {
-                (isPressed || isHovering) ? 1.5 : 1.25
+                chrome.topMatchBorderWidth
             } else {
-                0.6
+                (isPressed || isHovering) ? chrome.activeBorderWidth : chrome.normalBorderWidth
             }
 
             configuration.label
-                .background(shape.fill(backgroundFill))
-                .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+                .background {
+                    if chrome.usesOpaqueBase {
+                        ZStack {
+                            shape
+                                .fill(Color(.sRGB, white: chrome.opaqueBaseWhite, opacity: 1.0))
+                                .allowsHitTesting(false)
+                            shape
+                                .fill(
+                                    isTopMatch
+                                        ? Color.accentColor.opacity(topMatchFillOpacity)
+                                        : Color.primary.opacity(fillOpacity)
+                                )
+                                .allowsHitTesting(false)
+                        }
+                    } else if isTopMatch {
+                        shape.fill(Color.accentColor.opacity(topMatchFillOpacity))
+                    } else if isIncreasedContrast {
+                        shape.fill((isPressed || isHovering) ? SettingsLayout.controlHoverFill : SettingsLayout.controlFill)
+                    } else {
+                        shape.fill(Color.primary.opacity(fillOpacity))
+                    }
+                }
+                .overlay(
+                    shape
+                        .strokeBorder(borderColor, lineWidth: borderWidth)
+                        .allowsHitTesting(false)
+                )
                 .contentShape(shape)
                 .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1.0)
                 .animation(.easeOut(duration: reduceMotion ? 0.05 : 0.12), value: isHovering)
@@ -535,7 +564,9 @@ private struct AppGridTileButtonStyle: ButtonStyle {
 private struct AppGridSkeletonTile: View {
     let reduceMotion: Bool
     let isHostPaused: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.controlActiveState) private var controlActiveState
     @State private var pulsing = false
 
@@ -555,17 +586,32 @@ private struct AppGridSkeletonTile: View {
         colorSchemeContrast == .increased
     }
 
+    private var chrome: SettingsSecondaryChromePolicy.AppTileChrome {
+        SettingsSecondaryChromePolicy.resolve(
+            isDark: colorScheme == .dark,
+            highContrast: isIncreasedContrast,
+            reduceTransparency: reduceTransparency
+        ).appTile
+    }
+
     private var fillOpacity: Double {
-        if isIncreasedContrast {
-            if !shouldAnimate { return 0.16 }
-            return pulsing ? 0.22 : 0.12
-        }
-        if !shouldAnimate { return 0.09 }
-        return pulsing ? 0.14 : 0.07
+        if !shouldAnimate { return chrome.skeletonPulseStaticOpacity }
+        return pulsing ? chrome.skeletonPulseMaxOpacity : chrome.skeletonPulseMinOpacity
     }
 
     var body: some View {
         let animate = shouldAnimate
+        let tileChrome = chrome
+        let isDark = colorScheme == .dark
+        let shape = RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
+        let borderColor: Color = if tileChrome.usesOpaqueBase {
+            (isDark ? Color.white : Color.black).opacity(tileChrome.skeletonBorderOpacity)
+        } else if isIncreasedContrast {
+            SettingsLayout.groupStroke
+        } else {
+            Color.primary.opacity(tileChrome.skeletonBorderOpacity)
+        }
+
         VStack(spacing: 7) {
             RoundedRectangle(cornerRadius: AppGridMetrics.iconCornerRadius, style: .continuous)
                 .fill(Color.primary.opacity(fillOpacity))
@@ -583,16 +629,24 @@ private struct AppGridSkeletonTile: View {
         .padding(.vertical, AppGridMetrics.verticalPadding)
         .padding(.horizontal, AppGridMetrics.horizontalPadding)
         .frame(maxWidth: .infinity, minHeight: AppGridMetrics.tileMinHeight)
-        .background(
-            RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
-                .fill(isIncreasedContrast ? SettingsLayout.controlFill : Color.primary.opacity(0.035))
-        )
+        .background {
+            if tileChrome.usesOpaqueBase {
+                ZStack {
+                    shape
+                        .fill(Color(.sRGB, white: tileChrome.opaqueBaseWhite, opacity: 1.0))
+                        .allowsHitTesting(false)
+                    shape
+                        .fill(Color.primary.opacity(tileChrome.skeletonFillOpacity))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                shape.fill(isIncreasedContrast ? SettingsLayout.controlFill : Color.primary.opacity(tileChrome.skeletonFillOpacity))
+            }
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: AppGridMetrics.tileCornerRadius, style: .continuous)
-                .strokeBorder(
-                    isIncreasedContrast ? SettingsLayout.groupStroke : Color.primary.opacity(0.055),
-                    lineWidth: isIncreasedContrast ? 1.25 : 0.6
-                )
+            shape
+                .strokeBorder(borderColor, lineWidth: tileChrome.skeletonBorderWidth)
+                .allowsHitTesting(false)
         )
         .onAppear {
             syncPulse(shouldAnimate: animate)

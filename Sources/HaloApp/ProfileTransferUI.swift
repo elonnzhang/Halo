@@ -477,6 +477,9 @@ struct ProfileImportPreviewSheet: View {
     let onCancel: () -> Void
     let onImport: (_ skipMissingApps: Bool) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var skipMissingApps = false
     @State private var didFinish = false
     @State private var appNameCache: [String: String] = [:]
@@ -904,20 +907,59 @@ struct ProfileImportPreviewSheet: View {
         }
     }
 
+    private var compactPillChrome: SettingsSecondaryChromePolicy.CompactPillChrome {
+        SettingsSecondaryChromePolicy.resolve(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        ).compactPill
+    }
+
     private func metaBadge(_ text: String, tint: Color) -> some View {
-        Text(text)
+        let isDark = colorScheme == .dark
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let pill = compactPillChrome
+        let capsule = Capsule()
+        let borderColor: Color = (pill.usesOpaqueBase || isIncreasedContrast)
+            ? (isDark ? Color.white : Color.black).opacity(pill.borderOpacity)
+            : SettingsLayout.groupStroke
+        return Text(text)
             .font(HaloFont.micro)
             .foregroundStyle(tint)
             .lineLimit(1)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
-            .background(Capsule().fill(SettingsLayout.controlFill))
-            .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+            .background {
+                if pill.usesOpaqueBase {
+                    ZStack {
+                        capsule
+                            .fill(Color(.sRGB, white: pill.opaqueBaseWhite, opacity: 1.0))
+                            .allowsHitTesting(false)
+                        capsule
+                            .fill(Color.primary.opacity(pill.neutralFillOpacity))
+                            .allowsHitTesting(false)
+                    }
+                } else {
+                    capsule.fill(SettingsLayout.controlFill)
+                }
+            }
+            .overlay(
+                capsule
+                    .strokeBorder(borderColor, lineWidth: pill.metaBorderWidth)
+                    .allowsHitTesting(false)
+            )
             .fixedSize()
     }
 
     private func quietMetaPill(systemImage: String, text: String, dimmed: Bool = false) -> some View {
-        HStack(spacing: 4) {
+        let isDark = colorScheme == .dark
+        let isIncreasedContrast = colorSchemeContrast == .increased
+        let pill = compactPillChrome
+        let capsule = Capsule()
+        let borderColor: Color = (pill.usesOpaqueBase || isIncreasedContrast)
+            ? (isDark ? Color.white : Color.black).opacity(pill.borderOpacity)
+            : SettingsLayout.groupStroke
+        return HStack(spacing: 4) {
             Image(systemName: systemImage)
                 .font(.system(size: 9.5, weight: .medium))
                 .accessibilityHidden(true)
@@ -929,8 +971,25 @@ struct ProfileImportPreviewSheet: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
-        .background(Capsule().fill(SettingsLayout.controlFill))
-        .overlay(Capsule().strokeBorder(SettingsLayout.groupStroke, lineWidth: 0.5))
+        .background {
+            if pill.usesOpaqueBase {
+                ZStack {
+                    capsule
+                        .fill(Color(.sRGB, white: pill.opaqueBaseWhite, opacity: 1.0))
+                        .allowsHitTesting(false)
+                    capsule
+                        .fill(Color.primary.opacity(pill.neutralFillOpacity))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                capsule.fill(SettingsLayout.controlFill)
+            }
+        }
+        .overlay(
+            capsule
+                .strokeBorder(borderColor, lineWidth: pill.metaBorderWidth)
+                .allowsHitTesting(false)
+        )
         .opacity(dimmed ? 0.6 : 1)
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -1059,7 +1118,17 @@ struct ConfigDoctorSheet: View {
     var isWindowMiniaturized: Bool = false
     var isSystemSuspended: Bool = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    private var chromePolicy: SettingsSecondaryChromePolicy {
+        SettingsSecondaryChromePolicy.resolve(
+            isDark: colorScheme == .dark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        )
+    }
 
     @State private var report = ConfigDoctorReport(findings: [])
     @State private var reportEpoch: UInt64 = 0
@@ -1167,7 +1236,7 @@ struct ConfigDoctorSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 if let fixed = lastCleanupCount, fixed > 0 {
                     let bannerShape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-                    let isIncreasedContrast = colorSchemeContrast == .increased
+                    let banner = chromePolicy.doctorBanner
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(SettingsLayout.successInk)
@@ -1178,15 +1247,26 @@ struct ConfigDoctorSheet: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(
-                        bannerShape
-                            .fill(SettingsLayout.successInk.opacity(isIncreasedContrast ? 0.16 : 0.10))
-                    )
+                    .background {
+                        if banner.usesOpaqueBase {
+                            ZStack {
+                                bannerShape
+                                    .fill(Color(.sRGB, white: banner.opaqueBaseWhite, opacity: 1.0))
+                                    .allowsHitTesting(false)
+                                bannerShape
+                                    .fill(SettingsLayout.successInk.opacity(banner.tintFillOpacity))
+                                    .allowsHitTesting(false)
+                            }
+                        } else {
+                            bannerShape
+                                .fill(SettingsLayout.successInk.opacity(banner.tintFillOpacity))
+                        }
+                    }
                     .overlay(
                         bannerShape
                             .strokeBorder(
-                                SettingsLayout.successInk.opacity(isIncreasedContrast ? 0.60 : 0.28),
-                                lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                                SettingsLayout.successInk.opacity(banner.healthyBorderOpacity),
+                                lineWidth: banner.borderWidth
                             )
                             .allowsHitTesting(false)
                     )
@@ -1313,7 +1393,7 @@ struct ConfigDoctorSheet: View {
 
     private var issuesSummaryBar: some View {
         let bannerShape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
-        let isIncreasedContrast = colorSchemeContrast == .increased
+        let banner = chromePolicy.doctorBanner
         return HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(SettingsLayout.warningInk)
@@ -1336,15 +1416,26 @@ struct ConfigDoctorSheet: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(
-            bannerShape
-                .fill(SettingsLayout.warningInk.opacity(isIncreasedContrast ? 0.16 : 0.10))
-        )
+        .background {
+            if banner.usesOpaqueBase {
+                ZStack {
+                    bannerShape
+                        .fill(Color(.sRGB, white: banner.opaqueBaseWhite, opacity: 1.0))
+                        .allowsHitTesting(false)
+                    bannerShape
+                        .fill(SettingsLayout.warningInk.opacity(banner.tintFillOpacity))
+                        .allowsHitTesting(false)
+                }
+            } else {
+                bannerShape
+                    .fill(SettingsLayout.warningInk.opacity(banner.tintFillOpacity))
+            }
+        }
         .overlay(
             bannerShape
                 .strokeBorder(
-                    SettingsLayout.warningInk.opacity(isIncreasedContrast ? 0.62 : 0.30),
-                    lineWidth: isIncreasedContrast ? 1.25 : 0.75
+                    SettingsLayout.warningInk.opacity(banner.warningBorderOpacity),
+                    lineWidth: banner.borderWidth
                 )
                 .allowsHitTesting(false)
         )
@@ -1374,12 +1465,38 @@ struct ConfigDoctorSheet: View {
                     .accessibilityHidden(true)
                 Text(categoryTitle(category))
                     .font(HaloFont.sectionTitle)
+                let isDark = colorScheme == .dark
+                let pill = chromePolicy.compactPill
+                let capsule = Capsule()
                 Text("\(findings.count)")
                     .font(HaloFont.monoCaption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 1)
-                    .background(Capsule().fill(SettingsLayout.controlFill))
+                    .background {
+                        if pill.usesOpaqueBase {
+                            ZStack {
+                                capsule
+                                    .fill(Color(.sRGB, white: pill.opaqueBaseWhite, opacity: 1.0))
+                                    .allowsHitTesting(false)
+                                capsule
+                                    .fill(Color.primary.opacity(pill.neutralFillOpacity))
+                                    .allowsHitTesting(false)
+                            }
+                        } else {
+                            capsule.fill(SettingsLayout.controlFill)
+                        }
+                    }
+                    .overlay {
+                        if pill.badgeBorderWidth > 0 {
+                            capsule
+                                .strokeBorder(
+                                    (isDark ? Color.white : Color.black).opacity(pill.badgeBorderOpacity),
+                                    lineWidth: pill.badgeBorderWidth
+                                )
+                                .allowsHitTesting(false)
+                        }
+                    }
                 Spacer(minLength: 8)
                 Button("Fix") {
                     guard canInitiateDoctorCleanup, pendingCleanup == nil else { return }

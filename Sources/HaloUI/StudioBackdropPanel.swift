@@ -65,7 +65,9 @@ internal struct StudioBackdropGeometry: Equatable {
         discDiameter: CGFloat,
         wheelScale: CGFloat,
         hasProfileStrip: Bool,
-        edgeAnchor: SummonEdgeAnchor
+        edgeAnchor: SummonEdgeAnchor,
+        canvasDiameter: CGFloat? = nil,
+        visibleBounds: CGRect? = nil
     ) -> CGRect {
         guard !panelFrame.isNull, !panelFrame.isInfinite,
               panelFrame.origin.x.isFinite, panelFrame.origin.y.isFinite,
@@ -91,14 +93,35 @@ internal struct StudioBackdropGeometry: Equatable {
         var maxY = panelFrame.midY + halfDisc
 
         if hasProfileStrip {
-            let stripPadding = 38 * wheelScale
-            if stripPadding.isFinite {
+            let stripEdgeInset: CGFloat
+            if let visibleBounds {
+                let effectiveCanvas: CGFloat
+                if let canvasDiameter, canvasDiameter.isFinite, canvasDiameter > 0 {
+                    effectiveCanvas = canvasDiameter
+                } else {
+                    effectiveCanvas = panelFrame.height / wheelScale
+                }
+                if effectiveCanvas.isFinite, effectiveCanvas > 0 {
+                    let unscaledInset = RadialGeometry.profileTabStripVerticalPadding(
+                        canvasDiameter: effectiveCanvas,
+                        placeBelow: edgeAnchor == .top,
+                        visibleBounds: visibleBounds
+                    )
+                    let scaled = unscaledInset * wheelScale
+                    stripEdgeInset = (scaled.isFinite && scaled >= 0) ? scaled : (38 * wheelScale)
+                } else {
+                    stripEdgeInset = 38 * wheelScale
+                }
+            } else {
+                stripEdgeInset = 38 * wheelScale
+            }
+            if stripEdgeInset.isFinite, stripEdgeInset >= 0 {
                 if edgeAnchor == .top {
                     // ProfileTabBar sits at the bottom of panelFrame in Cocoa y-up.
-                    minY = min(minY, min(panelFrame.maxY, max(panelFrame.minY, panelFrame.minY + stripPadding)))
+                    minY = min(minY, min(panelFrame.maxY, max(panelFrame.minY, panelFrame.minY + stripEdgeInset)))
                 } else {
                     // ProfileTabBar sits at the top of panelFrame in Cocoa y-up.
-                    maxY = max(maxY, max(panelFrame.minY, min(panelFrame.maxY, panelFrame.maxY - stripPadding)))
+                    maxY = max(maxY, max(panelFrame.minY, min(panelFrame.maxY, panelFrame.maxY - stripEdgeInset)))
                 }
             }
         }
@@ -365,7 +388,9 @@ final class StudioBackdropPanel {
                 discDiameter: layout.discDiameter,
                 wheelScale: state.wheelScale,
                 hasProfileStrip: state.profilePills.count > 1,
-                edgeAnchor: state.edgeAnchor
+                edgeAnchor: state.edgeAnchor,
+                canvasDiameter: layout.totalDiameter,
+                visibleBounds: state.visibleCanvasBounds
             )
         } else {
             reservedFrame = wheelFrame

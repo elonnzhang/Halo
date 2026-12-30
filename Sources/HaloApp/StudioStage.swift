@@ -204,11 +204,21 @@ struct StudioStage: View {
 struct StudioHandles: View {
     @ObservedObject var model: StudioModel
     var escapeEnabled: Bool = true
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @GestureState private var activeHandle: StudioHandleGeometry.Handle? = nil
     @State private var draggingHandle: StudioHandleGeometry.Handle? = nil
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let canvasChrome = StudioInspectorChromePolicy.resolve(
+            isDark: isDark,
+            highContrast: colorSchemeContrast == .increased,
+            reduceTransparency: reduceTransparency
+        ).contourCanvas
+        let canvasShape = RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous)
+
         VStack(spacing: 8) {
             HStack {
                 Text("Shape one petal").font(.headline)
@@ -220,18 +230,52 @@ struct StudioHandles: View {
                 let geometry = StudioHandleGeometry(size: size)
                 if geometry.diameter > 0 {
                     let shape = StudioSector(index: 0, count: 5, theme: model.theme)
+                    let edgePoint = geometry.point(.edge, theme: model.theme)
+                    let shoulderPoint = geometry.point(.shoulder, theme: model.theme)
                     shape.fill(Color(studioHex: model.theme.color).gradient)
                         .frame(width: geometry.diameter, height: geometry.diameter)
                         .position(geometry.center)
                         .allowsHitTesting(false)
+                    Path { path in
+                        path.move(to: geometry.center)
+                        path.addLine(to: edgePoint)
+                        path.move(to: geometry.center)
+                        path.addLine(to: shoulderPoint)
+                    }
+                    .stroke(
+                        Color.secondary.opacity(canvasChrome.guideLineOpacity),
+                        style: StrokeStyle(lineWidth: canvasChrome.guideLineWidth, dash: [3, 3])
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                     handle(.edge, geometry: geometry)
                     handle(.shoulder, geometry: geometry)
                 }
             }
             .coordinateSpace(name: "petal-drawing")
             .frame(height: 152)
-            .background(.black.opacity(0.1))
-            .clipShape(RoundedRectangle(cornerRadius: SettingsRadius.control, style: .continuous))
+            .background {
+                if canvasChrome.usesOpaqueBase {
+                    canvasShape
+                        .fill(Color(.sRGB, white: canvasChrome.opaqueBaseWhite, opacity: 1.0))
+                        .allowsHitTesting(false)
+                } else {
+                    canvasShape
+                        .fill(Color.black.opacity(canvasChrome.translucentFillOpacity))
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipShape(canvasShape)
+            .overlay {
+                if canvasChrome.borderWidth > 0 {
+                    canvasShape
+                        .strokeBorder(
+                            (isDark ? Color.white : Color.black).opacity(canvasChrome.borderOpacity),
+                            lineWidth: canvasChrome.borderWidth
+                        )
+                        .allowsHitTesting(false)
+                }
+            }
             Text("Drag the rim and shoulder to reshape all petals.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

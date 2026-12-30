@@ -12,6 +12,9 @@ struct WhitelistTab: View {
     var isWindowMiniaturized: Bool = false
     var isSystemSuspended: Bool = false
     @ObservedObject private var suppression = SuppressionMonitor.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private struct CachedAppInfo: Sendable {
         let displayName: String
@@ -368,6 +371,13 @@ struct WhitelistTab: View {
                 Spacer(minLength: 0)
                 let suppressed = suppression.tracker.count(forBundleID: id)
                 if suppressed > 0 {
+                    let isDark = colorScheme == .dark
+                    let pill = SettingsSecondaryChromePolicy.resolve(
+                        isDark: isDark,
+                        highContrast: colorSchemeContrast == .increased,
+                        reduceTransparency: reduceTransparency
+                    ).compactPill
+                    let capsule = Capsule()
                     Text(String.localizedStringWithFormat(
                         NSLocalizedString("%d suppressed", comment: "Excluded app row: summons suppressed this session"),
                         suppressed
@@ -376,7 +386,30 @@ struct WhitelistTab: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .background {
+                        if pill.usesOpaqueBase {
+                            ZStack {
+                                capsule
+                                    .fill(Color(.sRGB, white: pill.opaqueBaseWhite, opacity: 1.0))
+                                    .allowsHitTesting(false)
+                                capsule
+                                    .fill(Color.primary.opacity(pill.neutralFillOpacity))
+                                    .allowsHitTesting(false)
+                            }
+                        } else {
+                            capsule.fill(Color.primary.opacity(pill.neutralFillOpacity))
+                        }
+                    }
+                    .overlay {
+                        if pill.badgeBorderWidth > 0 {
+                            capsule
+                                .strokeBorder(
+                                    (isDark ? Color.white : Color.black).opacity(pill.badgeBorderOpacity),
+                                    lineWidth: pill.badgeBorderWidth
+                                )
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .fixedSize()
                 }
             }
