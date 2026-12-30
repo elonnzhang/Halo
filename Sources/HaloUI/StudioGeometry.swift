@@ -476,10 +476,18 @@ public enum StudioGeometry {
             guard !obstacle.isNull, !obstacle.isInfinite,
                   obstacle.origin.x.isFinite, obstacle.origin.y.isFinite,
                   obstacle.size.width.isFinite, obstacle.size.height.isFinite,
-                  obstacle.maxX.isFinite, obstacle.maxY.isFinite else {
+                  obstacle.maxX.isFinite, obstacle.maxY.isFinite,
+                  obstacle.size.width > 0, obstacle.size.height > 0 else {
                 return false
             }
-            return obstacle.insetBy(dx: -8, dy: -8).intersects(rect)
+            let expanded = obstacle.insetBy(dx: -8, dy: -8)
+            guard !expanded.isNull, !expanded.isInfinite,
+                  expanded.minX.isFinite, expanded.maxX.isFinite,
+                  expanded.minY.isFinite, expanded.maxY.isFinite,
+                  expanded.size.width.isFinite, expanded.size.height.isFinite else {
+                return false
+            }
+            return expanded.intersects(rect)
         }
     }
 

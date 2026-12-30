@@ -605,7 +605,12 @@ public final class HaloState: ObservableObject {
         guard displayed >= 2 else { return false }
         let next: Int
         if let current = activeArcWindowIndex, (0..<displayed).contains(current) {
-            next = ((current + delta) % displayed + displayed) % displayed
+            next = SlotCycle.nextIndex(
+                delta: delta,
+                slotCount: displayed,
+                currentHover: current,
+                scrollAnchor: nil
+            )
         } else {
             next = delta >= 0 ? 0 : displayed - 1
         }
@@ -632,6 +637,8 @@ public final class HaloState: ObservableObject {
         windowIndex: Int? = nil,
         pointerMoved: Bool
     ) {
+        guard phase != .hidden else { return }
+        if case .committing = phase { return }
         if arcSelectedWindowIndex != nil || inputOwnsSelection {
             guard pointerMoved else { return }
             arcSelectedWindowIndex = nil
@@ -698,6 +705,8 @@ public final class HaloState: ObservableObject {
     ///   selection such a sample is ignored; real pointer movement, the drag
     ///   gesture, and the default `true` hand the highlight back to the pointer.
     public func updateHover(slot: Int?, pointerMoved: Bool = true) {
+        guard phase != .hidden else { return }
+        if case .committing = phase { return }
         if inputOwnsSelection || arcSelectedWindowIndex != nil {
             guard pointerMoved else { return }
             inputOwnsSelection = false

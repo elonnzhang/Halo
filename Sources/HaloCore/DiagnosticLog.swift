@@ -209,6 +209,42 @@ public enum DiagnosticLog {
         return fd
     }
 
+    /// Aligns a trailing bounded chunk to a clean LF, CRLF, or bare-CR line
+    /// boundary (or, when no line break exists in `data`, strips leading
+    /// orphaned UTF-8 continuation bytes so strict UTF-8 decoders never fail
+    /// on a mid-codepoint cut).
+    internal static func alignBoundedChunk(
+        _ data: Data,
+        previousByte: UInt8?,
+        truncated: Bool
+    ) -> (data: Data, aligned: Bool) {
+        if !truncated {
+            return (data, true)
+        }
+        if previousByte == 0x0A {
+            return (data, true)
+        }
+        if previousByte == 0x0D {
+            if data.first == 0x0A {
+                return (Data(data.dropFirst()), true)
+            }
+            return (data, true)
+        }
+        if let idx = data.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) {
+            var next = data.index(after: idx)
+            if data[idx] == 0x0D, next < data.endIndex, data[next] == 0x0A {
+                next = data.index(after: next)
+            }
+            return (next < data.endIndex ? Data(data[next...]) : Data(), true)
+        }
+        var idx = data.startIndex
+        while idx < data.endIndex, (data[idx] & 0xC0) == 0x80 {
+            idx = data.index(after: idx)
+        }
+        let stripped = idx > data.startIndex ? Data(data[idx...]) : data
+        return (stripped, false)
+    }
+
     /// Atomically opens `url` without following parent or leaf symlinks or
     /// blocking on FIFOs, verifies the open descriptor is a regular file, and
     /// reads at most `maxBytes` bytes (reading the trailing `maxBytes` when the
@@ -237,7 +273,7 @@ public enum DiagnosticLog {
         if limit == 0 { return Data() }
 
         let truncated = st.st_size > Int64(limit)
-        var startsAtLineBoundary = false
+        var previousByte: UInt8?
         if truncated {
             let startOffset = st.st_size - Int64(limit)
             guard Darwin.lseek(fd, off_t(startOffset - 1), SEEK_SET) >= 0 else { return nil }
@@ -249,7 +285,7 @@ public enum DiagnosticLog {
                     return (n, n < 0 ? errno : 0)
                 }
                 if count == 1 {
-                    startsAtLineBoundary = (prevByte == 0x0A)
+                    previousByte = prevByte
                     break
                 } else if count == 0 {
                     return Data()
@@ -282,24 +318,7 @@ public enum DiagnosticLog {
             }
         }
 
-        if truncated, !startsAtLineBoundary, !data.isEmpty {
-            // Drop any leading partial line (or orphaned UTF-8 continuation
-            // bytes if there is no newline) so strict UTF-8 readers never
-            // fail on a mid-codepoint truncation boundary.
-            if let newlineIdx = data.firstIndex(of: 0x0A) {
-                let nextIdx = data.index(after: newlineIdx)
-                data = nextIdx < data.endIndex ? Data(data[nextIdx...]) : Data()
-            } else {
-                var idx = data.startIndex
-                while idx < data.endIndex, (data[idx] & 0xC0) == 0x80 {
-                    idx = data.index(after: idx)
-                }
-                if idx > data.startIndex {
-                    data = Data(data[idx...])
-                }
-            }
-        }
-        return data
+        return alignBoundedChunk(data, previousByte: previousByte, truncated: truncated).data
     }
 
     /// Concatenate the current log file (and the rotated previous one, if

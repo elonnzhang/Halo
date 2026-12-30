@@ -839,13 +839,14 @@ public enum DiagnosticLogParser {
         var lastParsed: [DiagnosticLogEntry] = []
         while true {
             let offset = fileSize > windowBytes ? (fileSize - windowBytes) : 0
-            var startsAtLineBoundary = true
+            var previousByte: UInt8?
             if offset > 0 {
                 // Inspect the byte immediately preceding `offset` so an exact
-                // newline boundary does not drop a complete leading structured
-                // entry (or misclassify a single trailing entry without `\n`).
-                // Reading 1 byte at `offset - 1` leaves `fd` positioned at
-                // `offset` for the bounded chunk read below.
+                // line boundary (LF, CRLF, or bare CR) does not drop a complete
+                // leading structured entry (or misclassify a single trailing
+                // entry without a trailing newline). Reading 1 byte at
+                // `offset - 1` leaves `fd` positioned at `offset` for the
+                // bounded chunk read below.
                 guard Darwin.lseek(fd, off_t(offset - 1), SEEK_SET) >= 0 else { return [] }
                 var prevByte: UInt8 = 0
                 while true {
@@ -855,7 +856,7 @@ public enum DiagnosticLogParser {
                         return (n, n < 0 ? errno : 0)
                     }
                     if count == 1 {
-                        startsAtLineBoundary = (prevByte == 0x0A)
+                        previousByte = prevByte
                         break
                     } else if count == 0 {
                         return []
@@ -872,25 +873,12 @@ public enum DiagnosticLogParser {
             let readCap = Int(min(min(windowBytes, maxWindowBytes), UInt64(Int.max)))
             guard let data = readBoundedBytes(from: fd, maxBytes: readCap) else { return [] }
 
-            let slice: Data.SubSequence
-            let alignedToLineBoundary: Bool
-            if offset > 0 && !startsAtLineBoundary {
-                if let nl = data.firstIndex(of: 0x0A) {
-                    slice = data[data.index(after: nl)...]
-                    alignedToLineBoundary = true
-                } else {
-                    var start = data.startIndex
-                    while start < data.endIndex, (data[start] & 0xC0) == 0x80 {
-                        data.formIndex(after: &start)
-                    }
-                    slice = data[start...]
-                    alignedToLineBoundary = false
-                }
-            } else {
-                slice = data[...]
-                alignedToLineBoundary = true
-            }
-            let chunk = String(decoding: slice, as: UTF8.self)
+            let (alignedData, alignedToLineBoundary) = DiagnosticLog.alignBoundedChunk(
+                data,
+                previousByte: previousByte,
+                truncated: offset > 0
+            )
+            let chunk = String(decoding: alignedData, as: UTF8.self)
             let parsed = parse(chunk)
             if offset == 0 {
                 lastParsed = parsed

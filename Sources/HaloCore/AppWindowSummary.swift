@@ -49,15 +49,21 @@ public struct WindowSwitcher: Sendable {
     /// Returns `[]` unless at least two titled windows exist: a single
     /// window gives the user nothing to switch between.
     public func switchableWindows(forBundleID bundleID: String) async -> [AppWindowSummary] {
+        let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBundleID.isEmpty else { return [] }
         let listed = await runtime.listWindows(
-            bundleID: bundleID,
+            bundleID: trimmedBundleID,
             limit: Self.maxDisplayedWindows
         )
-        let titled = listed.filter {
-            !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var seenIDs: Set<Int> = []
+        let filtered = listed.filter { window in
+            guard window.id >= 0,
+                  !window.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return false }
+            return seenIDs.insert(window.id).inserted
         }
-        guard titled.count >= 2 else { return [] }
-        return Array(titled.prefix(Self.maxDisplayedWindows))
+        guard filtered.count >= 2 else { return [] }
+        return Array(filtered.prefix(Self.maxDisplayedWindows))
     }
 
     public func raise(windowID: Int, bundleID: String) async -> Bool {
@@ -65,6 +71,17 @@ public struct WindowSwitcher: Sendable {
     }
 
     public func raise(windowID: Int, title: String?, bundleID: String) async -> Bool {
-        await runtime.raiseWindow(id: windowID, title: title, bundleID: bundleID)
+        guard windowID >= 0 else { return false }
+        let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedBundleID.isEmpty else { return false }
+        let normalizedTitle: String? = title.flatMap { rawTitle in
+            let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return await runtime.raiseWindow(
+            id: windowID,
+            title: normalizedTitle,
+            bundleID: trimmedBundleID
+        )
     }
 }
