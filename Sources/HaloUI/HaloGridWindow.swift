@@ -286,7 +286,7 @@ public final class HaloGridWindow {
     /// 2. Display containing `cursor` via `RadialPanelFrame.screenIndex` (preserving
     ///    shared-border half-open ownership and inclusive outer edges).
     /// 3. Display matching `mainScreenFrame` when `cursor` is off-screen or non-finite.
-    /// 4. Index `0` when `screenFrames` is non-empty, or `nil` when empty.
+    /// 4. First valid finite screen frame, or nil when none is valid.
     nonisolated public static func resolveTargetScreenIndex(
         preferredScreenFrame: CGRect?,
         cursor: CGPoint,
@@ -307,7 +307,7 @@ public final class HaloGridWindow {
            let mainIndex = matchingScreenIndex(for: main, in: screenFrames) {
             return mainIndex
         }
-        return 0
+        return screenFrames.firstIndex(where: isValidFiniteRect)
     }
 
     /// Show the grid on `preferredScreen` when live (preserving multi-display

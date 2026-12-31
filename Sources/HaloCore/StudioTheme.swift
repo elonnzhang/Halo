@@ -454,7 +454,8 @@ public struct StudioDraft: Sendable {
     @discardableResult
     public mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) -> Bool {
         theme = next
-        return endGesture()
+        continuousKey = nil
+        return history.discardTopIfEqual(to: theme)
     }
 
     public mutating func undo() {

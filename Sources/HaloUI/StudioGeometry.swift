@@ -654,13 +654,13 @@ public enum StudioGeometry {
 
     public static func moved(_ start: StudioTheme.Widget, by distance: CGSize, size: CGSize, area: CGSize) -> StudioTheme.Widget {
         var next = start
-        let startX = start.x.isFinite ? start.x : 0.5
-        let startY = start.y.isFinite ? start.y : 0.5
+        let startX = start.x.isFinite ? max(0, min(1, start.x)) : 0.5
+        let startY = start.y.isFinite ? max(0, min(1, start.y)) : 0.5
         let dx = distance.width.isFinite ? distance.width : 0
         let dy = distance.height.isFinite ? distance.height : 0
 
         let deltaX: Double
-        if area.width.isFinite, size.width.isFinite {
+        if area.width.isFinite, area.width > 0, size.width.isFinite, size.width > 0 {
             let spanX = area.width - size.width - 20
             deltaX = (spanX.isFinite && spanX > 0) ? dx / max(1, spanX) : 0
         } else {
@@ -668,7 +668,7 @@ public enum StudioGeometry {
         }
 
         let deltaY: Double
-        if area.height.isFinite, size.height.isFinite {
+        if area.height.isFinite, area.height > 0, size.height.isFinite, size.height > 0 {
             let spanY = area.height - size.height - 20
             deltaY = (spanY.isFinite && spanY > 0) ? dy / max(1, spanY) : 0
         } else {
@@ -677,8 +677,8 @@ public enum StudioGeometry {
 
         let rawX = startX + deltaX
         let rawY = startY + deltaY
-        next.x = rawX.isFinite ? max(0, min(1, rawX)) : max(0, min(1, startX))
-        next.y = rawY.isFinite ? max(0, min(1, rawY)) : max(0, min(1, startY))
+        next.x = rawX.isFinite ? max(0, min(1, rawX)) : startX
+        next.y = rawY.isFinite ? max(0, min(1, rawY)) : startY
         return next
     }
 }

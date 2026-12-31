@@ -242,6 +242,23 @@ internal struct StudioBackdropGeometry: Equatable {
         return CGRect(x: minX, y: minY, width: width, height: height)
     }
 
+    private static func isValidFiniteRect(_ rect: CGRect) -> Bool {
+        !rect.isNull
+            && !rect.isInfinite
+            && rect.origin.x.isFinite
+            && rect.origin.y.isFinite
+            && rect.size.width.isFinite
+            && rect.size.height.isFinite
+            && rect.size.width > 0
+            && rect.size.height > 0
+            && rect.minX.isFinite
+            && rect.minY.isFinite
+            && rect.midX.isFinite
+            && rect.midY.isFinite
+            && rect.maxX.isFinite
+            && rect.maxY.isFinite
+    }
+
     init(
         wheelFrame: CGRect,
         reservedFrame: CGRect? = nil,
@@ -249,41 +266,61 @@ internal struct StudioBackdropGeometry: Equatable {
         screenFrame frame: CGRect,
         visibleFrame visible: CGRect
     ) {
+        let safeFrame = Self.isValidFiniteRect(frame) ? frame : nil
+        let safeVisible = Self.isValidFiniteRect(visible) ? visible : nil
+
         let reserve = reservedFrame ?? wheelFrame
-        let primaryReserved = CGRect(
-            x: reserve.minX - visible.minX,
-            y: visible.maxY - reserve.maxY,
-            width: reserve.width,
-            height: reserve.height
-        )
-        reserved = primaryReserved
-        var rects = [primaryReserved]
-        if let strip = profileStripReservedFrame,
-           !strip.isNull, !strip.isInfinite,
-           strip.origin.x.isFinite, strip.origin.y.isFinite,
-           strip.size.width.isFinite, strip.size.height.isFinite,
-           strip.maxX.isFinite, strip.maxY.isFinite,
-           strip.width > 0, strip.height > 0 {
+        var rects: [CGRect] = []
+        if let v = safeVisible, Self.isValidFiniteRect(reserve) {
+            let converted = CGRect(
+                x: reserve.minX - v.minX,
+                y: v.maxY - reserve.maxY,
+                width: reserve.width,
+                height: reserve.height
+            )
+            if Self.isValidFiniteRect(converted) {
+                reserved = converted
+                rects.append(converted)
+            } else {
+                reserved = .zero
+            }
+        } else {
+            reserved = .zero
+        }
+
+        if let v = safeVisible,
+           let strip = profileStripReservedFrame,
+           Self.isValidFiniteRect(strip) {
             let convertedStrip = CGRect(
-                x: strip.minX - visible.minX,
-                y: visible.maxY - strip.maxY,
+                x: strip.minX - v.minX,
+                y: v.maxY - strip.maxY,
                 width: strip.width,
                 height: strip.height
             )
-            if convertedStrip.origin.x.isFinite, convertedStrip.origin.y.isFinite,
-               convertedStrip.size.width.isFinite, convertedStrip.size.height.isFinite,
-               convertedStrip.width > 0, convertedStrip.height > 0 {
+            if Self.isValidFiniteRect(convertedStrip) {
                 rects.append(convertedStrip)
             }
         }
         reservedRects = rects
-        center = UnitPoint(
-            x: frame.width > 0 ? (wheelFrame.midX - frame.minX) / frame.width : 0.5,
-            y: frame.height > 0 ? (frame.maxY - wheelFrame.midY) / frame.height : 0.5
-        )
-        frameSize = frame.size
-        visibleSize = visible.size
-        visibleOffset = CGPoint(x: visible.minX - frame.minX, y: frame.maxY - visible.maxY)
+
+        if let f = safeFrame, Self.isValidFiniteRect(wheelFrame) {
+            let cx = (wheelFrame.midX - f.minX) / f.width
+            let cy = (f.maxY - wheelFrame.midY) / f.height
+            center = (cx.isFinite && cy.isFinite) ? UnitPoint(x: cx, y: cy) : .center
+        } else {
+            center = .center
+        }
+
+        frameSize = safeFrame?.size ?? .zero
+        visibleSize = safeVisible?.size ?? .zero
+
+        if let f = safeFrame, let v = safeVisible {
+            let dx = v.minX - f.minX
+            let dy = f.maxY - v.maxY
+            visibleOffset = (dx.isFinite && dy.isFinite) ? CGPoint(x: dx, y: dy) : .zero
+        } else {
+            visibleOffset = .zero
+        }
     }
 }
 
