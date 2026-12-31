@@ -501,6 +501,42 @@ public final class HaloState: ObservableObject {
         arcSelectedWindowIndex = nil
     }
 
+    /// Applies asynchronously resolved identity-color and display-name warmup
+    /// patches to `slots`. Returns `true` when at least one slot changed.
+    /// When any slot's app display name changes, reconciles `activeArc` in
+    /// place so an open Action Arc picks up the resolved name without resetting
+    /// its session, windows, or selection state.
+    @discardableResult
+    public func applyWarmupSlotUpdates(
+        colorUpdates: [Int: IdentityColor],
+        nameUpdates: [Int: String]
+    ) -> Bool {
+        guard !colorUpdates.isEmpty || !nameUpdates.isEmpty else { return false }
+        var patchedSlots = slots
+        var colorChanged = false
+        var nameChanged = false
+        for idx in patchedSlots.indices {
+            let slotID = patchedSlots[idx].id
+            if let updatedColor = colorUpdates[slotID],
+               patchedSlots[idx].identityColor != updatedColor {
+                patchedSlots[idx].identityColor = updatedColor
+                colorChanged = true
+            }
+            if let updatedName = nameUpdates[slotID],
+               let app = patchedSlots[idx].app,
+               app.name != updatedName {
+                patchedSlots[idx].app = AppRef(bundleID: app.bundleID, name: updatedName)
+                nameChanged = true
+            }
+        }
+        guard colorChanged || nameChanged else { return false }
+        slots = patchedSlots
+        if nameChanged {
+            reconcileSelectionAndArcAfterSlotUpdate()
+        }
+        return true
+    }
+
     /// Reconcile `activeArc`, `phase`, and `scrollAnchor` after `slotCount`
     /// and/or `slots` change live (for example when an app launches or quits
     /// while the wheel or Action Arc is open).
@@ -620,12 +656,14 @@ public final class HaloState: ObservableObject {
         } else {
             next = delta >= 0 ? 0 : displayed - 1
         }
-        arcHoverChip = nil
-        arcHoverWindowIndex = nil
+        // Assign `arcSelectedWindowIndex` before clearing `arcHoverChip` /
+        // `arcHoverWindowIndex` (handled by `didSet`) so `CombineLatest` over
+        // `($arcSelectedWindowIndex, $arcHoverWindowIndex)` transitions without
+        // a transient `nil` on pointer → keyboard handoffs. Haptics fire
+        // centrally via `HaloWindow.hapticArcWindowObserver`.
         arcSelectedWindowIndex = next
         inputSelectionGeneration &+= 1
         SoundEffectPlayer.shared.play(.slide)
-        HapticFeedback.selectionTick()
         return true
     }
 
@@ -647,7 +685,6 @@ public final class HaloState: ObservableObject {
         if case .committing = phase { return }
         if arcSelectedWindowIndex != nil || inputOwnsSelection {
             guard pointerMoved else { return }
-            arcSelectedWindowIndex = nil
             inputOwnsSelection = false
         }
         let effectiveChip = chip.flatMap { idx -> Int? in
@@ -657,8 +694,13 @@ public final class HaloState: ObservableObject {
         if let chip = effectiveChip {
             if arcHoverChip != chip {
                 arcHoverChip = chip
-            } else if arcHoverWindowIndex != nil {
-                arcHoverWindowIndex = nil
+            } else {
+                if arcSelectedWindowIndex != nil {
+                    arcSelectedWindowIndex = nil
+                }
+                if arcHoverWindowIndex != nil {
+                    arcHoverWindowIndex = nil
+                }
             }
         } else {
             if arcHoverChip != nil {
@@ -674,8 +716,22 @@ public final class HaloState: ObservableObject {
             } else {
                 validWindowIndex = nil
             }
-            if arcHoverWindowIndex != validWindowIndex {
-                arcHoverWindowIndex = validWindowIndex
+            if let validWindowIndex {
+                // Assign `arcHoverWindowIndex` before clearing `arcSelectedWindowIndex`
+                // (handled by `didSet`) so `CombineLatest` never emits a transient
+                // `nil` during keyboard → pointer handoffs.
+                if arcHoverWindowIndex != validWindowIndex {
+                    arcHoverWindowIndex = validWindowIndex
+                } else if arcSelectedWindowIndex != nil {
+                    arcSelectedWindowIndex = nil
+                }
+            } else {
+                if arcSelectedWindowIndex != nil {
+                    arcSelectedWindowIndex = nil
+                }
+                if arcHoverWindowIndex != nil {
+                    arcHoverWindowIndex = nil
+                }
             }
         }
     }

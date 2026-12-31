@@ -24,6 +24,9 @@ public enum StudioThemeForge {
     /// consecutive forge results evenly around the colour wheel.
     public static let goldenAngle: Double = 137.5
 
+    /// Mirrors `StudioTheme.validated()`'s per-theme petal cap.
+    private static let maxPetals = 512
+
     /// Converts an OKLCH colour to an uppercase `#RRGGBB` sRGB hex string using
     /// perceptual OKLCH chroma-bisection gamut mapping so out-of-gamut colours
     /// preserve their lightness and hue instead of clipping raw RGB channels.
@@ -107,7 +110,9 @@ public enum StudioThemeForge {
     /// Forges a harmonious OKLCH palette onto `existing`, updating wheel and
     /// background colours, dimming, opacity, and non-image backdrop while
     /// preserving the user's shape, contour, scale, petals, widgets, ripple,
-    /// texture, and custom background image settings.
+    /// texture, and custom background image settings. Any out-of-range,
+    /// non-finite, or malformed preserved values are sanitized so the result
+    /// always satisfies `StudioTheme.validated()`.
     public static func forge(
         hueDegrees: Double,
         mood: StudioForgeMood = .vibrant,
@@ -115,19 +120,102 @@ public enum StudioThemeForge {
     ) -> StudioTheme {
         let hue = normalizedHue(hueDegrees)
         let tone = Tone(mood: mood)
-        var theme = existing
+        var theme = sanitizedPreservedTheme(existing)
         theme.color = hex(lightness: tone.colorLightness, chroma: tone.colorChroma, hue: hue)
         theme.backgroundColor = hex(
             lightness: tone.backgroundLightness,
             chroma: tone.backgroundChroma,
             hue: hue + tone.backgroundHueShift
         )
-        if existing.backdrop != .image || existing.picture == nil {
+        if theme.backdrop != .image || theme.picture == nil {
             theme.backdrop = tone.backdrop
         }
         theme.dim = tone.dim
         theme.opacity = tone.opacity
         return theme
+    }
+
+    // MARK: - Preserved-theme sanitization
+
+    private static func sanitizedPreservedTheme(_ existing: StudioTheme) -> StudioTheme {
+        let defaults = StudioTheme()
+        var theme = existing
+        if !StudioTheme.validColor(theme.color) {
+            theme.color = defaults.color
+        }
+        if !StudioTheme.validColor(theme.backgroundColor) {
+            theme.backgroundColor = defaults.backgroundColor
+        }
+        theme.scale = clampedFinite(existing.scale, to: 0.75...1.25, default: defaults.scale)
+        theme.opacity = clampedFinite(existing.opacity, to: 0.15...1.0, default: defaults.opacity)
+        theme.curve = clampedFinite(existing.curve, to: 0.0...1.0, default: defaults.curve)
+        theme.shoulder = clampedFinite(existing.shoulder, to: 0.0...1.0, default: defaults.shoulder)
+        theme.dim = clampedFinite(existing.dim, to: 0.0...0.85, default: defaults.dim)
+        theme.cropX = clampedFinite(existing.cropX, to: 0.0...1.0, default: defaults.cropX)
+        theme.cropY = clampedFinite(existing.cropY, to: 0.0...1.0, default: defaults.cropY)
+        if theme.backdrop == .image, theme.picture == nil {
+            theme.backdrop = defaults.backdrop
+        }
+        theme.clock = sanitizedWidget(existing.clock, defaults: defaults.clock)
+        theme.agents = sanitizedWidget(existing.agents, defaults: defaults.agents)
+        theme.petals = sanitizedPetals(existing.petals)
+        return theme
+    }
+
+    private static func sanitizedWidget(
+        _ widget: StudioTheme.Widget,
+        defaults: StudioTheme.Widget
+    ) -> StudioTheme.Widget {
+        var sanitized = widget
+        sanitized.x = clampedFinite(widget.x, to: 0.0...1.0, default: defaults.x)
+        sanitized.y = clampedFinite(widget.y, to: 0.0...1.0, default: defaults.y)
+        sanitized.scale = clampedFinite(widget.scale, to: 0.6...1.6, default: defaults.scale)
+        return sanitized
+    }
+
+    private static func sanitizedPetal(_ petal: StudioTheme.Petal) -> StudioTheme.Petal {
+        let defaults = StudioTheme.Petal()
+        var sanitized = petal
+        if let color = petal.color, !StudioTheme.validColor(color) {
+            sanitized.color = nil
+        }
+        sanitized.length = clampedFinite(petal.length, to: 0.84...1.02, default: defaults.length)
+        sanitized.iconScale = clampedFinite(petal.iconScale, to: 0.74...1.10, default: defaults.iconScale)
+        return sanitized
+    }
+
+    private static func sanitizedPetals(
+        _ rawPetals: [String: StudioTheme.Petal]
+    ) -> [String: StudioTheme.Petal] {
+        guard !rawPetals.isEmpty else { return [:] }
+        var deduplicated: [String: StudioTheme.Petal] = [:]
+        var seenCaseInsensitive: Set<String> = []
+        for rawKey in ProfileTransfer.canonicalFirstKeys(in: rawPetals) {
+            guard let rawPetal = rawPetals[rawKey],
+                  let normalizedKey = StudioTheme.normalizedPetalKey(rawKey)
+            else { continue }
+            let petal = sanitizedPetal(rawPetal)
+            guard !petal.isDefault else { continue }
+            let foldedKey = normalizedKey.lowercased()
+            guard seenCaseInsensitive.insert(foldedKey).inserted else { continue }
+            deduplicated[normalizedKey] = petal
+        }
+        guard deduplicated.count > maxPetals else { return deduplicated }
+        var capped: [String: StudioTheme.Petal] = [:]
+        capped.reserveCapacity(maxPetals)
+        for key in deduplicated.keys.sorted().prefix(maxPetals) {
+            capped[key] = deduplicated[key]
+        }
+        return capped
+    }
+
+    private static func clampedFinite(
+        _ value: Double,
+        to range: ClosedRange<Double>,
+        default defaultValue: Double
+    ) -> Double {
+        guard value.isFinite else { return defaultValue }
+        return min(range.upperBound, max(range.lowerBound, value))
     }
 
     /// Returns the curated `StudioTheme` for a preset.

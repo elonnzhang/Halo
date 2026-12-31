@@ -91,7 +91,8 @@ public final class HaloWindow {
     private var lastHapticArcBundleID: String?
     /// Last hovered Action Arc chip that produced a `selectionTick()`.
     private var lastHapticArcChip: Int?
-    /// Last hovered Action Arc window capsule that produced a `selectionTick()`.
+    /// Last highlighted Action Arc window capsule (keyboard focus or pointer
+    /// hover) that produced a `selectionTick()`.
     private var lastHapticArcWindow: Int?
     internal private(set) var isBackdropPresented = false
     internal private(set) var panelFrameUpdateCount = 0
@@ -467,7 +468,11 @@ public final class HaloWindow {
                     self?.handleHapticArcChip(chip)
                 }
             }
-        self.hapticArcWindowObserver = state.$arcHoverWindowIndex
+        self.hapticArcWindowObserver = Publishers.CombineLatest(
+            state.$arcSelectedWindowIndex,
+            state.$arcHoverWindowIndex
+        )
+            .map { Self.resolvedHapticArcWindowIndex(selected: $0, hovered: $1) }
             .removeDuplicates()
             .sink { [weak self] windowIndex in
                 MainActor.assumeIsolated {
@@ -561,14 +566,29 @@ public final class HaloWindow {
         HapticFeedback.selectionTick()
     }
 
+    nonisolated internal static func resolvedHapticArcWindowIndex(
+        selected: Int?,
+        hovered: Int?
+    ) -> Int? {
+        selected ?? hovered
+    }
+
+    nonisolated internal static func shouldFireHapticArcWindowTick(
+        previous: Int?,
+        next: Int?
+    ) -> Bool {
+        next != nil && next != previous
+    }
+
     private func handleHapticArcWindow(_ windowIndex: Int?) {
-        guard let windowIndex else {
-            lastHapticArcWindow = nil
-            return
-        }
-        guard windowIndex != lastHapticArcWindow else { return }
+        let shouldFire = Self.shouldFireHapticArcWindowTick(
+            previous: lastHapticArcWindow,
+            next: windowIndex
+        )
         lastHapticArcWindow = windowIndex
-        HapticFeedback.selectionTick()
+        if shouldFire {
+            HapticFeedback.selectionTick()
+        }
     }
 
     // MARK: - Summon / dismiss

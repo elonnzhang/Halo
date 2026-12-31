@@ -2179,25 +2179,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
 
                 guard !colorUpdates.isEmpty || !nameUpdates.isEmpty else { return }
-                var patchedSlots = self.state.slots
-                var changed = false
-                for idx in patchedSlots.indices {
-                    let slotID = patchedSlots[idx].id
-                    if let updatedColor = colorUpdates[slotID],
-                       patchedSlots[idx].identityColor != updatedColor {
-                        patchedSlots[idx].identityColor = updatedColor
-                        changed = true
-                    }
-                    if let updatedName = nameUpdates[slotID],
-                       let app = patchedSlots[idx].app,
-                       app.name != updatedName {
-                        patchedSlots[idx].app = AppRef(bundleID: app.bundleID, name: updatedName)
-                        changed = true
-                    }
-                }
-                if changed {
-                    self.state.slots = patchedSlots
-                }
+                self.state.applyWarmupSlotUpdates(
+                    colorUpdates: colorUpdates,
+                    nameUpdates: nameUpdates
+                )
             }
         }
     }

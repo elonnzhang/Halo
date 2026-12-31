@@ -810,7 +810,9 @@ extension RadialView {
     ///   o'clock at full `baseMaxWidth` while shrinking 3/9 o'clock smoothly
     ///   so pills, borders, and shadows never clip against the `NSPanel`.
     /// - When `visibleBounds` is non-nil (panel overhanging a screen edge),
-    ///   shifts `center.x` inward within `[leftBound, rightBound]` and shifts
+    ///   shifts `center.x` inward within `[leftBound, rightBound]` (relaxing the
+    ///   unshifted symmetric canvas cap back up to `min(baseMaxWidth, max(minWidth, visibleSpan))`
+    ///   when a label is horizontally clipped by a screen edge) and shifts
     ///   `center.y` (math y-up) inward within `[bottomBound, topBound]` inset
     ///   by `chipHalfHeight` so top/bottom/corner edge labels stay on-screen.
     /// - When `hasVisibleProfileStrip` is `true`, additionally reserves the
@@ -887,7 +889,16 @@ extension RadialView {
             if leftBound.isFinite, rightBound.isFinite, rightBound > leftBound {
                 let visibleSpan = rightBound - leftBound
                 if visibleSpan.isFinite {
-                    effectiveMaxWidth = min(effectiveMaxWidth, max(safeMinWidth, visibleSpan))
+                    let currentHalfWidth = effectiveMaxWidth / 2
+                    let clipEpsilon: CGFloat = 1e-6
+                    let isHorizontallyClipped =
+                        (safeCenter.x - currentHalfWidth) < (leftBound - clipEpsilon)
+                        || (safeCenter.x + currentHalfWidth) > (rightBound + clipEpsilon)
+                    if isHorizontallyClipped {
+                        effectiveMaxWidth = min(safeBaseMaxWidth, max(safeMinWidth, visibleSpan))
+                    } else {
+                        effectiveMaxWidth = min(effectiveMaxWidth, max(safeMinWidth, visibleSpan))
+                    }
                     if visibleSpan >= effectiveMaxWidth {
                         let halfWidth = effectiveMaxWidth / 2
                         clampedX = min(max(safeCenter.x, leftBound + halfWidth), rightBound - halfWidth)
