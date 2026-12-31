@@ -1392,6 +1392,40 @@ final class PracticeArenaModel: ObservableObject {
             }
         }
         if !extracted.isEmpty || refreshCachedColors {
+            let extractedByLowerKey: [String: IdentityColor] = {
+                var byKey: [String: (trimmed: String, raw: String, color: IdentityColor)] = [:]
+                for (rawKey, optionalColor) in extracted {
+                    guard let color = optionalColor else { continue }
+                    let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let lower = trimmed.lowercased()
+                    if let existing = byKey[lower] {
+                        let candidateClean = rawKey == trimmed
+                        let existingClean = existing.raw == existing.trimmed
+                        let isBetter: Bool
+                        if candidateClean != existingClean {
+                            isBetter = candidateClean
+                        } else if trimmed != existing.trimmed {
+                            isBetter = trimmed < existing.trimmed
+                        } else {
+                            isBetter = rawKey < existing.raw
+                        }
+                        if isBetter {
+                            byKey[lower] = (trimmed, rawKey, color)
+                        }
+                    } else {
+                        byKey[lower] = (trimmed, rawKey, color)
+                    }
+                }
+                return byKey.mapValues(\.color)
+            }()
+            func extractedColor(for trimmedBundleID: String) -> IdentityColor? {
+                if let exact = extracted[trimmedBundleID] {
+                    return exact
+                }
+                return extractedByLowerKey[trimmedBundleID.lowercased()]
+            }
+
             if let delegate,
                let profile = prefs.profiles.first(where: { $0.id == targetProfileID }) {
                 let currentBundleIDs = wheelState.slots.compactMap { $0.app?.bundleID }
@@ -1405,18 +1439,24 @@ final class PracticeArenaModel: ObservableObject {
                     uniquingKeysWith: { first, _ in first }
                 )
                 for slot in wheelState.slots {
-                    guard let bundleID = slot.app?.bundleID else { continue }
-                    if let fresh = byIndex[slot.id], fresh.app?.bundleID == bundleID {
+                    guard let rawBundleID = slot.app?.bundleID else { continue }
+                    let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !bundleID.isEmpty else { continue }
+                    if let fresh = byIndex[slot.id],
+                       let freshBundleID = fresh.app?.bundleID.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !freshBundleID.isEmpty,
+                       freshBundleID.caseInsensitiveCompare(bundleID) == .orderedSame {
                         resolvedBySlot[slot.id] = (fresh.identityColor, fresh.hasCandidateColor)
-                    } else if let raw = extracted[bundleID], let color = raw {
+                    } else if let color = extractedColor(for: bundleID) {
                         resolvedBySlot[slot.id] = (color.sanitized(), true)
                     }
                 }
             } else {
                 for slot in wheelState.slots {
-                    guard let bundleID = slot.app?.bundleID,
-                          let raw = extracted[bundleID],
-                          let color = raw
+                    guard let rawBundleID = slot.app?.bundleID else { continue }
+                    let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !bundleID.isEmpty,
+                          let color = extractedColor(for: bundleID)
                     else { continue }
                     resolvedBySlot[slot.id] = (color.sanitized(), true)
                 }
@@ -2350,7 +2390,10 @@ final class PracticeArenaModel: ObservableObject {
             pinnedBundleIDs: targetProfile.pinnedBundleIDs,
             usageRecords: records,
             identityOverride: { bundleID in
-                targetProfile.identityOverrides[bundleID]
+                ProfileCardModel.resolvedIdentityOverride(
+                    for: bundleID,
+                    in: targetProfile.identityOverrides
+                )
             },
             appRef: { bundleID in
                 let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2382,7 +2425,8 @@ final class PracticeArenaModel: ObservableObject {
         let targets = snapshot.practiceTargets { _ in emptySlotTitle }
         let isRunning: (String) -> Bool
         if let precomputedRunningBundleIDs {
-            isRunning = { precomputedRunningBundleIDs.contains($0) }
+            let runningKeys = StudioSlotRunStatePolicy.normalizedRunningKeys(precomputedRunningBundleIDs)
+            isRunning = { StudioSlotRunStatePolicy.isRunning($0, inNormalizedKeys: runningKeys) }
         } else {
             var runningCache: [String: Bool] = [:]
             isRunning = { bundleID in

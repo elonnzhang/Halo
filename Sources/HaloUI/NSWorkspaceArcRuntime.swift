@@ -46,6 +46,54 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
         return ids
     }
 
+    /// Extracts trimmed, lowercased non-empty bundle identifier keys for live,
+    /// non-prohibited processes (`!isTerminated`, `processIdentifier > 0`, and
+    /// `activationPolicy != .prohibited`) for O(1) case-insensitive run-state checks.
+    internal static func liveRunningBundleIDKeys(
+        from candidates: [LiveRunningCandidate]
+    ) -> Set<String> {
+        var keys: Set<String> = []
+        keys.reserveCapacity(candidates.count)
+        for candidate in candidates {
+            guard !candidate.isTerminated,
+                  candidate.processIdentifier > 0,
+                  candidate.activationPolicy != .prohibited,
+                  let raw = candidate.bundleIdentifier
+            else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            keys.insert(trimmed.lowercased())
+        }
+        return keys
+    }
+
+    /// Returns whether `bundleID` (trimmed, case-insensitively) is present in
+    /// `normalizedKeys` (assumed lowercased). Returns `false` for blank IDs.
+    public static func containsBundleID(
+        _ bundleID: String,
+        inNormalizedKeys normalizedKeys: Set<String>
+    ) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return normalizedKeys.contains(trimmed.lowercased())
+    }
+
+    /// Removes all entries in `bundleIDs` whose trimmed value matches
+    /// `bundleID`'s trimmed value case-insensitively. Safe no-op when
+    /// `bundleID` is blank.
+    public static func removingBundleID(
+        _ bundleID: String,
+        from bundleIDs: Set<String>
+    ) -> Set<String> {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return bundleIDs }
+        return bundleIDs.filter { entry in
+            let entryTrimmed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !entryTrimmed.isEmpty else { return true }
+            return entryTrimmed.caseInsensitiveCompare(trimmed) != .orderedSame
+        }
+    }
+
     /// Pure candidate-matching helper mirroring `matchingRunningApplications(forTrimmedBundleID:)`:
     /// trims `bundleID`, returns `[]` when blank, prefers exact-case matches when at least one
     /// live non-prohibited exact-case candidate exists, and otherwise falls back to case-insensitive
@@ -147,7 +195,7 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
     /// (assumed trimmed). Tries AppKit's exact-case fast path first and falls
     /// back to a case-insensitive scan of `NSWorkspace.shared.runningApplications`
     /// when no live non-prohibited exact-case match exists.
-    internal static func matchingRunningApplications(
+    public static func matchingRunningApplications(
         forTrimmedBundleID trimmed: String
     ) -> [NSRunningApplication] {
         guard !trimmed.isEmpty else { return [] }
@@ -357,6 +405,23 @@ extension NSRunningApplication {
             )
         }
         return NSWorkspaceArcRuntime.liveRunningBundleIDs(from: candidates)
+    }
+
+    /// Single-pass snapshot of trimmed, lowercased live bundle identifier keys
+    /// matching `haloLiveInstance(forBundleID:)` semantics for O(1)
+    /// case-insensitive run-state membership checks.
+    public static func haloLiveRunningBundleIDKeys(
+        from apps: [NSRunningApplication] = NSWorkspace.shared.runningApplications
+    ) -> Set<String> {
+        let candidates = apps.map {
+            NSWorkspaceArcRuntime.LiveRunningCandidate(
+                bundleIdentifier: $0.bundleIdentifier,
+                processIdentifier: $0.processIdentifier,
+                isTerminated: $0.isTerminated,
+                activationPolicy: $0.activationPolicy
+            )
+        }
+        return NSWorkspaceArcRuntime.liveRunningBundleIDKeys(from: candidates)
     }
 }
 

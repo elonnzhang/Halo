@@ -64,11 +64,12 @@ private final class AppCatalogLoader: ObservableObject {
 
                 // Warm the NSImage cache off-main (running apps first, then
                 // installed apps) without rasterizing 160×160 CGImage bitmaps.
+                let runningKeys = GridState.normalizedBundleIDKeys(runningIDs)
                 let runningEntries = scanned
-                    .filter { runningIDs.contains($0.bundleID) }
+                    .filter { $0.normalizedBundleIDKey.map(runningKeys.contains) ?? false }
                     .map { (bundleID: $0.bundleID, url: $0.url) }
                 let installedEntries = scanned
-                    .filter { !runningIDs.contains($0.bundleID) }
+                    .filter { !($0.normalizedBundleIDKey.map(runningKeys.contains) ?? false) }
                     .map { (bundleID: $0.bundleID, url: $0.url) }
                 let prefetchEntries = Array((runningEntries + installedEntries).prefix(80))
                 self.pendingPrefetchEntries = prefetchEntries

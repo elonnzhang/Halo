@@ -481,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       self.state.phase == .hidden
                 else { return }
                 let records = self.usageStore.allRecords().filter {
-                    !Self.systemBundleBlocklist.contains($0.app.bundleID)
+                    !Self.isBlocklistedSystemBundleID($0.app.bundleID)
                 }
                 let runningIDs = await Self.regularRunningBundleIDsOffMain()
                 guard !Task.isCancelled,
@@ -1109,9 +1109,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menuBar.setFocusApp(nil)
             return
         }
-        let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(nameCache[bundleID], for: bundleID)
+        let trimmedBundleID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = WheelSlotNameWarmupPolicy.resolvedCachedName(
+            for: bundleID,
+            nameCache: nameCache,
+            runningNames: [:],
+            usageNames: [:]
+        )
             ?? WheelSlotNameWarmupPolicy.normalizedDisplayName(
-                NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                NSWorkspaceArcRuntime.matchingRunningApplications(forTrimmedBundleID: trimmedBundleID)
                     .first?.localizedName,
                 for: bundleID
             )
@@ -1279,7 +1285,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 AppIconResolver.invalidateMissing(for: bid)
-                let isOnWheel = self.state.slots.contains(where: { $0.app?.bundleID == bid })
+                let isOnWheel = self.state.slots.contains(where: {
+                    LauncherActionArcAnchorPolicy.bundleIDsMatch($0.app?.bundleID, bid)
+                })
                 guard isRegular || isOnWheel else { return }
                 self.recordCachedName(localizedName, for: bid)
                 guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
@@ -1326,18 +1334,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 guard isRegular
-                    || self.lastFrontmostBundleID == bid
-                    || self.state.slots.contains(where: { $0.app?.bundleID == bid })
-                    || (self.state.isGridMode && self.state.gridState.runningBundleIDs.contains(bid))
+                    || LauncherActionArcAnchorPolicy.bundleIDsMatch(self.lastFrontmostBundleID, bid)
+                    || self.state.slots.contains(where: {
+                        LauncherActionArcAnchorPolicy.bundleIDsMatch($0.app?.bundleID, bid)
+                    })
+                    || (self.state.isGridMode && self.state.gridState.isRunning(bundleID: bid))
                 else { return }
                 guard LauncherSuspendPolicy.shouldHandleWorkspaceLifecycleEvent(
                     isSystemSuspended: self.isSystemSuspended
                 ) else {
                     self.cancelPendingRunningIDsPrefetch()
-                    if self.lastFrontmostBundleID == bid {
+                    if LauncherActionArcAnchorPolicy.bundleIDsMatch(self.lastFrontmostBundleID, bid) {
                         self.lastFrontmostBundleID = nil
                     }
-                    if self.pendingPostCommitActivationBundleID == bid {
+                    if LauncherActionArcAnchorPolicy.bundleIDsMatch(self.pendingPostCommitActivationBundleID, bid) {
                         self.pendingPostCommitActivationBundleID = nil
                     }
                     self.pendingSlotRefresh = true
@@ -1549,13 +1559,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         terminatedBundleID: String? = nil
     ) {
         cancelPendingRunningIDsPrefetch()
-        if let bid = terminatedBundleID, bid == lastFrontmostBundleID {
-            let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
+        if let bid = terminatedBundleID,
+           LauncherActionArcAnchorPolicy.bundleIDsMatch(bid, lastFrontmostBundleID) {
+            let stillRunning = NSWorkspaceArcRuntime.matchingRunningApplications(forTrimmedBundleID: bid)
                 .contains { GridState.isLiveRegularRunningApp($0) }
             if !stillRunning {
                 if let frontmost = NSWorkspace.shared.frontmostApplication,
                    let frontBid = GridState.normalizedLiveRegularBundleID(frontmost),
-                   frontBid != bid {
+                   !LauncherActionArcAnchorPolicy.bundleIDsMatch(frontBid, bid) {
                     lastFrontmostBundleID = frontBid
                     recordCachedName(frontmost.localizedName, for: frontBid, overwriteExisting: false)
                 } else {
@@ -1567,16 +1578,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if state.isGridMode {
             if let bid = launchedBundleID {
                 if isLaunchedRegularAlive
-                    && !Self.systemBundleBlocklist.contains(bid)
-                    && !state.gridState.runningBundleIDs.contains(bid) {
+                    && !Self.isBlocklistedSystemBundleID(bid)
+                    && !state.gridState.isRunning(bundleID: bid) {
                     state.gridState.runningBundleIDs.insert(bid)
                 }
             } else if let bid = terminatedBundleID {
-                if state.gridState.runningBundleIDs.contains(bid) {
-                    let stillRunning = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
+                if state.gridState.isRunning(bundleID: bid) {
+                    let stillRunning = NSWorkspaceArcRuntime.matchingRunningApplications(forTrimmedBundleID: bid)
                         .contains { GridState.isLiveRegularRunningApp($0) }
                     if !stillRunning {
-                        state.gridState.runningBundleIDs.remove(bid)
+                        state.gridState.runningBundleIDs = NSWorkspaceArcRuntime.removingBundleID(
+                            bid,
+                            from: state.gridState.runningBundleIDs
+                        )
                     }
                 }
             } else {
@@ -1678,14 +1692,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if changed { state.slots = updated }
     }
 
-    /// Single-pass O(1)-lookup snapshot of live running bundle identifiers
-    /// matching `NSRunningApplication.haloLiveInstance(forBundleID:)` semantics
+    /// Single-pass O(1)-lookup snapshot of trimmed, lowercased live running
+    /// bundle identifier keys matching
+    /// `NSRunningApplication.haloLiveInstance(forBundleID:)` semantics
     /// (excluding terminated processes, non-positive PIDs, and `.prohibited`
     /// background helpers/daemons) without issuing one IPC query per wheel slot.
-    private static func liveRunningBundleIDs(
+    private static func liveRunningBundleIDKeys(
         from runningApplications: [NSRunningApplication] = NSWorkspace.shared.runningApplications
     ) -> Set<String> {
-        NSRunningApplication.haloLiveRunningBundleIDs(from: runningApplications)
+        NSRunningApplication.haloLiveRunningBundleIDKeys(from: runningApplications)
     }
 
     /// AX-free, stably ordered list of currently open regular Dock apps.
@@ -1702,7 +1717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 app,
                 excludingBundleID: selfBundleID
             ),
-                  !UsageInsights.systemBundleBlocklist.contains(bid)
+                  !Self.isBlocklistedSystemBundleID(bid)
             else { return nil }
             return (bid, app.launchDate)
         }
@@ -1809,6 +1824,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UsageInsights.systemBundleBlocklist
     }
 
+    nonisolated private static let systemBundleBlocklistKeys: Set<String> = GridState.normalizedBundleIDKeys(
+        UsageInsights.systemBundleBlocklist
+    )
+
+    nonisolated private static func normalizedBundleKey(_ bundleID: String) -> String? {
+        GridState.normalizedBundleIDKey(bundleID)
+    }
+
+    nonisolated private static func isBlocklistedSystemBundleID(_ bundleID: String) -> Bool {
+        guard let key = normalizedBundleKey(bundleID) else { return false }
+        return systemBundleBlocklistKeys.contains(key)
+    }
+
     /// Refresh the wheel slots after usage history is cleared from Settings
     /// or Diagnostics so auto-filled slots update immediately.
     func refreshSlotsAfterUsageReset() {
@@ -1874,7 +1902,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             frequencyProfile: selected.frequencyProfile,
             pinnedBundleIDs: selected.pinnedBundleIDs,
             usageRecords: usageRecords,
-            identityOverride: { selected.identityOverrides[$0] },
+            identityOverride: {
+                ProfileCardModel.resolvedIdentityOverride(
+                    for: $0,
+                    in: selected.identityOverrides
+                )
+            },
             appRef: { [self] bundleID in
                 if cachedColorsOnly {
                     let resolved = WheelSlotNameWarmupPolicy.resolvedCachedName(
@@ -1888,7 +1921,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return self.appRef(forBundleID: bundleID)
             },
             extractColor: { [self] bundleID in
-                if let cached = self.identityColorCache[bundleID] {
+                guard let key = Self.normalizedBundleKey(bundleID) else { return nil }
+                if let cached = self.identityColorCache[key] {
                     return cached
                 }
                 if cachedColorsOnly {
@@ -1897,7 +1931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // No icon yet (pinned app not installed) stays uncached.
                 guard let icon = AppIconResolver.icon(for: bundleID) else { return nil }
                 let extracted = self.extractor.extract(from: icon)
-                self.identityColorCache[bundleID] = .some(extracted)
+                self.identityColorCache[key] = .some(extracted)
                 return extracted
             },
             resolver: resolver,
@@ -1911,12 +1945,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// True when `identityColorCache` already holds a resolved entry (including
     /// a cached `nil` for greyscale icons) for `bundleID`.
     func hasCachedIdentityColor(for bundleID: String) -> Bool {
-        identityColorCache[bundleID] != nil
+        guard let key = Self.normalizedBundleKey(bundleID) else { return false }
+        return identityColorCache[key] != nil
     }
 
     /// True when `identityColorCache` holds a non-nil chromatic colour (not a cached greyscale `nil`).
     func hasCachedChromaticIdentityColor(for bundleID: String) -> Bool {
-        if case .some(.some) = identityColorCache[bundleID] { return true }
+        guard let key = Self.normalizedBundleKey(bundleID) else { return false }
+        if case .some(.some) = identityColorCache[key] { return true }
         return false
     }
 
@@ -1924,8 +1960,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// without overwriting existing entries, so subsequent `wheelSnapshot`
     /// calls immediately return warm OKLCH colours.
     func seedIdentityColorCache(_ colors: [String: IdentityColor?]) {
-        for (bundleID, color) in colors where identityColorCache[bundleID] == nil {
-            identityColorCache.updateValue(color, forKey: bundleID)
+        for (bundleID, color) in colors {
+            guard let key = Self.normalizedBundleKey(bundleID),
+                  identityColorCache[key] == nil
+            else { continue }
+            identityColorCache.updateValue(color, forKey: key)
         }
     }
 
@@ -1938,8 +1977,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let normalized = WheelSlotNameWarmupPolicy.normalizedDisplayName(rawName, for: key) else {
             return
         }
-        guard overwriteExisting || WheelSlotNameWarmupPolicy.normalizedDisplayName(nameCache[key], for: key) == nil else {
+        guard overwriteExisting || !WheelSlotNameWarmupPolicy.hasCachedName(for: key, in: nameCache) else {
             return
+        }
+        let staleVariantKeys = nameCache.keys.filter { existingKey in
+            existingKey != key && LauncherActionArcAnchorPolicy.bundleIDsMatch(existingKey, key)
+        }
+        for staleKey in staleVariantKeys {
+            nameCache.removeValue(forKey: staleKey)
         }
         if nameCache[key] != normalized {
             nameCache[key] = normalized
@@ -1948,9 +1993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// True when `nameCache` already holds a non-empty, non-placeholder resolved display name for `bundleID`.
     func hasCachedName(for bundleID: String) -> Bool {
-        let trimmedID = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedID.isEmpty else { return false }
-        return WheelSlotNameWarmupPolicy.normalizedDisplayName(nameCache[trimmedID], for: trimmedID) != nil
+        WheelSlotNameWarmupPolicy.hasCachedName(for: bundleID, in: nameCache)
     }
 
     /// Merge off-main resolved localized display names into `nameCache` without
@@ -2004,12 +2047,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // paid for `NSWorkspace.shared.runningApplications`. On `.usageAndPins`
         // profiles, targeted per-slot `runningApplications(withBundleIdentifier:)`
         // lookups (~155 µs) stay ~30× faster than scanning every process (~4.8 ms).
-        let liveRunningIDs = runningAppsSnapshot.map { Self.liveRunningBundleIDs(from: $0) }
+        let liveRunningKeys = runningAppsSnapshot.map { Self.liveRunningBundleIDKeys(from: $0) }
         let nextSlots: [HaloSlot] = snapshot.slots.map { slot in
             if let app = slot.app {
                 let isRunning: Bool
-                if let liveRunningIDs {
-                    isRunning = liveRunningIDs.contains(app.bundleID)
+                if let liveRunningKeys {
+                    isRunning = NSWorkspaceArcRuntime.containsBundleID(
+                        app.bundleID,
+                        inNormalizedKeys: liveRunningKeys
+                    )
                 } else {
                     isRunning = NSRunningApplication.haloLiveInstance(forBundleID: app.bundleID) != nil
                 }
@@ -2123,9 +2169,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     for (rawBid, rawName) in resolvedNames {
                         let bid = rawBid.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !bid.isEmpty else { continue }
-                        if let existing = WheelSlotNameWarmupPolicy.normalizedDisplayName(
-                            self.nameCache[bid],
-                            for: bid
+                        if let existing = WheelSlotNameWarmupPolicy.resolvedCachedName(
+                            for: bid,
+                            nameCache: self.nameCache,
+                            runningNames: [:],
+                            usageNames: [:]
                         ) {
                             effectiveResolvedNames[bid] = existing
                         } else if let normalized = WheelSlotNameWarmupPolicy.normalizedDisplayName(
@@ -2248,8 +2296,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func appRef(forBundleID id: String) -> AppRef {
-        let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(nameCache[key], for: key)
+        let name = WheelSlotNameWarmupPolicy.resolvedCachedName(
+            for: id,
+            nameCache: nameCache,
+            runningNames: [:],
+            usageNames: [:]
+        )
             ?? lookupAppName(bundleID: id)
             ?? id
         return AppRef(bundleID: id, name: name)
@@ -3261,7 +3313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the cached list so cycle Tab → ALL → Tab → ALL doesn't churn
         // the disk.
         let records = usageStore.allRecords().filter {
-            !Self.systemBundleBlocklist.contains($0.app.bundleID)
+            !Self.isBlocklistedSystemBundleID($0.app.bundleID)
         }
         let cachedRunningIDs = summonRunningIDs
         cancelPendingRunningIDsPrefetch()

@@ -427,7 +427,7 @@ public struct PracticeSession: Equatable, Sendable {
 
         guard Self.unavailability(mode: mode, slots: normalizedSlots) == nil,
               let refreshedCurrent = normalizedSlots.first(where: { $0.slotIndex == current.slotIndex }),
-              refreshedCurrent.bundleID == current.bundleID
+              Self.bundleIDsMatch(refreshedCurrent.bundleID, current.bundleID)
         else {
             return PracticeSession(mode: mode, slots: normalizedSlots, seed: seed)
         }
@@ -481,39 +481,61 @@ public struct PracticeSession: Equatable, Sendable {
     /// `.inProgress(round:)`, `.completed`, and `.unavailable` sessions.
     public func updatingDisplayNames(_ namesByBundleID: [String: String]) -> PracticeSession {
         guard !namesByBundleID.isEmpty else { return self }
-        var normalized: [String: String] = [:]
-        normalized.reserveCapacity(namesByBundleID.count)
-        for (rawBundleID, rawName) in namesByBundleID {
-            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let name = WheelSlotNameWarmupPolicy.normalizedDisplayName(
-                rawName,
-                for: bundleID
-            ) else { continue }
-            normalized[bundleID] = name
-        }
-        guard !normalized.isEmpty else { return self }
 
         var copy = self
         var changed = false
         for index in copy.slots.indices {
-            guard let rawBundleID = copy.slots[index].bundleID else { continue }
-            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let updatedName = normalized[bundleID],
+            guard let rawBundleID = copy.slots[index].bundleID,
+                  let updatedName = WheelSlotNameWarmupPolicy.resolvedCachedName(
+                      for: rawBundleID,
+                      nameCache: namesByBundleID,
+                      runningNames: [:],
+                      usageNames: [:]
+                  ),
                   copy.slots[index].appName != updatedName
             else { continue }
             copy.slots[index].appName = updatedName
             changed = true
         }
         for index in copy.targets.indices {
-            guard let rawBundleID = copy.targets[index].bundleID else { continue }
-            let bundleID = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let updatedName = normalized[bundleID],
+            guard let rawBundleID = copy.targets[index].bundleID,
+                  let updatedName = WheelSlotNameWarmupPolicy.resolvedCachedName(
+                      for: rawBundleID,
+                      nameCache: namesByBundleID,
+                      runningNames: [:],
+                      usageNames: [:]
+                  ),
                   copy.targets[index].appName != updatedName
             else { continue }
             copy.targets[index].appName = updatedName
             changed = true
         }
         return changed ? copy : self
+    }
+
+    private static func normalizedBundleID(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else { return nil }
+        return trimmed
+    }
+
+    private static func bundleIDKey(_ raw: String?) -> String? {
+        normalizedBundleID(raw)?.lowercased()
+    }
+
+    private static func bundleIDsMatch(_ lhs: String?, _ rhs: String?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case (let l?, let r?):
+            guard let lKey = bundleIDKey(l), let rKey = bundleIDKey(r) else {
+                return false
+            }
+            return lKey == rKey
+        default:
+            return false
+        }
     }
 
     // MARK: - Statistics
@@ -1112,22 +1134,26 @@ public struct PracticeSession: Equatable, Sendable {
         cachedChromaticBundleIDs: Set<String>,
         cachedMonochromeBundleIDs: Set<String> = []
     ) -> PracticeColorWarmupPlan {
+        let normalizedOverrides = Set(overrideBundleIDs.compactMap { bundleIDKey($0) })
+        let normalizedChromatic = Set(cachedChromaticBundleIDs.compactMap { bundleIDKey($0) })
+        let normalizedMonochrome = Set(cachedMonochromeBundleIDs.compactMap { bundleIDKey($0) })
+
         var hasNewlyCachedColors = false
         var missingBundleIDs: [String] = []
-        var seenMissing = Set<String>()
+        var seenMissingKeys = Set<String>()
         for target in targets {
             guard target.isApp,
-                  let bundleID = target.bundleID,
-                  !bundleID.isEmpty,
-                  target.color == nil,
-                  !overrideBundleIDs.contains(bundleID)
+                  let trimmed = normalizedBundleID(target.bundleID),
+                  target.color == nil
             else { continue }
-            if cachedChromaticBundleIDs.contains(bundleID) {
+            let key = trimmed.lowercased()
+            guard !normalizedOverrides.contains(key) else { continue }
+            if normalizedChromatic.contains(key) {
                 hasNewlyCachedColors = true
-            } else if cachedMonochromeBundleIDs.contains(bundleID) {
+            } else if normalizedMonochrome.contains(key) {
                 continue
-            } else if seenMissing.insert(bundleID).inserted {
-                missingBundleIDs.append(bundleID)
+            } else if seenMissingKeys.insert(key).inserted {
+                missingBundleIDs.append(trimmed)
             }
         }
         return PracticeColorWarmupPlan(

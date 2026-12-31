@@ -40,14 +40,30 @@ public enum SettingsAppMetadataPolicy {
         return name
     }
 
+    /// Resolves a valid localized display name for `bundleID` in `map`:
+    /// exact trimmed key first, then deterministic case-insensitive fallback
+    /// (rejecting blank values and raw-bundleID placeholders).
+    private static func lookupDisplayName(
+        for bundleID: String,
+        in map: [String: String]
+    ) -> String? {
+        WheelSlotNameWarmupPolicy.resolvedCachedName(
+            for: bundleID,
+            nameCache: map,
+            runningNames: [:],
+            usageNames: [:]
+        )
+    }
+
     /// Returns the deterministic sorted list of active bundle IDs that still
     /// need an off-main localized display name probe.
     ///
     /// Excludes any ID that already has a valid normalized name in
     /// `snapshotNames` or `cachedNames`, or that has already been probed and
-    /// recorded in `probedMissingIDs`. Legacy blank or raw-bundleID
-    /// placeholders in `cachedNames` do not satisfy the cache check, so they
-    /// remain eligible for re-probing and upgrade.
+    /// recorded in `probedMissingIDs` (all checked case-insensitively).
+    /// Legacy blank or raw-bundleID placeholders in `cachedNames` do not
+    /// satisfy the cache check, so they remain eligible for re-probing and
+    /// upgrade.
     public static func pendingNameProbeBundleIDs(
         activeIDs: some Sequence<String>,
         snapshotNames: [String: String] = [:],
@@ -55,21 +71,28 @@ public enum SettingsAppMetadataPolicy {
         probedMissingIDs: Set<String>
     ) -> [String] {
         let normalizedActive = normalizedMetadataBundleIDs(activeIDs)
-        let normalizedMissing = Set(normalizedMetadataBundleIDs(probedMissingIDs))
+        let normalizedMissingKeys = Set(
+            normalizedMetadataBundleIDs(probedMissingIDs).map { $0.lowercased() }
+        )
         return normalizedActive.filter { id in
-            if normalizedEditorDisplayName(candidate: snapshotNames[id], forBundleID: id) != nil {
+            if lookupDisplayName(for: id, in: snapshotNames) != nil {
                 return false
             }
-            if normalizedEditorDisplayName(candidate: cachedNames[id], forBundleID: id) != nil {
+            if lookupDisplayName(for: id, in: cachedNames) != nil {
                 return false
             }
-            return !normalizedMissing.contains(id)
+            return !normalizedMissingKeys.contains(id.lowercased())
         }
     }
 
     /// Applies newly resolved display names and completed probe IDs into
     /// `cachedNames` and `probedMissingIDs`, pruning inactive keys and
     /// stripping stale blank/placeholder entries from `cachedNames`.
+    ///
+    /// Resolves each active key individually (preferring fresh `resolvedNames`
+    /// over `cachedNames`, checking exact trimmed key first then deterministic
+    /// case-insensitive fallback) so coexisting case-variant active keys never
+    /// erase each other or falsely enter `probedMissingIDs`.
     ///
     /// Probed IDs that still lack a valid display name are recorded in
     /// `probedMissingIDs` instead of poisoning `cachedNames` with the raw
@@ -81,50 +104,28 @@ public enum SettingsAppMetadataPolicy {
         into cachedNames: inout [String: String],
         probedMissingIDs: inout Set<String>
     ) {
-        let normalizedActive = Set(normalizedMetadataBundleIDs(activeSet))
-
-        var sanitizedExisting: [String: String] = [:]
-        sanitizedExisting.reserveCapacity(cachedNames.count)
-        for (rawKey, rawName) in cachedNames.sorted(by: { $0.key < $1.key }) {
-            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard normalizedActive.contains(key),
-                  let validName = normalizedEditorDisplayName(
-                      candidate: rawName,
-                      forBundleID: key
-                  )
-            else { continue }
-            sanitizedExisting[key] = validName
-        }
+        let normalizedActiveList = normalizedMetadataBundleIDs(activeSet)
+        let existingMissingKeys = Set(
+            normalizedMetadataBundleIDs(probedMissingIDs).map { $0.lowercased() }
+        )
+        let probedKeys = Set(
+            normalizedMetadataBundleIDs(probedIDs).map { $0.lowercased() }
+        )
 
         var nextCached: [String: String] = [:]
-        nextCached.reserveCapacity(max(sanitizedExisting.count, resolvedNames.count))
-        for (rawKey, rawName) in resolvedNames.sorted(by: { $0.key < $1.key }) {
-            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard normalizedActive.contains(key),
-                  let validName = normalizedEditorDisplayName(
-                      candidate: rawName,
-                      forBundleID: key
-                  )
-            else { continue }
-            nextCached[key] = validName
-        }
+        nextCached.reserveCapacity(normalizedActiveList.count)
+        var nextProbedMissing: Set<String> = []
 
-        // Preserve existing valid cached names for active keys not overwritten
-        // by fresh `resolvedNames`.
-        WheelSlotNameWarmupPolicy.mergeNormalizedNames(sanitizedExisting, into: &nextCached)
-
-        var nextProbedMissing = Set(normalizedMetadataBundleIDs(probedMissingIDs))
-            .intersection(normalizedActive)
-        nextProbedMissing.subtract(nextCached.keys)
-
-        for probedID in normalizedMetadataBundleIDs(probedIDs) where normalizedActive.contains(probedID) {
-            if normalizedEditorDisplayName(
-                candidate: nextCached[probedID],
-                forBundleID: probedID
-            ) == nil {
-                nextProbedMissing.insert(probedID)
+        for activeKey in normalizedActiveList {
+            if let fresh = lookupDisplayName(for: activeKey, in: resolvedNames) {
+                nextCached[activeKey] = fresh
+            } else if let preserved = lookupDisplayName(for: activeKey, in: cachedNames) {
+                nextCached[activeKey] = preserved
             } else {
-                nextProbedMissing.remove(probedID)
+                let lowerKey = activeKey.lowercased()
+                if existingMissingKeys.contains(lowerKey) || probedKeys.contains(lowerKey) {
+                    nextProbedMissing.insert(activeKey)
+                }
             }
         }
 
@@ -142,14 +143,8 @@ public enum SettingsAppMetadataPolicy {
     ) -> [String] {
         let uniqueIDs = normalizedMetadataBundleIDs(rawIDs)
         return uniqueIDs.sorted { lhsID, rhsID in
-            let lhsLabel = normalizedEditorDisplayName(
-                candidate: cachedNames[lhsID],
-                forBundleID: lhsID
-            ) ?? lhsID
-            let rhsLabel = normalizedEditorDisplayName(
-                candidate: cachedNames[rhsID],
-                forBundleID: rhsID
-            ) ?? rhsID
+            let lhsLabel = lookupDisplayName(for: lhsID, in: cachedNames) ?? lhsID
+            let rhsLabel = lookupDisplayName(for: rhsID, in: cachedNames) ?? rhsID
             let comparison = lhsLabel.localizedCaseInsensitiveCompare(rhsLabel)
             if comparison != .orderedSame {
                 return comparison == .orderedAscending
@@ -167,10 +162,7 @@ public enum SettingsAppMetadataPolicy {
         fallback: String? = nil
     ) -> String {
         let key = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let cached = normalizedEditorDisplayName(
-            candidate: cachedNames[key],
-            forBundleID: key
-        ) {
+        if let cached = lookupDisplayName(for: key, in: cachedNames) {
             return cached
         }
         if let validFallback = normalizedEditorDisplayName(
@@ -193,7 +185,11 @@ public enum SettingsAppMetadataPolicy {
     ) -> Bool {
         let target = targetBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty else { return false }
-        if resolvedBundleID?.trimmingCharacters(in: .whitespacesAndNewlines) != target {
+        let resolved = resolvedBundleID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let resolved,
+              !resolved.isEmpty,
+              resolved.caseInsensitiveCompare(target) == .orderedSame
+        else {
             return true
         }
         if isProbedMissing {

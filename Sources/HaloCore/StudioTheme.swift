@@ -319,6 +319,31 @@ public enum StudioSlotRunStatePolicy {
         }
     }
 
+    /// Normalizes running bundle IDs into trimmed, lowercased lookup keys,
+    /// discarding blank or whitespace-only entries.
+    public static func normalizedRunningKeys(
+        _ runningIDs: some Sequence<String>
+    ) -> Set<String> {
+        var keys = Set<String>()
+        for raw in runningIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            keys.insert(trimmed.lowercased())
+        }
+        return keys
+    }
+
+    /// Returns `true` when `bundleID` (trimmed, non-empty, case-insensitive)
+    /// matches an entry in pre-normalized `runningKeys`.
+    public static func isRunning(
+        _ bundleID: String,
+        inNormalizedKeys runningKeys: Set<String>
+    ) -> Bool {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return runningKeys.contains(trimmed.lowercased())
+    }
+
     /// Updates `.running` / `.launchable` states from `runningIDs` while
     /// preserving `.empty`, `.launching`, `.failed`, and slots without a bundle
     /// identifier. Returns `nil` if no slot changed so callers can avoid
@@ -327,13 +352,16 @@ public enum StudioSlotRunStatePolicy {
         _ runningIDs: Set<String>,
         to slots: [SlotEntry]
     ) -> [SlotEntry]? {
+        let runningKeys = normalizedRunningKeys(runningIDs)
         var updated = slots
         var changed = false
         for index in updated.indices {
             let slot = updated[index]
-            guard let bundleID = slot.bundleID, !bundleID.isEmpty else { continue }
+            guard let rawBundleID = slot.bundleID else { continue }
+            let trimmed = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
             guard slot.runState == .running || slot.runState == .launchable else { continue }
-            let nextState: RunState = runningIDs.contains(bundleID) ? .running : .launchable
+            let nextState: RunState = runningKeys.contains(trimmed.lowercased()) ? .running : .launchable
             if nextState != slot.runState {
                 updated[index].runState = nextState
                 changed = true

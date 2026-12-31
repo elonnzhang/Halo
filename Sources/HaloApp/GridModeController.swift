@@ -482,7 +482,7 @@ final class GridModeController {
             isTerminated: false,
             processIdentifier: 1
         ) else { return [] }
-        return NSRunningApplication.runningApplications(withBundleIdentifier: normalizedID)
+        return NSWorkspaceArcRuntime.matchingRunningApplications(forTrimmedBundleID: normalizedID)
             .filter { GridState.isLiveRegularRunningApp($0) }
     }
 
@@ -496,7 +496,10 @@ final class GridModeController {
             terminateAccepted: accepted,
             remainingUnterminatedCount: remainingUnterminated
         ) {
-            state.gridState.runningBundleIDs.remove(bundleID)
+            state.gridState.runningBundleIDs = NSWorkspaceArcRuntime.removingBundleID(
+                bundleID,
+                from: state.gridState.runningBundleIDs
+            )
         }
         return accepted
     }
