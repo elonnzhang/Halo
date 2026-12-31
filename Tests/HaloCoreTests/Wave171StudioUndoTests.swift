@@ -207,4 +207,77 @@ final class Wave171StudioUndoTests: XCTestCase {
         XCTAssertTrue(draft.canUndo)
         XCTAssertFalse(draft.canRedo)
     }
+
+    // MARK: - Accurate canUndo during open continuous gestures
+
+    func testOpenContinuousGestureRoundTripWithoutPriorHistoryTracksEffectiveCanUndo() {
+        let t0 = StudioTheme()
+        var t1 = t0
+        t1.curve = 0.72
+        var t2 = t0
+        t2.curve = 0.35
+
+        var draft = StudioDraft(theme: t0)
+        XCTAssertFalse(draft.canUndo)
+
+        draft.edit(t1, coalescing: "curve")
+        XCTAssertTrue(draft.canUndo)
+
+        // Still inside open gesture (no endGesture()), returned to origin T0.
+        draft.edit(t0, coalescing: "curve")
+        XCTAssertEqual(draft.theme, t0)
+        XCTAssertFalse(draft.canUndo, "open round-trip with no prior history has no effective undo")
+
+        // Continuing the same open gesture away from T0 restores canUndo and still undoes to T0.
+        draft.edit(t2, coalescing: "curve")
+        XCTAssertTrue(draft.canUndo)
+        draft.undo()
+        XCTAssertEqual(draft.theme, t0)
+        XCTAssertFalse(draft.canUndo)
+        XCTAssertTrue(draft.canRedo)
+    }
+
+    func testOpenContinuousGestureRoundTripWithPriorHistoryKeepsCanUndoTrueAndUndoesToPriorState() {
+        let tPrev = StudioTheme()
+        var t0 = tPrev
+        t0.shape = .leaf
+        var t1 = t0
+        t1.curve = 0.85
+
+        var draft = StudioDraft(theme: tPrev)
+        draft.edit(t0)
+
+        draft.edit(t1, coalescing: "curve")
+        XCTAssertTrue(draft.canUndo)
+
+        // Still inside open gesture, returned to T0: T_prev underneath keeps canUndo true.
+        draft.edit(t0, coalescing: "curve")
+        XCTAssertTrue(draft.canUndo)
+
+        draft.undo()
+        XCTAssertEqual(draft.theme, tPrev, "single undo must jump straight to T_prev")
+        XCTAssertFalse(draft.canUndo)
+        XCTAssertTrue(draft.canRedo)
+    }
+
+    func testDiscreteRoundTripWithoutCoalescingPreservesCanUndo() {
+        let t0 = StudioTheme()
+        var t1 = t0
+        t1.shape = .petal
+
+        var draft = StudioDraft(theme: t0)
+        draft.edit(t1, coalescing: nil)
+        draft.edit(t0, coalescing: nil)
+
+        XCTAssertEqual(draft.theme, t0)
+        XCTAssertTrue(draft.canUndo, "discrete round-trip edits remain undoable step by step")
+
+        draft.undo()
+        XCTAssertEqual(draft.theme, t1)
+        XCTAssertTrue(draft.canUndo)
+
+        draft.undo()
+        XCTAssertEqual(draft.theme, t0)
+        XCTAssertFalse(draft.canUndo)
+    }
 }

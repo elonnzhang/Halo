@@ -679,31 +679,26 @@ final class GridModeController {
                 return .handled
             }
         }
-        // Unmatched pure ⌘ stays handled so background Halo windows (e.g.
-        // Settings) don't receive stray ⌘W / ⌘,; system chords (⌘⇧3/4/5,
-        // ⌘⌃Q, ⌘⌥Esc, ⌃1–9, ⌥ chords) pass through instead of being swallowed.
-        // Gate search input on raw modifier flags so holding a summon key like
-        // Left `⌥` + a letter never injects macOS Option glyphs (`œ`, `ß`) into
-        // the search query.
+        // Unmatched pure ⌘ and held-summon fallback chords stay handled so
+        // background Halo windows (e.g. Settings) don't receive stray ⌘W / ⌘,
+        // and held summon keys + letters never leak or inject macOS Option
+        // glyphs (`œ`, `ß`) into the search query; effective system chords
+        // (⌘⇧3/4/5, ⌘⌃Q, ⌘⌥Esc, ⌃1–9, unstripped ⌥ chords) pass through.
         // Live-key character routing for the remaining keystrokes goes through
         // `characters` (NOT charactersIgnoringModifiers) so ⇧ produces capital
         // letters. Filter to printable ASCII so we don't pollute the query.
-        if !GridKeyRouting.allowsSearchTextInput(
+        switch GridKeyRouting.unmatchedInputOutcome(
             rawHasCommand: rawHasCommand,
             rawHasControl: rawHasControl,
-            rawHasOption: rawHasOption
+            rawHasOption: rawHasOption,
+            effective: effective
         ) {
-            switch GridKeyRouting.unmatchedModifierOutcome(
-                hasCommand: rawHasCommand,
-                hasControl: rawHasControl,
-                hasOption: rawHasOption,
-                hasShift: rawHasShift
-            ) {
-            case .handled:
-                return .handled
-            case .passThrough:
-                return .passThrough
-            }
+        case .handled:
+            return .handled
+        case .passThrough:
+            return .passThrough
+        case .appendSearchText:
+            break
         }
         if let chars = event.characters, !chars.isEmpty {
             for ch in chars where ch.isLetter || ch.isNumber

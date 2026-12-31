@@ -238,6 +238,12 @@ public final class HaloState: ObservableObject {
     /// capsule beside the Action Arc. Set by `ActionArcController`.
     public var onSelectArcWindow: ((Int, String) -> Void)?
 
+    /// Returns `true` when `⌃ Control` is currently held as an active
+    /// hold-to-summon modifier, so secondary-click catchers (`ProfileTabBar`
+    /// and `HoneycombLensView`) let `⌃+left-click` fall through as a normal
+    /// left-click instead of opening a context menu. Set by `AppDelegate`.
+    public var isControlSummonModifierHeld: (() -> Bool)?
+
     public init() {}
 
     public var currentHoverSlot: Int? {

@@ -1168,6 +1168,48 @@ public enum GridKeyRouting {
         }
         return .handled
     }
+
+    public enum UnmatchedInputOutcome: Equatable, Sendable {
+        case appendSearchText
+        case handled
+        case passThrough
+    }
+
+    /// Combined fallback routing for ALL Launchpad keystrokes that did not
+    /// match navigation, commit, Backspace, or dedicated ALL shortcuts.
+    ///
+    /// - Search text input is gated on raw modifier flags (`allowsSearchTextInput`)
+    ///   so held summon modifiers (e.g. Left `⌥`) never inject macOS Option
+    ///   dead-key / symbol glyphs (`œ`, `ß`) into the search query.
+    /// - All remaining non-search keystrokes are evaluated against `effective`
+    ///   (post-summon-stripping) modifiers via `unmatchedModifierOutcome`, so
+    ///   held summon keys + letters or held Left `⌥` + `⌘W`/`⌘,` stay `.handled`
+    ///   while effective system chords (`⌘⇧4`, `⌃1`, `⌥⌘Esc`, …) pass through.
+    public static func unmatchedInputOutcome(
+        rawHasCommand: Bool,
+        rawHasControl: Bool,
+        rawHasOption: Bool,
+        effective: WheelKeyRouting.EffectiveModifiers
+    ) -> UnmatchedInputOutcome {
+        if allowsSearchTextInput(
+            rawHasCommand: rawHasCommand,
+            rawHasControl: rawHasControl,
+            rawHasOption: rawHasOption
+        ) {
+            return .appendSearchText
+        }
+        switch unmatchedModifierOutcome(
+            hasCommand: effective.hasCommand,
+            hasControl: effective.hasControl,
+            hasOption: effective.hasOption,
+            hasShift: effective.hasShift
+        ) {
+        case .handled:
+            return .handled
+        case .passThrough:
+            return .passThrough
+        }
+    }
 }
 
 /// Pure scroll-wheel and trackpad gesture routing policy for the full-screen

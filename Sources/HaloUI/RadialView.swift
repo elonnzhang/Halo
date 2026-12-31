@@ -512,6 +512,7 @@ public struct RadialView: View {
                 activeID: state.activeProfileID,
                 onSwitch: { id in state.onSwitchProfile?(id) },
                 onSecondaryClick: arcActive ? nil : { id, point in state.onProfileContextMenu?(id, point) },
+                isControlSummonModifierHeld: state.isControlSummonModifierHeld,
                 maxWidth: hBounds.maxWidth,
                 reduceTransparencyOverride: isReduceTransparency
             )

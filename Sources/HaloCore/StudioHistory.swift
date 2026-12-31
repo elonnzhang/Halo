@@ -21,6 +21,15 @@ public struct StudioHistory<Value: Equatable & Sendable>: Equatable, Sendable {
     public var undoCount: Int { past.count }
     public var redoCount: Int { future.count }
 
+    /// Returns `true` when undoing from `current` will produce a real state
+    /// transition even if an open continuous gesture has returned to its
+    /// starting snapshot (so a lone matching top entry is not an effective undo,
+    /// while either a differing top entry or an earlier entry beneath it is).
+    public func hasEffectiveUndo(from current: Value) -> Bool {
+        guard let last = past.last else { return false }
+        return last != current || past.count > 1
+    }
+
     /// All snapshots currently retained across the undo and redo stacks
     /// (in chronological order, excluding the caller-owned current value).
     public var allSnapshots: [Value] {

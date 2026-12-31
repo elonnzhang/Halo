@@ -309,6 +309,48 @@ final class HoneycombLensInteractionGuardTests: XCTestCase {
         }
     }
 
+    func test_secondaryClickCatcher_ignoreControlClickPolicy() throws {
+        typealias Catcher = SecondaryClickCatcher.CatcherView
+
+        // ⌃+left-click: secondary when ignoreControlClick == false, normal left-click when true.
+        XCTAssertTrue(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control], ignoreControlClick: false))
+        XCTAssertFalse(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control], ignoreControlClick: true))
+        XCTAssertTrue(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control, .capsLock], ignoreControlClick: false))
+        XCTAssertFalse(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control, .capsLock], ignoreControlClick: true))
+
+        // Real right-mouse events ALWAYS remain secondary clicks regardless of ignoreControlClick or ⌃.
+        for type: NSEvent.EventType in [.rightMouseDown, .rightMouseUp, .rightMouseDragged] {
+            for flags: NSEvent.ModifierFlags in [[], [.control], [.control, .command], [.shift]] {
+                XCTAssertTrue(Catcher.isSecondaryClick(type: type, modifierFlags: flags, ignoreControlClick: false))
+                XCTAssertTrue(Catcher.isSecondaryClick(type: type, modifierFlags: flags, ignoreControlClick: true))
+            }
+        }
+
+        // Multi-modifier chords and unmodified left clicks are never secondary clicks in either mode.
+        for flags: NSEvent.ModifierFlags in [[], [.control, .command], [.control, .shift], [.control, .option]] {
+            XCTAssertFalse(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: flags, ignoreControlClick: false))
+            XCTAssertFalse(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: flags, ignoreControlClick: true))
+        }
+
+        // Non-click / release events remain false when ignoreControlClick == true.
+        for otherType: NSEvent.EventType in [.leftMouseUp, .leftMouseDragged, .mouseMoved, .otherMouseDown] {
+            XCTAssertFalse(Catcher.isSecondaryClick(type: otherType, modifierFlags: [.control], ignoreControlClick: true))
+        }
+
+        // NSEvent overload propagates ignoreControlClick.
+        let ctrlLeft = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: .zero, modifierFlags: [.control],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let ctrlRight = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [.control],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        XCTAssertTrue(Catcher.isSecondaryClick(ctrlLeft, ignoreControlClick: false))
+        XCTAssertFalse(Catcher.isSecondaryClick(ctrlLeft, ignoreControlClick: true))
+        XCTAssertTrue(Catcher.isSecondaryClick(ctrlRight, ignoreControlClick: true))
+    }
+
     private func waitUntil(
         timeoutSeconds: TimeInterval = 1.6,
         condition: @MainActor () -> Bool

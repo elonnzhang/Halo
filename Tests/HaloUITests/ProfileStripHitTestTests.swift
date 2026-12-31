@@ -191,6 +191,49 @@ final class ProfileStripHitTestTests: XCTestCase {
         XCTAssertFalse(Catcher.isSecondaryClick(try event(.leftMouseUp)))
     }
 
+    func test_secondaryClickCatcher_ignoreControlClickPolicy() throws {
+        typealias Catcher = ProfilePillSecondaryClickCatcher.CatcherView
+
+        // Defaults keep control-summon hook nil.
+        let state = HaloState()
+        XCTAssertNil(state.isControlSummonModifierHeld)
+        let bar = ProfileTabBar(pills: [], activeID: nil, onSwitch: { _ in })
+        XCTAssertNil(bar.isControlSummonModifierHeld)
+
+        // ⌃+left-click: secondary when ignoreControlClick == false, ignored when true.
+        XCTAssertTrue(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control], ignoreControlClick: false))
+        XCTAssertFalse(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control], ignoreControlClick: true))
+        XCTAssertTrue(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control, .capsLock], ignoreControlClick: false))
+        XCTAssertFalse(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: [.control, .capsLock], ignoreControlClick: true))
+
+        // Real right-mouse events ALWAYS remain secondary clicks, with or without ⌃, even when ignoreControlClick == true.
+        for type: NSEvent.EventType in [.rightMouseDown, .rightMouseUp, .rightMouseDragged] {
+            for flags: NSEvent.ModifierFlags in [[], [.control], [.control, .command], [.shift]] {
+                XCTAssertTrue(Catcher.isSecondaryClick(type: type, modifierFlags: flags, ignoreControlClick: false))
+                XCTAssertTrue(Catcher.isSecondaryClick(type: type, modifierFlags: flags, ignoreControlClick: true))
+            }
+        }
+
+        // Multi-modifier chords and unmodified left clicks are never secondary clicks in either mode.
+        for flags: NSEvent.ModifierFlags in [[], [.control, .command], [.control, .shift], [.control, .option]] {
+            XCTAssertFalse(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: flags, ignoreControlClick: false))
+            XCTAssertFalse(Catcher.isSecondaryClick(type: .leftMouseDown, modifierFlags: flags, ignoreControlClick: true))
+        }
+
+        // NSEvent convenience overload propagates ignoreControlClick.
+        let ctrlLeft = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: .zero, modifierFlags: [.control],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        let ctrlRight = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: .zero, modifierFlags: [.control],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        XCTAssertTrue(Catcher.isSecondaryClick(ctrlLeft, ignoreControlClick: false))
+        XCTAssertFalse(Catcher.isSecondaryClick(ctrlLeft, ignoreControlClick: true))
+        XCTAssertTrue(Catcher.isSecondaryClick(ctrlRight, ignoreControlClick: true))
+    }
+
     /// RadialView attaches a catcher to every named pill (never ALL), and a
     /// right-click on one forwards that pill's id through
     /// `HaloState.onProfileContextMenu`.

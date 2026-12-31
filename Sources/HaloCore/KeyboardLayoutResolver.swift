@@ -232,10 +232,15 @@ public enum KeyboardLayoutResolver {
     ///   when `characters` is nil, empty, or `"="` (preserving US QWERTY `⌘⇧=`
     ///   where AppKit reports `"="` + `"+"`, without overriding conflicting
     ///   Command-layer characters like `Dvorak - QWERTY ⌘` `⌘⇧]` (`"}"`) or
-    ///   German QWERTZ `⌘⇧+` (`"*"`)); unshifted `"="` / `"-"` / `"0"` prefer
-    ///   non-empty `characters` (falling back to `charactersIgnoringModifiers`
-    ///   only when `characters` is nil or empty) so `Dvorak - QWERTY ⌘` `⌘]` /
-    ///   `⌘'` never misroute and German QWERTZ `⌘⇧0` (`=`) never zooms or resets.
+    ///   German QWERTZ `⌘⇧+` (`"*"`)); shifted `"0"` (`hasShift &&
+    ///   charactersIgnoringModifiers == "0"`) → `.reset` when `characters` is
+    ///   nil, empty, `"0"`, or non-ASCII (supporting layouts like French/Belgian
+    ///   AZERTY `⌘⇧à` and Czech/Slovak `⌘⇧é` where `0` lives on the Shift layer,
+    ///   while keeping German QWERTZ `⌘⇧0` (`"="`) and US QWERTY `⌘⇧0` (`")"`)
+    ///   unmatched); unshifted `"="` / `"-"` / `"0"` prefer non-empty
+    ///   `characters` (falling back to `charactersIgnoringModifiers` only when
+    ///   `characters` is nil or empty) so `Dvorak - QWERTY ⌘` `⌘]` / `⌘'` never
+    ///   misroute and German QWERTZ `⌘⇧0` (`=`) never zooms or resets.
     /// - When the active layout produces non-ASCII or empty characters (such as
     ///   Cyrillic, Pinyin IME, or French AZERTY's unshifted `à` on keyCode `29`),
     ///   falls back to ANSI hardware keyCodes (`24` → `.zoomIn`, `27` → `.zoomOut`
@@ -256,6 +261,11 @@ public enum KeyboardLayoutResolver {
         let primary = characters.flatMap { $0.isEmpty ? nil : $0 }
         if primary == "+" || ((primary == nil || primary == "=") && charactersIgnoringModifiers == "+") {
             return .zoomIn
+        }
+        if hasShift,
+           charactersIgnoringModifiers == "0",
+           primary.map({ $0 == "0" || !$0.allSatisfy(\.isASCII) }) ?? true {
+            return .reset
         }
 
         let effective = primary ?? charactersIgnoringModifiers

@@ -1393,6 +1393,117 @@ final class KeyboardLayoutResolverTests: XCTestCase {
         )
     }
 
+    func test_gridZoomAction_shiftedDigitZeroResetOnInternationalLayoutsAndNegativeRegressions() {
+        // French / Belgian AZERTY: `0` lives on Shift+`à` (keyCode 29).
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "à",
+                charactersIgnoringModifiers: "0",
+                keyCode: 29,
+                hasShift: true
+            ),
+            .reset
+        )
+
+        // Czech / Slovak QWERTY/QWERTZ: `0` lives on Shift+`é` (keyCode 29).
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "é",
+                charactersIgnoringModifiers: "0",
+                keyCode: 29,
+                hasShift: true
+            ),
+            .reset
+        )
+
+        // Shifted `0` when AppKit or Option-stripping reports "0", nil, or "" in `characters`.
+        for chars: String? in ["0", nil, ""] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "0",
+                    keyCode: 29,
+                    hasShift: true
+                ),
+                .reset,
+                "Expected shifted 0 reset for characters=\(String(describing: chars))"
+            )
+        }
+
+        // Negative regressions:
+        // 1. German QWERTZ `⌘⇧0` produces `=` and MUST NOT zoom or reset.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "=",
+                charactersIgnoringModifiers: "0",
+                keyCode: 29,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "0",
+                charactersIgnoringModifiers: "=",
+                keyCode: 29,
+                hasShift: true
+            )
+        )
+
+        // 2. US QWERTY `⌘⇧0` produces `)` and MUST NOT reset.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: ")",
+                charactersIgnoringModifiers: ")",
+                keyCode: 29,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: ")",
+                charactersIgnoringModifiers: "0",
+                keyCode: 29,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "0",
+                charactersIgnoringModifiers: ")",
+                keyCode: 29,
+                hasShift: true
+            )
+        )
+
+        // 3. Numpad `⌘⇧KP0` (keyCode 82) MUST remain nil.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "0",
+                charactersIgnoringModifiers: "0",
+                keyCode: 82,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: nil,
+                charactersIgnoringModifiers: "0",
+                keyCode: 82,
+                hasShift: true
+            )
+        )
+
+        // 4. Fullwidth `⌘⇧０` (U+FF10) MUST remain nil.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "０",
+                charactersIgnoringModifiers: "０",
+                keyCode: 29,
+                hasShift: true
+            )
+        )
+    }
+
     // MARK: - RunningDockOrder
 
     func test_runningDockOrder_finderFirstLaunchDateAscendingNilLastTieBreakDedupAndBlankFiltering() {

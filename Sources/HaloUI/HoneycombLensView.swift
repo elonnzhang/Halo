@@ -16,6 +16,7 @@ struct HoneycombLensView: View {
     let active: Bool
     let topSafeInset: CGFloat
     let reduceTransparencyOverride: Bool?
+    let isControlSummonModifierHeld: (() -> Bool)?
     let onCommit: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -722,12 +723,14 @@ struct HoneycombLensView: View {
         active: Bool,
         topSafeInset: CGFloat,
         reduceTransparencyOverride: Bool? = nil,
+        isControlSummonModifierHeld: (() -> Bool)? = nil,
         onCommit: @escaping () -> Void
     ) {
         self.gridState = gridState
         self.active = active
         self.topSafeInset = topSafeInset
         self.reduceTransparencyOverride = reduceTransparencyOverride
+        self.isControlSummonModifierHeld = isControlSummonModifierHeld
         self.onCommit = onCommit
     }
 
@@ -783,7 +786,9 @@ struct HoneycombLensView: View {
                     .contentShape(Rectangle())
                     .gesture(dragGesture(viewSize: size))
                     .overlay(
-                        SecondaryClickCatcher { viewPoint, screenPoint in
+                        SecondaryClickCatcher(
+                            isControlSummonModifierHeld: isControlSummonModifierHeld
+                        ) { viewPoint, screenPoint in
                             requestContextMenu(at: viewPoint, screenPoint: screenPoint, viewSize: size)
                         }
                     )
@@ -1603,26 +1608,33 @@ private struct HoneycombLensCanvas: View {
 /// click, two-finger tap, ⌃-click) and lets every other event fall through
 /// to the SwiftUI drag / hover / scroll handling underneath.
 struct SecondaryClickCatcher: NSViewRepresentable {
+    var isControlSummonModifierHeld: (() -> Bool)? = nil
     /// View point (top-left origin, y-down) and screen point (Cocoa, y-up).
     let onSecondaryClick: (CGPoint, CGPoint) -> Void
 
     func makeNSView(context: Context) -> CatcherView {
         let view = CatcherView()
         view.onSecondaryClick = onSecondaryClick
+        view.isControlSummonModifierHeld = isControlSummonModifierHeld
         return view
     }
 
     func updateNSView(_ nsView: CatcherView, context: Context) {
         nsView.onSecondaryClick = onSecondaryClick
+        nsView.isControlSummonModifierHeld = isControlSummonModifierHeld
     }
 
     final class CatcherView: NSView {
         var onSecondaryClick: ((CGPoint, CGPoint) -> Void)?
+        var isControlSummonModifierHeld: (() -> Bool)?
 
         override var isFlipped: Bool { true }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard let event = NSApp.currentEvent, Self.isSecondaryClick(event) else { return nil }
+            let ignoreControl = isControlSummonModifierHeld?() ?? false
+            guard let event = NSApp.currentEvent,
+                  Self.isSecondaryClick(event, ignoreControlClick: ignoreControl)
+            else { return nil }
             return super.hitTest(point)
         }
 
@@ -1631,7 +1643,12 @@ struct SecondaryClickCatcher: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
-            // Only ⌃-click reaches here (see `hitTest`).
+            // Only ⌃-click reaches here (see `hitTest`); re-check defensively.
+            let ignoreControl = isControlSummonModifierHeld?() ?? false
+            guard Self.isSecondaryClick(event, ignoreControlClick: ignoreControl) else {
+                super.mouseDown(with: event)
+                return
+            }
             deliver(event)
         }
 
@@ -1643,12 +1660,14 @@ struct SecondaryClickCatcher: NSViewRepresentable {
 
         internal static func isSecondaryClick(
             type: NSEvent.EventType,
-            modifierFlags: NSEvent.ModifierFlags
+            modifierFlags: NSEvent.ModifierFlags,
+            ignoreControlClick: Bool = false
         ) -> Bool {
             switch type {
             case .rightMouseDown, .rightMouseUp, .rightMouseDragged:
                 return true
             case .leftMouseDown:
+                guard !ignoreControlClick else { return false }
                 let modifiers = modifierFlags.intersection(.deviceIndependentFlagsMask)
                 return modifiers.contains(.control) && modifiers.isDisjoint(with: [.command, .option, .shift])
             default:
@@ -1656,8 +1675,15 @@ struct SecondaryClickCatcher: NSViewRepresentable {
             }
         }
 
-        internal static func isSecondaryClick(_ event: NSEvent) -> Bool {
-            isSecondaryClick(type: event.type, modifierFlags: event.modifierFlags)
+        internal static func isSecondaryClick(
+            _ event: NSEvent,
+            ignoreControlClick: Bool = false
+        ) -> Bool {
+            isSecondaryClick(
+                type: event.type,
+                modifierFlags: event.modifierFlags,
+                ignoreControlClick: ignoreControlClick
+            )
         }
     }
 }

@@ -270,6 +270,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onProfileContextMenu = { [weak self] id, screenPoint in
             self?.presentProfileContextMenu(for: id, at: screenPoint)
         }
+        state.isControlSummonModifierHeld = { [weak self] in
+            guard let self else { return false }
+            let flags = NSEvent.modifierFlags
+            return self.resolvedHeldSummonModifiers(
+                hasCommand: flags.contains(.command),
+                hasControl: flags.contains(.control),
+                hasOption: flags.contains(.option),
+                hasShift: flags.contains(.shift)
+            ).contains(.control)
+        }
         window = HaloWindow(state: state)
         gridWindow = HaloGridWindow(state: state)
         grid = GridModeController(

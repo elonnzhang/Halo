@@ -184,4 +184,33 @@ final class StudioHistoryTests: XCTestCase {
         XCTAssertEqual(a.undoCount, 2)
         XCTAssertEqual(b.undoCount, 1)
     }
+
+    func testHasEffectiveUndoCoversEmptySingleMultiAndMaxEntriesOne() {
+        // Empty history has no effective undo.
+        var history = StudioHistory<String>()
+        XCTAssertFalse(history.hasEffectiveUndo(from: "A"))
+
+        // Single entry matching current: raw `canUndo` is true, but effective undo is false.
+        history.record("A")
+        XCTAssertTrue(history.canUndo)
+        XCTAssertFalse(history.hasEffectiveUndo(from: "A"))
+
+        // Single entry differing from current: effective undo is true.
+        XCTAssertTrue(history.hasEffectiveUndo(from: "B"))
+
+        // Multi-entry stack where top matches current: earlier entry beneath makes undo effective.
+        history.record("B")
+        XCTAssertEqual(history.undoCount, 2)
+        XCTAssertTrue(history.hasEffectiveUndo(from: "B"))
+        XCTAssertTrue(history.hasEffectiveUndo(from: "C"))
+
+        // maxEntries == 1 eviction: once earlier entry is evicted, matching lone top is not effective.
+        var bounded = StudioHistory<String>(maxEntries: 1)
+        bounded.record("A")
+        bounded.record("B")
+        XCTAssertEqual(bounded.undoCount, 1)
+        XCTAssertFalse(bounded.hasEffectiveUndo(from: "B"))
+        XCTAssertTrue(bounded.hasEffectiveUndo(from: "C"))
+        XCTAssertTrue(bounded.hasEffectiveUndo(from: "A"))
+    }
 }

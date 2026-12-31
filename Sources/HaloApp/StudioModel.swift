@@ -113,7 +113,9 @@ final class StudioModel: ObservableObject {
         private(set) var history = StudioHistory<StudioTheme>()
         private(set) var continuousKey: String?
 
-        var canUndo: Bool { history.canUndo }
+        var canUndo: Bool {
+            continuousKey == nil ? history.canUndo : history.hasEffectiveUndo(from: theme)
+        }
         var canRedo: Bool { history.canRedo }
         var modified: Bool { theme != applied }
 

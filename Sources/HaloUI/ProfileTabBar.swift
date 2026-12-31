@@ -34,6 +34,9 @@ struct ProfileTabBar: View {
     /// Right-click / two-finger tap / ⌃-click on a named (non-ALL) pill,
     /// called with `(profileID, screenPoint)` in Cocoa screen coordinates.
     var onSecondaryClick: ((UUID, CGPoint) -> Void)? = nil
+    /// Optional live check returning `true` while `⌃ Control` is held as an
+    /// active summon modifier, so ⌃+left-click stays a normal pill tap.
+    var isControlSummonModifierHeld: (() -> Bool)? = nil
     /// Optional total strip width cap (e.g. `canvasDiameter - 16`) so many
     /// profiles with long names truncate evenly instead of overflowing the
     /// wheel panel.
@@ -55,6 +58,7 @@ struct ProfileTabBar: View {
         activeID: UUID?,
         onSwitch: @escaping (UUID) -> Void,
         onSecondaryClick: ((UUID, CGPoint) -> Void)? = nil,
+        isControlSummonModifierHeld: (() -> Bool)? = nil,
         maxWidth: CGFloat? = nil,
         highContrastOverride: Bool? = nil,
         reduceTransparencyOverride: Bool? = nil
@@ -63,6 +67,7 @@ struct ProfileTabBar: View {
         self.activeID = activeID
         self.onSwitch = onSwitch
         self.onSecondaryClick = onSecondaryClick
+        self.isControlSummonModifierHeld = isControlSummonModifierHeld
         self.maxWidth = maxWidth
         self.highContrastOverride = highContrastOverride
         self.reduceTransparencyOverride = reduceTransparencyOverride
@@ -299,7 +304,9 @@ struct ProfileTabBar: View {
             // catcher claims secondary clicks alone, so left clicks still
             // reach the Button and switch profiles.
             if !isAll, let onSecondaryClick {
-                ProfilePillSecondaryClickCatcher { screenPoint in
+                ProfilePillSecondaryClickCatcher(
+                    isControlSummonModifierHeld: isControlSummonModifierHeld
+                ) { screenPoint in
                     onSecondaryClick(pill.id, screenPoint)
                 }
                 .accessibilityHidden(true)
@@ -432,24 +439,31 @@ struct ProfileTabBar: View {
 /// event falls through to the SwiftUI `Button` underneath, matching
 /// `SecondaryClickCatcher` in `HoneycombLensView.swift`.
 struct ProfilePillSecondaryClickCatcher: NSViewRepresentable {
+    var isControlSummonModifierHeld: (() -> Bool)? = nil
     /// Screen point (Cocoa, y-up) of the secondary click.
     let onSecondaryClick: (CGPoint) -> Void
 
     func makeNSView(context: Context) -> CatcherView {
         let view = CatcherView()
         view.onSecondaryClick = onSecondaryClick
+        view.isControlSummonModifierHeld = isControlSummonModifierHeld
         return view
     }
 
     func updateNSView(_ nsView: CatcherView, context: Context) {
         nsView.onSecondaryClick = onSecondaryClick
+        nsView.isControlSummonModifierHeld = isControlSummonModifierHeld
     }
 
     final class CatcherView: NSView {
         var onSecondaryClick: ((CGPoint) -> Void)?
+        var isControlSummonModifierHeld: (() -> Bool)?
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            guard let event = NSApp.currentEvent, Self.isSecondaryClick(event) else { return nil }
+            let ignoreControl = isControlSummonModifierHeld?() ?? false
+            guard let event = NSApp.currentEvent,
+                  Self.isSecondaryClick(event, ignoreControlClick: ignoreControl)
+            else { return nil }
             return super.hitTest(point)
         }
 
@@ -458,7 +472,12 @@ struct ProfilePillSecondaryClickCatcher: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
-            // Only ⌃-click reaches here (see `hitTest`).
+            // Only ⌃-click reaches here (see `hitTest`); re-check defensively.
+            let ignoreControl = isControlSummonModifierHeld?() ?? false
+            guard Self.isSecondaryClick(event, ignoreControlClick: ignoreControl) else {
+                super.mouseDown(with: event)
+                return
+            }
             deliver(event)
         }
 
@@ -467,16 +486,32 @@ struct ProfilePillSecondaryClickCatcher: NSViewRepresentable {
             onSecondaryClick?(screenPoint)
         }
 
-        static func isSecondaryClick(_ event: NSEvent) -> Bool {
-            switch event.type {
+        internal static func isSecondaryClick(
+            type: NSEvent.EventType,
+            modifierFlags: NSEvent.ModifierFlags,
+            ignoreControlClick: Bool = false
+        ) -> Bool {
+            switch type {
             case .rightMouseDown, .rightMouseUp, .rightMouseDragged:
                 return true
             case .leftMouseDown:
-                let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                guard !ignoreControlClick else { return false }
+                let modifiers = modifierFlags.intersection(.deviceIndependentFlagsMask)
                 return modifiers.contains(.control) && modifiers.isDisjoint(with: [.command, .option, .shift])
             default:
                 return false
             }
+        }
+
+        internal static func isSecondaryClick(
+            _ event: NSEvent,
+            ignoreControlClick: Bool = false
+        ) -> Bool {
+            isSecondaryClick(
+                type: event.type,
+                modifierFlags: event.modifierFlags,
+                ignoreControlClick: ignoreControlClick
+            )
         }
     }
 }

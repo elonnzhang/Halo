@@ -583,6 +583,7 @@ public struct HoneycombGridView: View {
                         active: state.isGridMode,
                         topSafeInset: topSafeInset,
                         reduceTransparencyOverride: isReduceTransparency,
+                        isControlSummonModifierHeld: state.isControlSummonModifierHeld,
                         onCommit: { state.onCommit?() }
                     )
                     .allowsHitTesting(!isEmptyRunning)

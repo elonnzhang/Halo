@@ -5531,4 +5531,207 @@ final class LauncherInputRoutingTests: XCTestCase {
             .passThrough
         )
     }
+
+    // MARK: - GridKeyRouting.unmatchedInputOutcome
+
+    func test_gridKeyRouting_unmatchedInputOutcome_coversAllEightEffectiveFallbackScenarios() {
+        let noHeld: HotkeyModifiers = []
+        let heldOption: HotkeyModifiers = [.option]
+        let heldOptCmd: HotkeyModifiers = [.option, .command]
+
+        // 1. Free-hand bare letter -> .appendSearchText
+        let freeBare = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: noHeld
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: false,
+                rawHasControl: false,
+                rawHasOption: false,
+                effective: freeBare
+            ),
+            .appendSearchText
+        )
+
+        // 2. Free-hand ⇧+letter -> .appendSearchText
+        let freeShift = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            hasShift: true,
+            heldSummonModifiers: noHeld
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: false,
+                rawHasControl: false,
+                rawHasOption: false,
+                effective: freeShift
+            ),
+            .appendSearchText
+        )
+
+        // 3. Held ⌥⌘ + letter -> .handled (blocks search pollution and does not leak ⌥⌘+letter)
+        let heldOptCmdLetter = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: heldOptCmd
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: true,
+                rawHasControl: false,
+                rawHasOption: true,
+                effective: heldOptCmdLetter
+            ),
+            .handled
+        )
+
+        // 4. Held Left ⌥ + letter -> .handled (blocks Option glyphs like `œ`/`ß` without leaking)
+        let heldOptionLetter = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: heldOption
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: false,
+                rawHasControl: false,
+                rawHasOption: true,
+                effective: heldOptionLetter
+            ),
+            .handled
+        )
+
+        // 5. Held Left ⌥ + ⌘W / ⌘, -> .handled (effective is pure ⌘, preventing stray Settings close/open)
+        let heldOptionCmdW = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: heldOption
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: true,
+                rawHasControl: false,
+                rawHasOption: true,
+                effective: heldOptionCmdW
+            ),
+            .handled
+        )
+
+        // 6. Held Left ⌥ + ⌘⇧4 -> .passThrough (effective is ⌘⇧, preserving screenshot chord)
+        let heldOptionCmdShift4 = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: true,
+            heldSummonModifiers: heldOption
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: true,
+                rawHasControl: false,
+                rawHasOption: true,
+                effective: heldOptionCmdShift4
+            ),
+            .passThrough
+        )
+
+        // 7. Held ⌥⌘ + ⌃1 -> .passThrough (effective has ⌃, preserving Spaces switch)
+        let heldOptCmdCtrl1 = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: true,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: heldOptCmd
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: true,
+                rawHasControl: true,
+                rawHasOption: true,
+                effective: heldOptCmdCtrl1
+            ),
+            .passThrough
+        )
+
+        // 8. Free-hand pure ⌘W -> .handled vs free-hand ⌥⌘Esc / ⌃1 / ⌘⇧4 -> .passThrough
+        let freeCmdW = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: noHeld
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: true,
+                rawHasControl: false,
+                rawHasOption: false,
+                effective: freeCmdW
+            ),
+            .handled
+        )
+
+        let freeOptCmdEsc = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: noHeld
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: true,
+                rawHasControl: false,
+                rawHasOption: true,
+                effective: freeOptCmdEsc
+            ),
+            .passThrough
+        )
+
+        let freeCtrl1 = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: true,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: noHeld
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: false,
+                rawHasControl: true,
+                rawHasOption: false,
+                effective: freeCtrl1
+            ),
+            .passThrough
+        )
+
+        let freeCmdShift4 = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: true,
+            heldSummonModifiers: noHeld
+        )
+        XCTAssertEqual(
+            GridKeyRouting.unmatchedInputOutcome(
+                rawHasCommand: true,
+                rawHasControl: false,
+                rawHasOption: false,
+                effective: freeCmdShift4
+            ),
+            .passThrough
+        )
+    }
 }

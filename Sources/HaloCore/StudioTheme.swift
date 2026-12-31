@@ -424,7 +424,9 @@ public struct StudioDraft: Sendable {
     public var locks: Set<StudioTheme.Layer> = []
     private var history = StudioHistory<StudioTheme>()
     private var continuousKey: String?
-    public var canUndo: Bool { history.canUndo }
+    public var canUndo: Bool {
+        continuousKey == nil ? history.canUndo : history.hasEffectiveUndo(from: theme)
+    }
     public var canRedo: Bool { history.canRedo }
     public var modified: Bool { theme != applied }
 
