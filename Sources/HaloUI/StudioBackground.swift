@@ -78,6 +78,17 @@ public struct StudioBackground: View {
         }
     }
 
+    nonisolated internal static func effectiveDimOpacity(
+        for backdrop: StudioTheme.Backdrop,
+        dim: Double,
+        effectiveBackdropOpacity: Double
+    ) -> Double {
+        guard backdrop != .transparent else { return 0 }
+        let safeDim = dim.isFinite ? min(max(dim, 0), 0.85) : 0
+        let safeOpacity = effectiveBackdropOpacity.isFinite ? min(max(effectiveBackdropOpacity, 0), 1) : 0
+        return safeDim * safeOpacity
+    }
+
     nonisolated public static func shouldAnimateBackdropTransition(
         from previous: StudioTheme.Backdrop,
         to next: StudioTheme.Backdrop,
@@ -186,6 +197,11 @@ private struct StudioBackgroundContent: View {
             opacity: effectiveOpacity,
             reduceTransparency: effectiveReduceTransparency
         )
+        let resolvedDimOpacity = StudioBackground.effectiveDimOpacity(
+            for: theme.backdrop,
+            dim: theme.dim,
+            effectiveBackdropOpacity: resolvedOpacity
+        )
 
         ZStack {
             ZStack {
@@ -196,7 +212,7 @@ private struct StudioBackgroundContent: View {
             .animation(effectiveAnimation, value: backdropKey)
 
             Color.black
-                .opacity(theme.backdrop == .transparent ? 0 : theme.dim * resolvedOpacity)
+                .opacity(resolvedDimOpacity)
                 .animation(effectiveAnimation, value: theme.backdrop)
         }
         .compatOnChange(of: theme.backdrop) { next in

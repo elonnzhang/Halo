@@ -18,7 +18,7 @@ public struct NSWorkspaceRuntime: AppRuntime {
     }
 
     public func launch(bundleID: String) -> Bool {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        guard let url = Self.launchBundleURL(for: bundleID)
         else { return false }
         return openOptimistic(url: url)
     }
@@ -29,9 +29,20 @@ public struct NSWorkspaceRuntime: AppRuntime {
     }
 
     public func launchAsync(bundleID: String) async -> Bool {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        guard let url = Self.launchBundleURL(for: bundleID)
         else { return false }
         return await openAndAwait(url: url)
+    }
+
+    internal static func launchBundleURL(
+        for bundleID: String,
+        workspaceURL: (String) -> URL? = {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+        }
+    ) -> URL? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return workspaceURL(trimmed)
     }
 
     /// Pure helper delegating to `AppIconResolver.resolvedApplicationURL` so

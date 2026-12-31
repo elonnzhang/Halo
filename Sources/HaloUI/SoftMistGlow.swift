@@ -63,11 +63,12 @@ public struct SoftMistPalette: Equatable, Sendable {
         highContrast: Bool = false
     ) -> SoftMistPalette {
         let isNeutralIdle = (identityColor == nil)
+        let sanitizedSource = identityColor?.sanitized()
         let primaryColor: IdentityColor
         let secondaryColor: IdentityColor
         let tertiaryColor: IdentityColor
 
-        if let source = identityColor, source.chroma > 0.015 {
+        if let source = sanitizedSource, source.chroma > 0.015 {
             // Keep lightness in a refined atmospheric band and cap chroma so
             // the mist always reads as ethereal craft, never garish neon.
             let baseL = isDark

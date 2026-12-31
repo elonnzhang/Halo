@@ -32,8 +32,8 @@ public struct StudioSector: Shape {
         self.shoulder = Self.unitClamped(theme.shoulder, default: 0.75)
         self.length = Self.nonNegativeFinite(length, default: 1)
         self.iconRadius = Self.nonNegativeFinite(iconRadius, default: 0.60)
-        self.innerRadiusFraction = Self.nonNegativeFinite(innerRadiusFraction, default: 0)
-        self.outerRadiusFraction = Self.nonNegativeFinite(outerRadiusFraction, default: 1)
+        self.innerRadiusFraction = Self.unitClamped(innerRadiusFraction, default: 0)
+        self.outerRadiusFraction = Self.unitClamped(outerRadiusFraction, default: 1)
         self.gapDegrees = gapDegrees.flatMap { $0.isFinite ? max(0, $0) : nil }
     }
 
@@ -67,15 +67,15 @@ public struct StudioSector: Shape {
         return (center, radius)
     }
 
-    private var sanitized: StudioSector {
+    internal var sanitized: StudioSector {
         var copy = self
         copy.count = safeCount
         copy.curve = Self.unitClamped(curve, default: 0.54)
         copy.shoulder = Self.unitClamped(shoulder, default: 0.75)
         copy.length = Self.nonNegativeFinite(length, default: 1)
         copy.iconRadius = Self.nonNegativeFinite(iconRadius, default: 0.60)
-        copy.innerRadiusFraction = Self.nonNegativeFinite(innerRadiusFraction, default: 0)
-        copy.outerRadiusFraction = Self.nonNegativeFinite(outerRadiusFraction, default: 1)
+        copy.innerRadiusFraction = Self.unitClamped(innerRadiusFraction, default: 0)
+        copy.outerRadiusFraction = Self.unitClamped(outerRadiusFraction, default: 1)
         copy.gapDegrees = gapDegrees.flatMap { $0.isFinite ? max(0, $0) : nil }
         return copy
     }
@@ -99,8 +99,8 @@ public struct StudioSector: Shape {
         let safeCurve = Self.unitClamped(curve, default: 0.54)
         let safeShoulder = Self.unitClamped(shoulder, default: 0.75)
         let safeLength = Self.nonNegativeFinite(length, default: 1)
-        let safeInner = Self.nonNegativeFinite(innerRadiusFraction, default: 0)
-        let safeOuter = Self.nonNegativeFinite(outerRadiusFraction, default: 1)
+        let safeInner = Self.unitClamped(innerRadiusFraction, default: 0)
+        let safeOuter = Self.unitClamped(outerRadiusFraction, default: 1)
         let annular = safeInner > 0
 
         let side = min(1, abs(safeFraction))
@@ -124,7 +124,7 @@ public struct StudioSector: Shape {
             return safeLength
         }
         let limit = annular ? safeOuter : 0.88
-        let span = limit - safeInner
+        let span = max(0, limit - safeInner)
         let reach = safeLength * (1 - falloff)
         let result = safeInner + span * (annular ? min(1, reach) : reach)
         return result.isFinite ? result : safeInner

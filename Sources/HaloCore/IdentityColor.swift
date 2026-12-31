@@ -77,13 +77,14 @@ public struct IdentityColor: Hashable, Sendable, Codable {
 
     /// Convert this OKLCH color back to gamma-encoded sRGB (0...1, may be out of gamut).
     public func toSRGB() -> (r: Double, g: Double, b: Double) {
-        let h = hue * .pi / 180.0
-        let a = chroma * cos(h)
-        let b = chroma * sin(h)
+        let safe = sanitized()
+        let h = safe.hue * .pi / 180.0
+        let a = safe.chroma * cos(h)
+        let b = safe.chroma * sin(h)
 
-        let l = lightness + 0.3963377774 * a + 0.2158037573 * b
-        let m = lightness - 0.1055613458 * a - 0.0638541728 * b
-        let s = lightness - 0.0894841775 * a - 1.2914855480 * b
+        let l = safe.lightness + 0.3963377774 * a + 0.2158037573 * b
+        let m = safe.lightness - 0.1055613458 * a - 0.0638541728 * b
+        let s = safe.lightness - 0.0894841775 * a - 1.2914855480 * b
 
         let lc = l * l * l
         let mc = m * m * m

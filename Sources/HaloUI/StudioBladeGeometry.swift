@@ -7,6 +7,11 @@ struct StudioBladeGeometry {
     let sector: StudioSector
     let radius: CGFloat
 
+    init(sector: StudioSector, radius: CGFloat) {
+        self.sector = sector.sanitized
+        self.radius = radius
+    }
+
     private var safeRadius: CGFloat {
         (radius.isFinite && radius > 0) ? radius : 0
     }
