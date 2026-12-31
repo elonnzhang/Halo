@@ -243,6 +243,13 @@ public enum KeyboardLayoutResolver {
     ///   `characters` (falling back to `charactersIgnoringModifiers` only when
     ///   `characters` is nil or empty) so `Dvorak - QWERTY ⌘` `⌘]` / `⌘'` never
     ///   misroute and German QWERTZ `⌘⇧0` (`=`) never zooms or resets.
+    /// - When `isShiftStripped` is true and `!hasShift` (a held `⇧`-inclusive
+    ///   summon hotkey was stripped from effective modifiers, so AppKit's
+    ///   `charactersIgnoringModifiers` still reflects the physical Shift layer),
+    ///   resolves shifted zoom symbols (`+`, `_`, DE `*` on keyCode 30, JIS `=`
+    ///   on keyCode 27, top-row `0` on keyCode 29) and Command-layer `characters`
+    ///   without inverting DE/CH `⌘0` or JIS `⌘-` into `.zoomIn` or misrouting
+    ///   French AZERTY `⌘)` (`°`), US `⌘8` (`*`), or `Dvorak - QWERTY ⌘` `⌘]`/`⌘'`.
     /// - When the active layout produces non-ASCII or empty characters (such as
     ///   Cyrillic, Pinyin IME, or French AZERTY's unshifted `à` on keyCode `29`),
     ///   falls back to ANSI hardware keyCodes (`24` → `.zoomIn`, `27` → `.zoomOut`
@@ -251,7 +258,8 @@ public enum KeyboardLayoutResolver {
         characters: String?,
         charactersIgnoringModifiers: String?,
         keyCode: UInt16,
-        hasShift: Bool
+        hasShift: Bool,
+        isShiftStripped: Bool = false
     ) -> GridZoomAction? {
         switch keyCode {
         case 69: return .zoomIn
@@ -261,6 +269,89 @@ public enum KeyboardLayoutResolver {
         }
 
         let primary = characters.flatMap { $0.isEmpty ? nil : $0 }
+
+        if isShiftStripped && !hasShift {
+            let normalizedCIM = charactersIgnoringModifiers.flatMap { $0.isEmpty ? nil : $0 }
+            let primaryIsNonASCII = primary.map { !$0.allSatisfy(\.isASCII) } ?? false
+
+            // French AZERTY `⌘)` (keyCode 27) produces non-ASCII `"°"` under held
+            // Shift; reject before ANSI keyCode 27 fallback or `")"` checks.
+            if keyCode == 27 && (normalizedCIM == "°" || primary == "°") {
+                return nil
+            }
+
+            // Top-row `0` (keyCode 29) across layouts (US/Dvorak `")"`, DE/CH `"="`,
+            // FR/Czech/JIS `"0"`, JIS `"~"`, IME non-ASCII/empty).
+            if keyCode == 29 {
+                let cimIsZeroKey = normalizedCIM.map {
+                    $0 == ")" || $0 == "=" || $0 == "0" || $0 == "~" || !$0.allSatisfy(\.isASCII)
+                } ?? true
+                let primaryIsZeroKey = primary.map {
+                    $0 == "0" || $0 == ")" || $0 == "=" || $0 == "~" || !$0.allSatisfy(\.isASCII)
+                } ?? true
+                if cimIsZeroKey && primaryIsZeroKey {
+                    return .reset
+                }
+            }
+
+            // Japanese JIS `⌘-` (keyCode 27) produces `"="` under held Shift.
+            if keyCode == 27,
+               normalizedCIM == "=",
+               primary == nil || primary == "-" || primary == "=" || primaryIsNonASCII {
+                return .zoomOut
+            }
+
+            // Shifted `"+"` (US/UK/FR/Dvorak/JIS/CH zoom-in) while protecting
+            // `Dvorak - QWERTY ⌘` `⌘]` (`primary` `"}"` / `"]"`).
+            if normalizedCIM == "+",
+               primary == nil || primary == "+" || primary == "=" || primary == ";" || primary == "1" || primaryIsNonASCII {
+                return .zoomIn
+            }
+
+            // German QWERTZ `⌘+` (keyCode 30) shifts to `"*"` without colliding
+            // with US `⌘8` (keyCode 28) or French AZERTY `⌘$` (`primary == "$"`).
+            if keyCode == 30,
+               normalizedCIM == "*",
+               primary == nil || primary == "*" || primary == "+" || primaryIsNonASCII {
+                return .zoomIn
+            }
+
+            // Shifted `"_"` (US/UK/DE/CH/FR/Dvorak/Colemak `⌘-`) while protecting
+            // `Dvorak - QWERTY ⌘` `⌘'` (`primary` `"\""` / `"'"`).
+            if normalizedCIM == "_",
+               primary == nil || primary == "_" || primary == "-" || primaryIsNonASCII {
+                return .zoomOut
+            }
+
+            // Command-layer `primary` passthrough (e.g. `Dvorak - QWERTY ⌘` + `⇧F1`).
+            if let primary {
+                switch primary {
+                case "+", "=":
+                    return .zoomIn
+                case "-", "_":
+                    return .zoomOut
+                case "0":
+                    return .reset
+                case ")":
+                    if keyCode == 29 {
+                        return .reset
+                    }
+                default:
+                    break
+                }
+            }
+
+            let primaryIsASCII = primary.map { $0.allSatisfy(\.isASCII) } ?? false
+            let cimIsASCII = normalizedCIM.map { $0.allSatisfy(\.isASCII) } ?? false
+            guard !primaryIsASCII && !cimIsASCII else { return nil }
+
+            switch keyCode {
+            case 24: return .zoomIn
+            case 27: return .zoomOut
+            case 29: return .reset
+            default: return nil
+            }
+        }
         let isShiftedPlusBaseKey = hasShift
             && charactersIgnoringModifiers == "+"
             && ((primary == ";" && keyCode == 41) || (primary == "1" && keyCode == 18))

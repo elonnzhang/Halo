@@ -1187,6 +1187,155 @@ final class AXRuntimeTests: XCTestCase {
         )
     }
 
+    func testResolveMatchingWindowIndexBidirectionalProximityTieBreakBoundsAndCancellation() {
+        // 1. Closed-window out-of-bounds left shift: picks index 1 and short-circuits
+        //    lazily without probing index 0.
+        var closedProbed: [Int] = []
+        let duplicateTwo = ["Untitled", "Untitled"]
+        let closedMatch = AXWindowRuntime.resolveMatchingWindowIndex(
+            count: duplicateTwo.count,
+            preferredIndex: 2,
+            expectedTitle: "Untitled",
+            isStandard: { _ in true },
+            titleAt: { idx in
+                closedProbed.append(idx)
+                return duplicateTwo[idx]
+            }
+        )
+        XCTAssertEqual(closedMatch, 1)
+        XCTAssertEqual(closedProbed, [1])
+
+        // 2. Prepended-window right shift: probes 3 (preferred), 2 (lower), 4 (upper)
+        //    and returns 4 without ever touching earlier duplicate at index 1.
+        var prependedProbed: [Int] = []
+        let prependedTitles = ["New", "Untitled", "Notes", "Docs", "Untitled"]
+        let prependedMatch = AXWindowRuntime.resolveMatchingWindowIndex(
+            count: prependedTitles.count,
+            preferredIndex: 3,
+            expectedTitle: "Untitled",
+            isStandard: { _ in true },
+            titleAt: { idx in
+                prependedProbed.append(idx)
+                return prependedTitles[idx]
+            }
+        )
+        XCTAssertEqual(prependedMatch, 4)
+        XCTAssertEqual(prependedProbed, [3, 2, 4])
+
+        // 3. Symmetric equal-distance tie-break prefers the smaller index (1 over 3).
+        var tieProbed: [Int] = []
+        let tieTitles = ["A", "Untitled", "Other", "Untitled", "B"]
+        let tieMatch = AXWindowRuntime.resolveMatchingWindowIndex(
+            count: tieTitles.count,
+            preferredIndex: 2,
+            expectedTitle: "Untitled",
+            isStandard: { _ in true },
+            titleAt: { idx in
+                tieProbed.append(idx)
+                return tieTitles[idx]
+            }
+        )
+        XCTAssertEqual(tieMatch, 1)
+        XCTAssertEqual(tieProbed, [2, 1])
+
+        // 4. Extreme Int.min / Int.max bounds scan ascending / descending without overflow,
+        //    and single-element mismatch returns nil cleanly.
+        var minProbed: [Int] = []
+        let dupThree = ["Untitled", "Other", "Untitled"]
+        let minMatch = AXWindowRuntime.resolveMatchingWindowIndex(
+            count: dupThree.count,
+            preferredIndex: Int.min,
+            expectedTitle: "Untitled",
+            isStandard: { _ in true },
+            titleAt: { idx in
+                minProbed.append(idx)
+                return dupThree[idx]
+            }
+        )
+        XCTAssertEqual(minMatch, 0)
+        XCTAssertEqual(minProbed, [0])
+
+        var maxProbed: [Int] = []
+        let maxMatch = AXWindowRuntime.resolveMatchingWindowIndex(
+            count: dupThree.count,
+            preferredIndex: Int.max,
+            expectedTitle: "Untitled",
+            isStandard: { _ in true },
+            titleAt: { idx in
+                maxProbed.append(idx)
+                return dupThree[idx]
+            }
+        )
+        XCTAssertEqual(maxMatch, 2)
+        XCTAssertEqual(maxProbed, [2])
+
+        XCTAssertNil(
+            AXWindowRuntime.resolveMatchingWindowIndex(
+                preferredIndex: 0,
+                expectedTitle: "Missing",
+                candidates: [(title: "Only", isStandard: true)]
+            )
+        )
+
+        // 5. Mid-loop cancellation halts bidirectional, descending, and ascending scans immediately.
+        var bidirCancelled = false
+        var bidirProbed: [Int] = []
+        let bidirCancelResult = AXWindowRuntime.resolveMatchingWindowIndex(
+            count: 5,
+            preferredIndex: 2,
+            expectedTitle: "Target",
+            isCancelled: { bidirCancelled },
+            isStandard: { _ in true },
+            titleAt: { idx in
+                bidirProbed.append(idx)
+                if idx == 1 {
+                    bidirCancelled = true
+                }
+                return idx == 3 ? "Target" : "Other"
+            }
+        )
+        XCTAssertNil(bidirCancelResult)
+        XCTAssertEqual(bidirProbed, [2, 1])
+
+        var descCancelled = false
+        var descProbed: [Int] = []
+        let descCancelResult = AXWindowRuntime.resolveMatchingWindowIndex(
+            count: 4,
+            preferredIndex: 10,
+            expectedTitle: "Target",
+            isCancelled: { descCancelled },
+            isStandard: { _ in true },
+            titleAt: { idx in
+                descProbed.append(idx)
+                if idx == 3 {
+                    descCancelled = true
+                }
+                return idx == 0 ? "Target" : "Other"
+            }
+        )
+        XCTAssertNil(descCancelResult)
+        XCTAssertEqual(descProbed, [3])
+
+        var ascCancelled = false
+        var ascProbed: [Int] = []
+        let ascCancelResult = AXWindowRuntime.resolveMatchingWindowIndex(
+            count: 4,
+            preferredIndex: -5,
+            expectedTitle: "Target",
+            isCancelled: { ascCancelled },
+            isStandard: { _ in true },
+            titleAt: { idx in
+                ascProbed.append(idx)
+                if idx == 0 {
+                    ascCancelled = true
+                }
+                return idx == 3 ? "Target" : "Other"
+            }
+        )
+        XCTAssertNil(ascCancelResult)
+        XCTAssertEqual(ascProbed, [0])
+    }
+
     // MARK: - ContinuationTimeoutGate
 
     func testContinuationTimeoutGateHandlesEarlyResumeAndCancelsTimeout() async {

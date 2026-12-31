@@ -659,7 +659,8 @@ final class GridModeController {
                    characters: shortcutChars,
                    charactersIgnoringModifiers: event.charactersIgnoringModifiers,
                    keyCode: event.keyCode,
-                   hasShift: effective.hasShift
+                   hasShift: effective.hasShift,
+                   isShiftStripped: rawHasShift && !effective.hasShift
                ) {
                 guard GridKeyRouting.allowsZoomShortcut(
                     action: zoomAction,

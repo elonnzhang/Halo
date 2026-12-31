@@ -1634,6 +1634,539 @@ final class KeyboardLayoutResolverTests: XCTestCase {
         )
     }
 
+    func test_gridZoomAction_shiftStrippedSummonHotkeyInternationalMatrix() {
+        // 1. US / UK QWERTY under held ⇧-inclusive summon hotkey (both ⇧⌥Space nil chars and ⇧F1 shifted/unshifted chars).
+        for chars: String? in [nil, "", "+", "="] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "+",
+                    keyCode: 24,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomIn,
+                "US ⌘= with stripped shift failed for characters=\(String(describing: chars))"
+            )
+        }
+        for chars: String? in [nil, "", "_", "-"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "_",
+                    keyCode: 27,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomOut,
+                "US ⌘- with stripped shift failed for characters=\(String(describing: chars))"
+            )
+        }
+        for chars: String? in [nil, "", ")", "0"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: ")",
+                    keyCode: 29,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .reset,
+                "US ⌘0 with stripped shift failed for characters=\(String(describing: chars))"
+            )
+        }
+        // Negative US chords under stripped Shift must remain nil (including US ⌘8 `*` on keyCode 28).
+        for (chars, cim, code): (String?, String, UInt16) in [
+            (nil, "*", 28),
+            ("*", "*", 28),
+            ("8", "*", 28),
+            (nil, "(", 25),
+            (nil, "!", 18),
+            ("3", "#", 20),
+            ("4", "$", 21),
+            ("}", "}", 30),
+            ("\"", "\"", 39),
+            ("A", "A", 0),
+        ] {
+            XCTAssertNil(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: cim,
+                    keyCode: code,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                "US non-zoom keyCode \(code) cim '\(cim)' must remain nil"
+            )
+        }
+
+        // 2. German QWERTZ: ⌘+ (keyCode 30, `*`), ⌘- (keyCode 44, `_`), ⌘0 (keyCode 29, `=`) -> .reset (NEVER .zoomIn!).
+        for chars: String? in [nil, "*", "+"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "*",
+                    keyCode: 30,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomIn
+            )
+        }
+        for chars: String? in [nil, "_", "-"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "_",
+                    keyCode: 44,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomOut
+            )
+        }
+        for chars: String? in [nil, "=", "0"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "=",
+                    keyCode: 29,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .reset
+            )
+        }
+        // Negative German chords: ⌘ß (keyCode 27, `?` / `ß`) and ⌘´ (keyCode 24, `` ` ``) must remain nil.
+        for chars: String? in [nil, "?", "ß"] {
+            XCTAssertNil(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "?",
+                    keyCode: 27,
+                    hasShift: false,
+                    isShiftStripped: true
+                )
+            )
+        }
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "`",
+                charactersIgnoringModifiers: "`",
+                keyCode: 24,
+                hasShift: false,
+                isShiftStripped: true
+            )
+        )
+
+        // 3. Swiss German / Swiss French: ⌘+ (keyCode 18, `+`), ⌘- (keyCode 44, `_`), ⌘0 (keyCode 29, `=`).
+        for chars: String? in [nil, "+", "1"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "+",
+                    keyCode: 18,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomIn
+            )
+        }
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: nil,
+                charactersIgnoringModifiers: "=",
+                keyCode: 29,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .reset
+        )
+
+        // 4. Japanese JIS: ⌘+ (keyCode 41, `+`), ⌘- (keyCode 27, `=`) -> .zoomOut (NEVER .zoomIn!), ⌘0 (keyCode 29).
+        for chars: String? in [nil, "+", ";"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "+",
+                    keyCode: 41,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomIn
+            )
+        }
+        for chars: String? in [nil, "-", "="] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "=",
+                    keyCode: 27,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomOut
+            )
+        }
+        for (chars, cim): (String?, String?) in [
+            (nil, "0"), ("0", "0"), (nil, "~"), ("~", "~"), ("0", "~"), (nil, ""), (nil, nil),
+        ] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: cim,
+                    keyCode: 29,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .reset
+            )
+        }
+        // Negative JIS: ⌘^ (keyCode 24, `~`) must NOT fall through to ANSI keyCode 24 `.zoomIn`.
+        for chars: String? in [nil, "~", "^"] {
+            XCTAssertNil(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "~",
+                    keyCode: 24,
+                    hasShift: false,
+                    isShiftStripped: true
+                )
+            )
+        }
+
+        // 5. French AZERTY: ⌘= (44, `+`), ⌘- (24, `_`), ⌘0 (29, `0`/`à`), and ⌘) (27, `°`) -> nil!
+        for chars: String? in [nil, "+", "="] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "+",
+                    keyCode: 44,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomIn
+            )
+        }
+        for chars: String? in [nil, "_", "-"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "_",
+                    keyCode: 24,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomOut
+            )
+        }
+        for chars: String? in [nil, "0", "à"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "0",
+                    keyCode: 29,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .reset
+            )
+        }
+        // French AZERTY `⌘)` on keyCode 27 emits non-ASCII `"°"` under held Shift -> MUST return nil!
+        for chars: String? in [nil, "°", ")"] {
+            XCTAssertNil(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "°",
+                    keyCode: 27,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                "French AZERTY ⌘) (keyCode 27, °) must return nil for characters=\(String(describing: chars))"
+            )
+        }
+        // French AZERTY `⌘$` (keyCode 30) with `primary: "$"` must not zoom in.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "$",
+                charactersIgnoringModifiers: "*",
+                keyCode: 30,
+                hasShift: false,
+                isShiftStripped: true
+            )
+        )
+
+        // Czech / Slovak `⌘0` (`é` / `0` on keyCode 29) resets; `⌘1` (`1` on keyCode 18) remains nil.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "é",
+                charactersIgnoringModifiers: "0",
+                keyCode: 29,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .reset
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: nil,
+                charactersIgnoringModifiers: "1",
+                keyCode: 18,
+                hasShift: false,
+                isShiftStripped: true
+            )
+        )
+
+        // 6. Standard Dvorak: ⌘= (30, `+`), ⌘- (41, `_`), ⌘0 (29, `)`), and ⌘[ / ⌘] -> nil.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: nil,
+                charactersIgnoringModifiers: "+",
+                keyCode: 30,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: nil,
+                charactersIgnoringModifiers: "_",
+                keyCode: 41,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: nil,
+                charactersIgnoringModifiers: ")",
+                keyCode: 29,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .reset
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: nil,
+                charactersIgnoringModifiers: "{",
+                keyCode: 27,
+                hasShift: false,
+                isShiftStripped: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: nil,
+                charactersIgnoringModifiers: "}",
+                keyCode: 24,
+                hasShift: false,
+                isShiftStripped: true
+            )
+        )
+
+        // 7. Dvorak - QWERTY ⌘ (with ⇧F1 where `characters` is QWERTY Command layer):
+        //    ⌘= (24) zooms in, ⌘- (27) zooms out, ⌘0 (29) resets; ⌘] (30, `"}"`/`"]"`) and ⌘' (41, `"\""`/`"'"`) -> nil!
+        for chars in ["+", "="] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "}",
+                    keyCode: 24,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomIn
+            )
+        }
+        for chars in ["-", "_"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "{",
+                    keyCode: 27,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .zoomOut
+            )
+        }
+        for chars in ["0", ")"] {
+            XCTAssertEqual(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: ")",
+                    keyCode: 29,
+                    hasShift: false,
+                    isShiftStripped: true
+                ),
+                .reset
+            )
+        }
+        for chars in ["}", "]"] {
+            XCTAssertNil(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "+",
+                    keyCode: 30,
+                    hasShift: false,
+                    isShiftStripped: true
+                )
+            )
+        }
+        for chars in ["\"", "'"] {
+            XCTAssertNil(
+                KeyboardLayoutResolver.gridZoomAction(
+                    characters: chars,
+                    charactersIgnoringModifiers: "_",
+                    keyCode: 41,
+                    hasShift: false,
+                    isShiftStripped: true
+                )
+            )
+        }
+
+        // 8. Numpad under stripped Shift resolves directly.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "+",
+                charactersIgnoringModifiers: "+",
+                keyCode: 69,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "-",
+                charactersIgnoringModifiers: "-",
+                keyCode: 78,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "0",
+                charactersIgnoringModifiers: "0",
+                keyCode: 82,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .reset
+        )
+
+        // 9. Pinyin & Cyrillic IME (non-ASCII / fullwidth / empty / hybrid) under stripped Shift.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "＋",
+                charactersIgnoringModifiers: "＋",
+                keyCode: 24,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "＋",
+                charactersIgnoringModifiers: "+",
+                keyCode: 24,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomIn
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "—",
+                charactersIgnoringModifiers: "—",
+                keyCode: 27,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "—",
+                charactersIgnoringModifiers: "_",
+                keyCode: 27,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomOut
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "）",
+                charactersIgnoringModifiers: "）",
+                keyCode: 29,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .reset
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "",
+                charactersIgnoringModifiers: "",
+                keyCode: 27,
+                hasShift: false,
+                isShiftStripped: true
+            ),
+            .zoomOut
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "Ф",
+                charactersIgnoringModifiers: "Ф",
+                keyCode: 0,
+                hasShift: false,
+                isShiftStripped: true
+            )
+        )
+
+        // 10. Default `isShiftStripped: false` remains completely unchanged.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "_",
+                charactersIgnoringModifiers: "_",
+                keyCode: 27,
+                hasShift: false
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: ")",
+                charactersIgnoringModifiers: ")",
+                keyCode: 29,
+                hasShift: false
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "*",
+                charactersIgnoringModifiers: "*",
+                keyCode: 30,
+                hasShift: false
+            )
+        )
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "=",
+                charactersIgnoringModifiers: "=",
+                keyCode: 24,
+                hasShift: false
+            ),
+            .zoomIn
+        )
+    }
+
     // MARK: - RunningDockOrder
 
     func test_runningDockOrder_finderFirstLaunchDateAscendingNilLastTieBreakDedupAndBlankFiltering() {

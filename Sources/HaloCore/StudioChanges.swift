@@ -111,7 +111,6 @@ public struct StudioRequest: Sendable {
               let changes = root["changes"] as? [[String: Any]], changes.count <= 32
         else { throw StudioError.invalidResponse }
         var draft = theme
-        var changed = Set<StudioTheme.Layer>()
         var skipped = Set<StudioTheme.Layer>()
         for item in changes {
             guard let layer = item["layer"] as? String, let allowed = Self.fields[layer],
@@ -169,10 +168,44 @@ public struct StudioRequest: Sendable {
                 skipped.insert(scope)
             } else {
                 draft = candidate
-                changed.insert(scope)
             }
         }
-        return Result(theme: draft, changed: changed, skipped: skipped)
+        return Result(theme: draft, changed: Self.changedLayers(from: theme, to: draft), skipped: skipped)
+    }
+
+    private static func changedLayers(
+        from before: StudioTheme,
+        to after: StudioTheme
+    ) -> Set<StudioTheme.Layer> {
+        var layers = Set<StudioTheme.Layer>()
+        if before.shape != after.shape
+            || before.color != after.color
+            || before.scale != after.scale
+            || before.opacity != after.opacity
+            || before.curve != after.curve
+            || before.shoulder != after.shoulder
+            || before.texture != after.texture
+            || before.petals != after.petals
+            || before.ripple != after.ripple
+        {
+            layers.insert(.wheel)
+        }
+        if before.backdrop != after.backdrop
+            || before.backgroundColor != after.backgroundColor
+            || before.dim != after.dim
+            || before.picture != after.picture
+            || before.cropX != after.cropX
+            || before.cropY != after.cropY
+        {
+            layers.insert(.background)
+        }
+        if before.clock != after.clock
+            || before.agents != after.agents
+            || before.waitingOnly != after.waitingOnly
+        {
+            layers.insert(.widgets)
+        }
+        return layers
     }
 
     private static func replacingAppNames(_ entries: [(name: String, alias: String)], in text: String) -> String {

@@ -6162,4 +6162,118 @@ final class GridStateTests: XCTestCase {
             lens.stop()
         }
     }
+
+    func test_neighbourBundleID_reflowLagFallbackPreservesLensMetricsStretchWidescreenAndPortrait() {
+        let ids = (0..<19).map { "com.example.app.\($0)" }
+        let apps = ids.map { app($0, "App \($0)") }
+        let columns = 5
+        let deltas: [(label: String, delta: Int)] = [
+            ("down", columns),
+            ("left", -1),
+            ("right", 1),
+            ("up", -columns),
+        ]
+
+        // Circular (1, 1) reference state for confirming widescreen/portrait diverge from circular fallback.
+        let circularState = GridState()
+        circularState.apps = apps
+        circularState.lens.sync(
+            ids: ids,
+            metrics: HoneycombLensGeometry.Metrics(
+                iconSize: 76,
+                spacing: 100,
+                stretch: CGSize(width: 1.0, height: 1.0)
+            )
+        )
+
+        // 1. Widescreen stretch (1.78 x 1.0) during reflow lag (lens.cells.count != filteredApps.count).
+        do {
+            let widescreenMetrics = HoneycombLensGeometry.Metrics(
+                iconSize: 76,
+                spacing: 100,
+                stretch: CGSize(width: 1.78, height: 1.0)
+            )
+            let synced = GridState()
+            synced.apps = apps
+            synced.lens.sync(ids: ids, metrics: widescreenMetrics)
+
+            let lagging = GridState()
+            lagging.apps = apps
+            // Sync with a different list length so lens.cells.count != filteredApps.count
+            // while retaining widescreen lens.metrics.
+            lagging.lens.sync(ids: Array(ids.prefix(5)), metrics: widescreenMetrics)
+            XCTAssertNotEqual(lagging.lens.cells.count, lagging.filteredApps.count)
+            XCTAssertEqual(lagging.lens.metrics, widescreenMetrics)
+
+            // Every app and cardinal direction must match the synced widescreen honeycomb exactly.
+            for id in ids {
+                for entry in deltas {
+                    XCTAssertEqual(
+                        lagging.neighbourBundleID(of: id, delta: entry.delta, columns: columns),
+                        synced.neighbourBundleID(of: id, delta: entry.delta, columns: columns),
+                        "widescreen reflow-lag mismatch from \(id) going \(entry.label)"
+                    )
+                }
+            }
+
+            // Confirm widescreen fallback genuinely differs from the circular (1, 1) layout on ↓ and ← from center.
+            let centerID = ids[0]
+            XCTAssertNotEqual(
+                lagging.neighbourBundleID(of: centerID, delta: columns, columns: columns),
+                circularState.neighbourBundleID(of: centerID, delta: columns, columns: columns),
+                "widescreen ↓ from center must differ from circular (1, 1) fallback"
+            )
+            XCTAssertNotEqual(
+                lagging.neighbourBundleID(of: centerID, delta: -1, columns: columns),
+                circularState.neighbourBundleID(of: centerID, delta: -1, columns: columns),
+                "widescreen ← from center must differ from circular (1, 1) fallback"
+            )
+        }
+
+        // 2. Portrait stretch (1.0 x 1.78) during reflow lag.
+        do {
+            let portraitMetrics = HoneycombLensGeometry.Metrics(
+                iconSize: 76,
+                spacing: 100,
+                stretch: CGSize(width: 1.0, height: 1.78)
+            )
+            let synced = GridState()
+            synced.apps = apps
+            synced.lens.sync(ids: ids, metrics: portraitMetrics)
+
+            let lagging = GridState()
+            lagging.apps = apps
+            lagging.lens.sync(ids: Array(ids.prefix(5)), metrics: portraitMetrics)
+            XCTAssertNotEqual(lagging.lens.cells.count, lagging.filteredApps.count)
+            XCTAssertEqual(lagging.lens.metrics, portraitMetrics)
+
+            for id in ids {
+                for entry in deltas {
+                    XCTAssertEqual(
+                        lagging.neighbourBundleID(of: id, delta: entry.delta, columns: columns),
+                        synced.neighbourBundleID(of: id, delta: entry.delta, columns: columns),
+                        "portrait reflow-lag mismatch from \(id) going \(entry.label)"
+                    )
+                }
+            }
+
+            // Confirm portrait fallback genuinely differs from circular (1, 1) from center.
+            let centerID = ids[0]
+            XCTAssertNotEqual(
+                lagging.neighbourBundleID(of: centerID, delta: columns, columns: columns),
+                circularState.neighbourBundleID(of: centerID, delta: columns, columns: columns),
+                "portrait ↓ from center must differ from circular (1, 1) fallback"
+            )
+            XCTAssertNotEqual(
+                lagging.neighbourBundleID(of: centerID, delta: 1, columns: columns),
+                circularState.neighbourBundleID(of: centerID, delta: 1, columns: columns),
+                "portrait → from center must differ from circular (1, 1) fallback"
+            )
+            XCTAssertNotEqual(
+                lagging.neighbourBundleID(of: centerID, delta: -1, columns: columns),
+                circularState.neighbourBundleID(of: centerID, delta: -1, columns: columns),
+                "portrait ← from center must differ from circular (1, 1) fallback"
+            )
+        }
+    }
 }

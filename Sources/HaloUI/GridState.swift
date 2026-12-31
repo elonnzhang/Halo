@@ -2165,7 +2165,11 @@ public final class GridState: ObservableObject {
         let safeColumns = max(1, columns)
         let points = lens.cells.count == list.count
             ? lens.cells
-            : HoneycombLensGeometry.cells(count: list.count, spacing: 1)
+            : HoneycombLensGeometry.cells(
+                count: list.count,
+                spacing: lens.metrics.spacing,
+                stretch: lens.metrics.stretch
+            )
         guard idx < points.count else { return list[idx].bundleID }
         let currentPoint = points[idx]
         guard currentPoint.x.isFinite, currentPoint.y.isFinite else {

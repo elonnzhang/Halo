@@ -177,11 +177,43 @@ public struct AXWindowRuntime: WindowRuntime {
             return preferredIndex
         }
 
-        guard normalizedExpected != nil else { return nil }
-        for idx in 0..<count where idx != preferredIndex {
-            if isCancelled() { return nil }
-            if matches(idx) {
-                return idx
+        guard normalizedExpected != nil, !isCancelled() else { return nil }
+        if preferredIndex < 0 {
+            for idx in 0..<count {
+                if isCancelled() { return nil }
+                if matches(idx) {
+                    return idx
+                }
+            }
+            return nil
+        }
+        if preferredIndex >= count {
+            for idx in stride(from: count - 1, through: 0, by: -1) {
+                if isCancelled() { return nil }
+                if matches(idx) {
+                    return idx
+                }
+            }
+            return nil
+        }
+
+        let maxDistance = max(preferredIndex, count - 1 - preferredIndex)
+        if maxDistance >= 1 {
+            for distance in 1...maxDistance {
+                if distance <= preferredIndex {
+                    if isCancelled() { return nil }
+                    let lower = preferredIndex - distance
+                    if matches(lower) {
+                        return lower
+                    }
+                }
+                if distance < count - preferredIndex {
+                    if isCancelled() { return nil }
+                    let upper = preferredIndex + distance
+                    if matches(upper) {
+                        return upper
+                    }
+                }
             }
         }
         return nil

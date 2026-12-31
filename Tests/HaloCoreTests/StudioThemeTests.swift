@@ -1338,4 +1338,124 @@ final class StudioThemeTests: XCTestCase {
             XCTAssertEqual(error as? StudioError, .invalidTheme)
         }
     }
+
+    func testCancellingWheelPatchesReportEmptyChangedLayers() throws {
+        let original = StudioTheme()
+        let request = try StudioRequest(text: "Try petal then revert", theme: original, locked: [], apps: [app])
+
+        let patch = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"wheel","shape":"petal"},
+            {"layer":"wheel","shape":"classic"}
+        ]}
+        """##.utf8)
+        let result = try request.applying(patch)
+        XCTAssertEqual(result.theme, original)
+        XCTAssertTrue(result.changed.isEmpty)
+        XCTAssertTrue(result.skipped.isEmpty)
+    }
+
+    func testCancellingWheelWithNetBackgroundChangeReportsOnlyBackground() throws {
+        let original = StudioTheme()
+        let request = try StudioRequest(text: "Adjust dim", theme: original, locked: [], apps: [app])
+
+        let patch = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"wheel","shape":"petal","opacity":0.5},
+            {"layer":"background","dim":0.6},
+            {"layer":"wheel","shape":"classic","opacity":0.95}
+        ]}
+        """##.utf8)
+        let result = try request.applying(patch)
+        XCTAssertEqual(result.changed, [.background])
+        XCTAssertTrue(result.skipped.isEmpty)
+        XCTAssertEqual(result.theme.shape, original.shape)
+        XCTAssertEqual(result.theme.opacity, original.opacity)
+        XCTAssertEqual(result.theme.dim, 0.6, accuracy: 0.0001)
+    }
+
+    func testCancellingSlotBackgroundAndWidgetsPatchesReportEmptyChangedLayers() throws {
+        let original = StudioTheme()
+        let request = try StudioRequest(text: "Round-trip edits", theme: original, locked: [], apps: [app])
+
+        // Cancelling slot petal edit (custom -> reset back to default prunes key).
+        let slotPatch = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"slot","target":"slot-0","mount":"drop","length":0.9},
+            {"layer":"slot","target":"slot-0","mount":"none","length":1.0}
+        ]}
+        """##.utf8)
+        let slotResult = try request.applying(slotPatch)
+        XCTAssertEqual(slotResult.theme, original)
+        XCTAssertTrue(slotResult.changed.isEmpty)
+        XCTAssertTrue(slotResult.skipped.isEmpty)
+
+        // Cancelling background edits (dim & cropX).
+        let backgroundPatch = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"background","dim":0.7,"cropX":0.2},
+            {"layer":"background","dim":0.25,"cropX":0.5}
+        ]}
+        """##.utf8)
+        let backgroundResult = try request.applying(backgroundPatch)
+        XCTAssertEqual(backgroundResult.theme, original)
+        XCTAssertTrue(backgroundResult.changed.isEmpty)
+        XCTAssertTrue(backgroundResult.skipped.isEmpty)
+
+        // Cancelling widgets edits (clock & agents & waitingOnly filter).
+        let widgetsPatch = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"clock","visible":true,"scale":1.3},
+            {"layer":"agents","visible":true,"filter":"needsInput"},
+            {"layer":"clock","visible":false,"scale":1.0},
+            {"layer":"agents","visible":false,"filter":"all"}
+        ]}
+        """##.utf8)
+        let widgetsResult = try request.applying(widgetsPatch)
+        XCTAssertEqual(widgetsResult.theme, original)
+        XCTAssertTrue(widgetsResult.changed.isEmpty)
+        XCTAssertTrue(widgetsResult.skipped.isEmpty)
+    }
+
+    func testCancellingUnlockedPatchesWithLockedLayerStillRecordsSkippedOnly() throws {
+        var original = StudioTheme()
+        original.backdrop = .pond
+
+        let request = try StudioRequest(
+            text: "Locked background plus cancelling wheel and net widgets",
+            theme: original,
+            locked: [.background],
+            apps: [app]
+        )
+
+        // Cancelling unlocked wheel + locked background attempt -> changed is empty, skipped has .background.
+        let cancellingOnly = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"wheel","shape":"leaf"},
+            {"layer":"background","style":"night"},
+            {"layer":"wheel","shape":"classic"}
+        ]}
+        """##.utf8)
+        let res1 = try request.applying(cancellingOnly)
+        XCTAssertEqual(res1.theme, original)
+        XCTAssertTrue(res1.changed.isEmpty)
+        XCTAssertEqual(res1.skipped, [.background])
+
+        // Cancelling unlocked wheel + locked background attempt + net widgets change.
+        let withNetWidgets = Data(##"""
+        {"version":1,"changes":[
+            {"layer":"wheel","shape":"petal"},
+            {"layer":"background","dim":0.7},
+            {"layer":"clock","visible":true},
+            {"layer":"wheel","shape":"classic"}
+        ]}
+        """##.utf8)
+        let res2 = try request.applying(withNetWidgets)
+        XCTAssertEqual(res2.changed, [.widgets])
+        XCTAssertEqual(res2.skipped, [.background])
+        XCTAssertEqual(res2.theme.shape, .classic)
+        XCTAssertEqual(res2.theme.backdrop, .pond)
+        XCTAssertEqual(res2.theme.dim, original.dim)
+        XCTAssertTrue(res2.theme.clock.visible)
+    }
 }
