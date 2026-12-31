@@ -649,7 +649,7 @@ public final class HoneycombLensModel: ObservableObject {
             isPinching = true
             zoomTarget = nil
             zoomVelocity = 0
-            rawPinchZoom = zoom
+            rawPinchZoom = HoneycombLensGeometry.inverseSoftClampZoom(zoom)
             state?.hoveredBundleID = nil
         }
 
@@ -690,7 +690,10 @@ public final class HoneycombLensModel: ObservableObject {
             return
         }
 
-        rawPinchZoom = min(max(rawPinchZoom * (1 + delta), 0.15), 4.0)
+        rawPinchZoom = min(
+            max(rawPinchZoom * (1 + delta), HoneycombLensGeometry.rawSoftMinZoom),
+            HoneycombLensGeometry.rawSoftMaxZoom
+        )
         let nextZoom = HoneycombLensGeometry.softClampZoom(rawPinchZoom)
         applyZoom(nextZoom, anchorOffset: anchorOffset)
         bumpInput()

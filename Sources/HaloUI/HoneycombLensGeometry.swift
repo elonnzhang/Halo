@@ -23,6 +23,10 @@ public enum HoneycombLensGeometry {
 
     /// Rubber-band drag resistance past the honeycomb's bounds.
     public static let rubber: CGFloat = 0.35
+    /// Exact pre-rubber-band raw zoom values that saturate `softClampZoom` at
+    /// `softMinZoom` and `softMaxZoom`.
+    public static let rawSoftMinZoom: CGFloat = minZoom - (minZoom - softMinZoom) / rubber
+    public static let rawSoftMaxZoom: CGFloat = maxZoom + (softMaxZoom - maxZoom) / rubber
     /// Pointer travel below which a release counts as a click.
     public static let tapSlop: CGFloat = 4
     /// Exponential velocity decay rate (1/s) during free inertial coasting.
@@ -486,6 +490,21 @@ public enum HoneycombLensGeometry {
             return min(softMaxZoom, maxZoom + (raw - maxZoom) * rubber)
         }
         return raw
+    }
+
+    /// Invert `softClampZoom(_:)` so re-grabbing a live pinch while `zoom` is
+    /// in the rubber-band overscroll zone resumes continuously without snapping.
+    public static func inverseSoftClampZoom(_ clamped: CGFloat) -> CGFloat {
+        if !clamped.isFinite {
+            return clamped.isNaN ? 1.0 : (clamped < 0 ? rawSoftMinZoom : rawSoftMaxZoom)
+        }
+        if clamped < minZoom {
+            return max(rawSoftMinZoom, minZoom - (minZoom - clamped) / rubber)
+        }
+        if clamped > maxZoom {
+            return min(rawSoftMaxZoom, maxZoom + (clamped - maxZoom) / rubber)
+        }
+        return clamped
     }
 
     // MARK: - watchOS Plateau + Curved Bezel Projection

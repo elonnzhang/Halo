@@ -202,8 +202,9 @@ public struct KeyboardShortcut: Equatable, Sendable {
 
     /// Maps a single-character, compact symbol, or named key to a virtual key
     /// code. Covers the ASCII alphabet, digit row, all 11 US ANSI punctuation
-    /// keys, navigation/special keys (including compact `displaySymbols`
-    /// glyphs), and F1..F20 so every key supported by `displayKeyName` /
+    /// keys, ISO `§`, `Help`, standard HIToolbox numeric keypad keys,
+    /// navigation/special keys (including compact `displaySymbols` glyphs),
+    /// and F1..F20 so every key supported by `displayKeyName` /
     /// `displaySymbols` round-trips cleanly through `parse(_:)`.
     private static func keyCode(for token: String) -> UInt16? {
         switch token {
@@ -256,6 +257,28 @@ public struct KeyboardShortcut: Equatable, Sendable {
         case "f13": return 105; case "f14": return 107; case "f15": return 113
         case "f16": return 106; case "f17": return 64;  case "f18": return 79
         case "f19": return 80;  case "f20": return 90
+        // ISO section & Help
+        case "§", "section": return 10
+        case "help": return 114
+        // Numeric keypad (HIToolbox kVK_ANSI_Keypad*)
+        case "keypad 0", "keypad0", "kp0", "num0": return 82
+        case "keypad 1", "keypad1", "kp1", "num1": return 83
+        case "keypad 2", "keypad2", "kp2", "num2": return 84
+        case "keypad 3", "keypad3", "kp3", "num3": return 85
+        case "keypad 4", "keypad4", "kp4", "num4": return 86
+        case "keypad 5", "keypad5", "kp5", "num5": return 87
+        case "keypad 6", "keypad6", "kp6", "num6": return 88
+        case "keypad 7", "keypad7", "kp7", "num7": return 89
+        case "keypad 8", "keypad8", "kp8", "num8": return 91
+        case "keypad 9", "keypad9", "kp9", "num9": return 92
+        case "keypad enter", "keypadenter", "kpenter", "numenter", "⌤": return 76
+        case "keypad plus", "keypadplus", "kpplus", "numplus": return 69
+        case "keypad minus", "keypadminus", "kpminus", "numminus": return 78
+        case "keypad multiply", "keypadmultiply", "kpmultiply", "kp*", "num*": return 67
+        case "keypad divide", "keypaddivide", "kpdivide", "kp/", "num/": return 75
+        case "keypad decimal", "keypaddecimal", "kpdecimal", "kp.", "num.": return 65
+        case "keypad equals", "keypadequals", "kpequals", "kp=", "num=": return 81
+        case "keypad clear", "keypadclear", "kpclear", "clear": return 71
         default: return nil
         }
     }
@@ -318,6 +341,22 @@ public struct KeyboardShortcut: Equatable, Sendable {
         case 105: return "F13"; case 107: return "F14"; case 113: return "F15"
         case 106: return "F16"; case 64: return "F17";  case 79: return "F18"
         case 80: return "F19";  case 90: return "F20"
+        // ISO section & Help
+        case 10: return "§"
+        case 114: return "Help"
+        // Numeric keypad (HIToolbox kVK_ANSI_Keypad*)
+        case 65: return "Keypad Decimal"
+        case 67: return "Keypad Multiply"
+        case 69: return "Keypad Plus"
+        case 71: return "Keypad Clear"
+        case 75: return "Keypad Divide"
+        case 76: return "Keypad Enter"
+        case 78: return "Keypad Minus"
+        case 81: return "Keypad Equals"
+        case 82: return "Keypad 0"; case 83: return "Keypad 1"; case 84: return "Keypad 2"
+        case 85: return "Keypad 3"; case 86: return "Keypad 4"; case 87: return "Keypad 5"
+        case 88: return "Keypad 6"; case 89: return "Keypad 7"; case 91: return "Keypad 8"
+        case 92: return "Keypad 9"
         default: return nil
         }
     }
@@ -339,6 +378,7 @@ public struct KeyboardShortcut: Equatable, Sendable {
         case 48: return "⇥"
         case 53: return "⎋"
         case 51: return "⌫"
+        case 76: return "⌤"
         case 117: return "⌦"
         default:
             return Self.mappedKeyName(for: UInt32(keyCode)) ?? "[kc:\(keyCode)]"

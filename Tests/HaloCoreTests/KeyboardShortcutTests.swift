@@ -273,7 +273,8 @@ final class KeyboardShortcutTests: XCTestCase {
             KeyboardShortcut.displayKeyName(for: UInt32(code)) != "key:\(code)"
         }
         // 26 letters + 10 digits + 6 special + 4 arrows + 4 nav + 11 punctuation + 20 F-keys
-        XCTAssertEqual(supportedKeyCodes.count, 81)
+        // + 18 numeric keypad + ISO § + Help = 101
+        XCTAssertEqual(supportedKeyCodes.count, 101)
 
         let modifierMasks: [UInt64] = [
             0x100000,                       // ⌘
@@ -700,5 +701,164 @@ final class KeyboardShortcutTests: XCTestCase {
         XCTAssertEqual(KeyboardShortcut.displayKeyName(for: 200), "key:200")
         XCTAssertEqual(KeyboardShortcut.displayKeyName(for: 999), "key:999")
         XCTAssertEqual(KeyboardShortcut.displayKeyName(for: 65535), "key:65535")
+    }
+
+    func test_keypadISOSectionAndHelp_displayKeyNameDisplaySymbolsAndAliases() {
+        let cmd: UInt64 = 0x100000
+        let shift: UInt64 = 0x020000
+
+        let expectedKeys: [(UInt16, String, String)] = [
+            (10, "§", "⌘§"),
+            (114, "Help", "⌘Help"),
+            (65, "Keypad Decimal", "⌘Keypad Decimal"),
+            (67, "Keypad Multiply", "⌘Keypad Multiply"),
+            (69, "Keypad Plus", "⌘Keypad Plus"),
+            (71, "Keypad Clear", "⌘Keypad Clear"),
+            (75, "Keypad Divide", "⌘Keypad Divide"),
+            (76, "Keypad Enter", "⌘⌤"),
+            (78, "Keypad Minus", "⌘Keypad Minus"),
+            (81, "Keypad Equals", "⌘Keypad Equals"),
+            (82, "Keypad 0", "⌘Keypad 0"),
+            (83, "Keypad 1", "⌘Keypad 1"),
+            (84, "Keypad 2", "⌘Keypad 2"),
+            (85, "Keypad 3", "⌘Keypad 3"),
+            (86, "Keypad 4", "⌘Keypad 4"),
+            (87, "Keypad 5", "⌘Keypad 5"),
+            (88, "Keypad 6", "⌘Keypad 6"),
+            (89, "Keypad 7", "⌘Keypad 7"),
+            (91, "Keypad 8", "⌘Keypad 8"),
+            (92, "Keypad 9", "⌘Keypad 9"),
+        ]
+        XCTAssertEqual(expectedKeys.count, 20)
+
+        for (code, expectedName, expectedSymbols) in expectedKeys {
+            XCTAssertEqual(
+                KeyboardShortcut.displayKeyName(for: UInt32(code)),
+                expectedName,
+                "displayKeyName mismatch for keyCode \(code)"
+            )
+            let shortcut = KeyboardShortcut(keyCode: code, modifierMask: cmd)
+            XCTAssertEqual(
+                shortcut.displaySymbols,
+                expectedSymbols,
+                "displaySymbols mismatch for keyCode \(code)"
+            )
+            XCTAssertEqual(
+                KeyboardShortcut.parse(expectedSymbols),
+                shortcut,
+                "displaySymbols round-trip failed for keyCode \(code) (\(expectedSymbols))"
+            )
+        }
+
+        let aliasCases: [(String, UInt16, UInt64, String)] = [
+            // ISO § & Help
+            ("cmd+§", 10, cmd, "⌘§"),
+            ("cmd+section", 10, cmd, "⌘§"),
+            ("⌘§", 10, cmd, "⌘§"),
+            ("cmd+help", 114, cmd, "⌘Help"),
+            ("⌘Help", 114, cmd, "⌘Help"),
+            // Keypad digits 0..9 across canonical + compact aliases
+            ("cmd+keypad 0", 82, cmd, "⌘Keypad 0"),
+            ("cmd+keypad0", 82, cmd, "⌘Keypad 0"),
+            ("cmd+kp0", 82, cmd, "⌘Keypad 0"),
+            ("cmd+num0", 82, cmd, "⌘Keypad 0"),
+            ("cmd+keypad 1", 83, cmd, "⌘Keypad 1"),
+            ("cmd+keypad1", 83, cmd, "⌘Keypad 1"),
+            ("cmd+kp1", 83, cmd, "⌘Keypad 1"),
+            ("cmd+num1", 83, cmd, "⌘Keypad 1"),
+            ("cmd+keypad 2", 84, cmd, "⌘Keypad 2"),
+            ("cmd+keypad2", 84, cmd, "⌘Keypad 2"),
+            ("cmd+kp2", 84, cmd, "⌘Keypad 2"),
+            ("cmd+num2", 84, cmd, "⌘Keypad 2"),
+            ("cmd+keypad 3", 85, cmd, "⌘Keypad 3"),
+            ("cmd+keypad3", 85, cmd, "⌘Keypad 3"),
+            ("cmd+kp3", 85, cmd, "⌘Keypad 3"),
+            ("cmd+num3", 85, cmd, "⌘Keypad 3"),
+            ("cmd+keypad 4", 86, cmd, "⌘Keypad 4"),
+            ("cmd+keypad4", 86, cmd, "⌘Keypad 4"),
+            ("cmd+kp4", 86, cmd, "⌘Keypad 4"),
+            ("cmd+num4", 86, cmd, "⌘Keypad 4"),
+            ("cmd+keypad 5", 87, cmd, "⌘Keypad 5"),
+            ("cmd+keypad5", 87, cmd, "⌘Keypad 5"),
+            ("cmd+kp5", 87, cmd, "⌘Keypad 5"),
+            ("cmd+num5", 87, cmd, "⌘Keypad 5"),
+            ("cmd+keypad 6", 88, cmd, "⌘Keypad 6"),
+            ("cmd+keypad6", 88, cmd, "⌘Keypad 6"),
+            ("cmd+kp6", 88, cmd, "⌘Keypad 6"),
+            ("cmd+num6", 88, cmd, "⌘Keypad 6"),
+            ("cmd+keypad 7", 89, cmd, "⌘Keypad 7"),
+            ("cmd+keypad7", 89, cmd, "⌘Keypad 7"),
+            ("cmd+kp7", 89, cmd, "⌘Keypad 7"),
+            ("cmd+num7", 89, cmd, "⌘Keypad 7"),
+            ("cmd+keypad 8", 91, cmd, "⌘Keypad 8"),
+            ("cmd+keypad8", 91, cmd, "⌘Keypad 8"),
+            ("cmd+kp8", 91, cmd, "⌘Keypad 8"),
+            ("cmd+num8", 91, cmd, "⌘Keypad 8"),
+            ("cmd+keypad 9", 92, cmd, "⌘Keypad 9"),
+            ("cmd+keypad9", 92, cmd, "⌘Keypad 9"),
+            ("cmd+kp9", 92, cmd, "⌘Keypad 9"),
+            ("cmd+num9", 92, cmd, "⌘Keypad 9"),
+            // Keypad enter
+            ("cmd+keypad enter", 76, cmd, "⌘⌤"),
+            ("cmd+keypadenter", 76, cmd, "⌘⌤"),
+            ("cmd+kpenter", 76, cmd, "⌘⌤"),
+            ("cmd+numenter", 76, cmd, "⌘⌤"),
+            ("cmd+⌤", 76, cmd, "⌘⌤"),
+            ("⌘⌤", 76, cmd, "⌘⌤"),
+            // Keypad plus & minus (delimiter-free aliases)
+            ("cmd+keypad plus", 69, cmd, "⌘Keypad Plus"),
+            ("cmd+keypadplus", 69, cmd, "⌘Keypad Plus"),
+            ("cmd+kpplus", 69, cmd, "⌘Keypad Plus"),
+            ("cmd+numplus", 69, cmd, "⌘Keypad Plus"),
+            ("⌘Keypad Plus", 69, cmd, "⌘Keypad Plus"),
+            ("cmd+⇧Keypad Plus", 69, cmd | shift, "⇧⌘Keypad Plus"),
+            ("cmd+keypad minus", 78, cmd, "⌘Keypad Minus"),
+            ("cmd+keypadminus", 78, cmd, "⌘Keypad Minus"),
+            ("cmd+kpminus", 78, cmd, "⌘Keypad Minus"),
+            ("cmd+numminus", 78, cmd, "⌘Keypad Minus"),
+            // Keypad multiply, divide, decimal, equals, clear
+            ("cmd+keypad multiply", 67, cmd, "⌘Keypad Multiply"),
+            ("cmd+keypadmultiply", 67, cmd, "⌘Keypad Multiply"),
+            ("cmd+kpmultiply", 67, cmd, "⌘Keypad Multiply"),
+            ("cmd+kp*", 67, cmd, "⌘Keypad Multiply"),
+            ("cmd+num*", 67, cmd, "⌘Keypad Multiply"),
+            ("cmd+keypad divide", 75, cmd, "⌘Keypad Divide"),
+            ("cmd+keypaddivide", 75, cmd, "⌘Keypad Divide"),
+            ("cmd+kpdivide", 75, cmd, "⌘Keypad Divide"),
+            ("cmd+kp/", 75, cmd, "⌘Keypad Divide"),
+            ("cmd+num/", 75, cmd, "⌘Keypad Divide"),
+            ("cmd+keypad decimal", 65, cmd, "⌘Keypad Decimal"),
+            ("cmd+keypaddecimal", 65, cmd, "⌘Keypad Decimal"),
+            ("cmd+kpdecimal", 65, cmd, "⌘Keypad Decimal"),
+            ("cmd+kp.", 65, cmd, "⌘Keypad Decimal"),
+            ("cmd+num.", 65, cmd, "⌘Keypad Decimal"),
+            ("cmd+keypad equals", 81, cmd, "⌘Keypad Equals"),
+            ("cmd+keypadequals", 81, cmd, "⌘Keypad Equals"),
+            ("cmd+kpequals", 81, cmd, "⌘Keypad Equals"),
+            ("cmd+kp=", 81, cmd, "⌘Keypad Equals"),
+            ("cmd+num=", 81, cmd, "⌘Keypad Equals"),
+            ("cmd+keypad clear", 71, cmd, "⌘Keypad Clear"),
+            ("cmd+keypadclear", 71, cmd, "⌘Keypad Clear"),
+            ("cmd+kpclear", 71, cmd, "⌘Keypad Clear"),
+            ("cmd+clear", 71, cmd, "⌘Keypad Clear"),
+        ]
+
+        for (input, expectedCode, expectedMask, expectedDisplay) in aliasCases {
+            let parsed = KeyboardShortcut.parse(input)
+            XCTAssertEqual(
+                parsed,
+                KeyboardShortcut(keyCode: expectedCode, modifierMask: expectedMask),
+                "Failed to parse \(input.debugDescription)"
+            )
+            XCTAssertEqual(parsed?.displaySymbols, expectedDisplay, input)
+        }
+
+        // Delimiter-bearing invalid forms remain rejected.
+        for invalid in ["cmd++", "⌘+", "cmd-", "cmd+kp+", "cmd+kp-", "cmd+num+", "cmd+num-"] {
+            XCTAssertNil(
+                KeyboardShortcut.parse(invalid),
+                "Expected nil for \(invalid.debugDescription)"
+            )
+        }
     }
 }

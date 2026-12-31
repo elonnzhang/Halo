@@ -41,14 +41,31 @@ public enum ActionArcGeometry {
         }
     }
 
+    /// Maximum non-wrapping angular span in degrees for `chipCount` chips around
+    /// a full circle (`360 * (n - 1) / n` for `n > 1`, `0` otherwise), leaving
+    /// at least `360 / n` degrees between the outermost chips so they never wrap
+    /// or overlap across the antipode.
+    public static func maxSpanDegrees(forChipCount chipCount: Int) -> Double {
+        chipCount > 1 ? 360.0 * Double(chipCount - 1) / Double(chipCount) : 0
+    }
+
+    /// Maximum non-wrapping half-span in radians for `chipCount` chips
+    /// (`π * (n - 1) / n` for `n > 1`, `0` otherwise).
+    public static func maxHalfSpanRadians(forChipCount chipCount: Int) -> Double {
+        chipCount > 1 ? .pi * Double(chipCount - 1) / Double(chipCount) : 0
+    }
+
     /// Span actually used at `radius`. Widens the nominal span when the
     /// arc radius is small enough (e.g. a 280pt wheel) that the nominal
     /// step would put adjacent chips closer than `minChipSpacing`, or when
     /// a 4–6 chip vertical arc needs extra outer clearance to satisfy
-    /// `minVerticalChipSpacing`.
+    /// `minVerticalChipSpacing`. Never exceeds `maxSpanDegrees(forChipCount:)`
+    /// so chips cannot wrap past a full circle.
     public static func arcSpanDegrees(forChipCount chipCount: Int, radius: CGFloat) -> Double {
         let baseSpan = chordSafeSpanDegrees(forChipCount: chipCount, radius: radius)
         guard chipCount >= 4, radius.isFinite, radius > 0 else { return baseSpan }
+        let maxSpan = maxSpanDegrees(forChipCount: chipCount)
+        let maxHalfSpan = maxHalfSpanRadians(forChipCount: chipCount)
         let r = Double(radius)
         let halfChordRatio = min(1, Double(minChipSpacing + 0.5) / (2 * r))
         let minStepChord = 2 * asin(halfChordRatio)
@@ -60,11 +77,14 @@ public enum ActionArcGeometry {
             minStepChord: minStepChord,
             targetDy: targetDy
         )
-        let targetHalfSpan = baseSpan * .pi / 360
-        if outer.isFinite, outer > targetHalfSpan {
-            return 2 * outer * 180 / .pi
+        if !outer.isFinite || outer >= maxHalfSpan {
+            return maxSpan
         }
-        return baseSpan
+        let targetHalfSpan = baseSpan * .pi / 360
+        if outer > targetHalfSpan {
+            return min(maxSpan, 2 * outer * 180 / .pi)
+        }
+        return min(maxSpan, baseSpan)
     }
 
     /// Bearing (radians, math convention) of chip `chipIndex` fanned around
@@ -96,13 +116,17 @@ public enum ActionArcGeometry {
     }
 
     /// Minimum span in degrees needed so adjacent chips at `radius` clear
-    /// `minChipSpacing` along the chord.
+    /// `minChipSpacing` along the chord, capped to `maxSpanDegrees(forChipCount:)`
+    /// so chips never wrap around a full circle.
     private static func chordSafeSpanDegrees(forChipCount chipCount: Int, radius: CGFloat) -> Double {
         let nominal = arcSpanDegrees(forChipCount: chipCount)
         guard chipCount > 1, radius.isFinite, radius > 0 else { return nominal }
         let halfChordRatio = min(1, Double(minChipSpacing + 0.5) / (2 * Double(radius)))
         let minStepDegrees = 2 * asin(halfChordRatio) * 180 / .pi
-        return max(nominal, minStepDegrees * Double(chipCount - 1))
+        return min(
+            maxSpanDegrees(forChipCount: chipCount),
+            max(nominal, minStepDegrees * Double(chipCount - 1))
+        )
     }
 
     /// Allocation-free layout parameters for symmetric per-chip angular offsets
@@ -157,6 +181,7 @@ public enum ActionArcGeometry {
             return .uniform(halfSpan: halfSpan, step: uniformStep)
         }
 
+        let maxHalfSpan = maxHalfSpanRadians(forChipCount: chipCount)
         let halfChordRatio = min(1, Double(minChipSpacing + 0.5) / (2 * r))
         let minStepChord = 2 * asin(halfChordRatio)
 
@@ -167,6 +192,9 @@ public enum ActionArcGeometry {
             minStepChord: minStepChord,
             targetDy: targetDy
         )
+        if !tightOuter.isFinite || tightOuter >= maxHalfSpan {
+            return .uniform(halfSpan: maxHalfSpan, step: 2 * .pi / Double(chipCount))
+        }
         let chosenBaseStep: Double
         if tightOuter >= halfSpan {
             chosenBaseStep = minStepChord
@@ -189,6 +217,16 @@ public enum ActionArcGeometry {
                 }
             }
             chosenBaseStep = lo
+            let chosenOuter = outerPositiveOffset(
+                chipCount: chipCount,
+                radius: r,
+                baseStep: chosenBaseStep,
+                minStepChord: minStepChord,
+                targetDy: targetDy
+            )
+            if !chosenOuter.isFinite || chosenOuter >= maxHalfSpan {
+                return .uniform(halfSpan: maxHalfSpan, step: 2 * .pi / Double(chipCount))
+            }
         }
 
         return .nonUniform(
@@ -689,7 +727,7 @@ public enum ActionArcGeometry {
         )
     }
 
-    private static func closestChipIndex(
+    internal static func closestChipIndex(
         forCenteredPoint point: CGPoint,
         slotAngle baseAngle: Double,
         radius r: CGFloat,

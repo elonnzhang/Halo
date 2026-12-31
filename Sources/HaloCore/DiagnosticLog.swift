@@ -77,6 +77,22 @@ public enum DiagnosticLog {
 
     private static func normalizePathForRedaction(_ raw: String) -> String {
         guard !raw.isEmpty else { return "" }
+        if raw.hasPrefix("/") {
+            var stack: [Substring] = []
+            for component in raw.split(separator: "/", omittingEmptySubsequences: true) {
+                if component == "." {
+                    continue
+                }
+                if component == ".." {
+                    if !stack.isEmpty {
+                        stack.removeLast()
+                    }
+                    continue
+                }
+                stack.append(component)
+            }
+            return stack.isEmpty ? "/" : "/" + stack.joined(separator: "/")
+        }
         var normalized = ""
         normalized.reserveCapacity(raw.count)
         var previousWasSlash = false

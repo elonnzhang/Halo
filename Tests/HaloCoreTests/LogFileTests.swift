@@ -1141,6 +1141,91 @@ final class LogFileTests: XCTestCase {
         )
     }
 
+    func test_redactedPath_lexicallyNormalizesDotAndParentSegments() {
+        // Lexical '.' and '..' normalization in path & homeDirectory collapses to ~ with zero username leak.
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/other/../alice/Library/Logs/Halo/halo.log",
+                homeDirectory: "/Users/alice"
+            ),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/private/./Users/alice/Library/Logs/Halo/halo.log",
+                homeDirectory: "/Users/alice"
+            ),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/alice/./Library/Logs/../Logs/Halo/halo.log",
+                homeDirectory: "/Users/alice"
+            ),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/alice/Library/Logs/Halo/halo.log",
+                homeDirectory: "/Users/alice/."
+            ),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/alice/Library/Logs/Halo/halo.log",
+                homeDirectory: "/Users/other/../alice"
+            ),
+            "~/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/alice/.",
+                homeDirectory: "/Users/alice"
+            ),
+            "~"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/../../../Users/alice/Library/Logs/Halo/halo.log",
+                homeDirectory: "/Users/alice"
+            ),
+            "~/Library/Logs/Halo/halo.log"
+        )
+
+        // Paths that escape the home directory via '..' must NOT be rewritten with '~'.
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/alice/../bob/halo.log",
+                homeDirectory: "/Users/alice"
+            ),
+            "/Users/alice/../bob/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/alice/..",
+                homeDirectory: "/Users/alice"
+            ),
+            "/Users/alice/.."
+        )
+
+        // homeDirectory values that reduce lexically to '/' must leave the input path untouched.
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/alice/Library/Logs/Halo/halo.log",
+                homeDirectory: "/Users/.."
+            ),
+            "/Users/alice/Library/Logs/Halo/halo.log"
+        )
+        XCTAssertEqual(
+            DiagnosticLog.redactedPath(
+                "/Users/alice/Library/Logs/Halo/halo.log",
+                homeDirectory: "/private/.."
+            ),
+            "/Users/alice/Library/Logs/Halo/halo.log"
+        )
+    }
+
     func test_hardwareIdentifier_liveReturnsNonEmptyModel() {
         let model = DiagnosticLog.hardwareIdentifier()
         XCTAssertFalse(model.isEmpty)
