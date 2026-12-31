@@ -1221,6 +1221,335 @@ final class RadialGeometryHitTestTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Batch 419: RadialView gesture validation & AnnularSectorShape inner radius bounds
+
+    @MainActor
+    func test_radialView_centeredPoint_invalidAndOverflowInputsReturnZeroAndValidInputsMapAccurately() {
+        let validLocation = CGPoint(x: 120, y: 80)
+
+        // Invalid panelScale values return .zero.
+        for badScale: CGFloat in [0, -1, .nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                RadialView.centeredPoint(
+                    forGestureLocation: validLocation,
+                    panelScale: badScale,
+                    canvasDiameter: 580
+                ),
+                .zero,
+                "panelScale=\(badScale) must return .zero"
+            )
+        }
+
+        // Invalid canvasDiameter values return .zero.
+        for badDiameter: CGFloat in [0, -100, .nan, .infinity, -.infinity] {
+            XCTAssertEqual(
+                RadialView.centeredPoint(
+                    forGestureLocation: validLocation,
+                    panelScale: 1.0,
+                    canvasDiameter: badDiameter
+                ),
+                .zero,
+                "canvasDiameter=\(badDiameter) must return .zero"
+            )
+        }
+
+        // Non-finite location values return .zero.
+        for badLoc in [
+            CGPoint(x: CGFloat.nan, y: 80),
+            CGPoint(x: 120, y: CGFloat.nan),
+            CGPoint(x: CGFloat.infinity, y: 80),
+            CGPoint(x: 120, y: -CGFloat.infinity),
+        ] {
+            XCTAssertEqual(
+                RadialView.centeredPoint(
+                    forGestureLocation: badLoc,
+                    panelScale: 1.0,
+                    canvasDiameter: 580
+                ),
+                .zero,
+                "location=\(badLoc) must return .zero"
+            )
+        }
+
+        // Overflow during division returns .zero instead of ±infinity.
+        XCTAssertEqual(
+            RadialView.centeredPoint(
+                forGestureLocation: CGPoint(x: CGFloat.greatestFiniteMagnitude, y: 0),
+                panelScale: 1e-300,
+                canvasDiameter: 580
+            ),
+            .zero
+        )
+        XCTAssertEqual(
+            RadialView.centeredPoint(
+                forGestureLocation: CGPoint(x: 0, y: CGFloat.greatestFiniteMagnitude),
+                panelScale: 1e-300,
+                canvasDiameter: 580
+            ),
+            .zero
+        )
+
+        // Valid inputs map accurately (y-down top-left → y-up centered).
+        let centerPt = RadialView.centeredPoint(
+            forGestureLocation: CGPoint(x: 290 * 1.25, y: 290 * 1.25),
+            panelScale: 1.25,
+            canvasDiameter: 580
+        )
+        XCTAssertEqual(centerPt.x, 0, accuracy: 0.001)
+        XCTAssertEqual(centerPt.y, 0, accuracy: 0.001)
+
+        let topRightPt = RadialView.centeredPoint(
+            forGestureLocation: CGPoint(x: 390 * 1.5, y: 140 * 1.5),
+            panelScale: 1.5,
+            canvasDiameter: 580
+        )
+        XCTAssertEqual(topRightPt.x, 100, accuracy: 0.001)
+        XCTAssertEqual(topRightPt.y, 150, accuracy: 0.001)
+    }
+
+    @MainActor
+    func test_radialView_arcChipAndWindowIndex_rejectInvalidScaleDiameterAndLocationEvenAtTopLeftCorner() {
+        let layout = RadialGeometry.liveRingLayout(slotCount: 8)
+        let badScales: [CGFloat] = [.infinity, -.infinity, 0, -1, .nan]
+        let badDiameters: [CGFloat] = [0, -100, .nan, .infinity, -.infinity]
+        let badLocations: [CGPoint] = [
+            CGPoint(x: CGFloat.nan, y: 0),
+            CGPoint(x: 0, y: CGFloat.nan),
+            CGPoint(x: CGFloat.infinity, y: 0),
+            CGPoint(x: 0, y: -CGFloat.infinity),
+        ]
+
+        // 1. arcChipIndex: place chip 2 of slot 7 (bearing 135°, top-left diagonal)
+        // directly at the top-left corner (-canvasDiameter/2, +canvasDiameter/2).
+        let chipArc = ActiveArc(
+            slotIndex: 7,
+            bundleID: "com.test.app",
+            appName: "Test",
+            chips: [.builtin(.quit), .builtin(.fullscreenToggle), .builtin(.hide), .emptyCustom, .emptyCustom],
+            appIsFullscreen: false,
+            axGranted: true
+        )
+        let middleChipCenter = ActionArcGeometry.chipCenter(
+            chipIndex: 2,
+            slotIndex: 7,
+            layout: layout,
+            chipCount: 5
+        )
+        XCTAssertEqual(-middleChipCenter.x, middleChipCenter.y, accuracy: 0.01)
+        let chipCanvas = 2 * abs(middleChipCenter.x)
+
+        // Confirm a valid gesture at top-left (0, 0) actually hits chip 2.
+        XCTAssertEqual(
+            RadialView.arcChipIndex(
+                atGestureLocation: .zero,
+                for: chipArc,
+                layout: layout,
+                panelScale: 1.0,
+                canvasDiameter: chipCanvas
+            ),
+            2
+        )
+
+        // Invalid panelScale (including .infinity / 0 / -1 / .nan) must return nil
+        // for both top-left (0, 0) and interior (100, 100) gesture locations.
+        for badScale in badScales {
+            for loc in [CGPoint.zero, CGPoint(x: 100, y: 100)] {
+                XCTAssertNil(
+                    RadialView.arcChipIndex(
+                        atGestureLocation: loc,
+                        for: chipArc,
+                        layout: layout,
+                        panelScale: badScale,
+                        canvasDiameter: chipCanvas
+                    ),
+                    "arcChipIndex must reject panelScale=\(badScale) loc=\(loc)"
+                )
+            }
+        }
+        for badDiameter in badDiameters {
+            XCTAssertNil(
+                RadialView.arcChipIndex(
+                    atGestureLocation: .zero,
+                    for: chipArc,
+                    layout: layout,
+                    panelScale: 1.0,
+                    canvasDiameter: badDiameter
+                ),
+                "arcChipIndex must reject canvasDiameter=\(badDiameter)"
+            )
+        }
+        for badLoc in badLocations {
+            XCTAssertNil(
+                RadialView.arcChipIndex(
+                    atGestureLocation: badLoc,
+                    for: chipArc,
+                    layout: layout,
+                    panelScale: 1.0,
+                    canvasDiameter: chipCanvas
+                ),
+                "arcChipIndex must reject location=\(badLoc)"
+            )
+        }
+
+        // 2. arcWindowIndex: configure a compact canvas (20pt) where fallback shelf
+        // capsule 0 covers (-canvasDiameter/2, +canvasDiameter/2) = (-10, +10).
+        var windowArc = chipArc
+        windowArc.windows = [
+            AppWindowSummary(id: 0, title: "Window One", isMinimized: false),
+            AppWindowSummary(id: 1, title: "Window Two", isMinimized: false),
+        ]
+        let windowCanvas: CGFloat = 20
+
+        // Confirm a valid gesture at top-left (0, 0) actually hits capsule 0.
+        XCTAssertEqual(
+            RadialView.arcWindowIndex(
+                atGestureLocation: .zero,
+                for: windowArc,
+                layout: layout,
+                panelScale: 1.0,
+                canvasDiameter: windowCanvas
+            ),
+            0
+        )
+
+        for badScale in badScales {
+            for loc in [CGPoint.zero, CGPoint(x: 100, y: 100)] {
+                XCTAssertNil(
+                    RadialView.arcWindowIndex(
+                        atGestureLocation: loc,
+                        for: windowArc,
+                        layout: layout,
+                        panelScale: badScale,
+                        canvasDiameter: windowCanvas
+                    ),
+                    "arcWindowIndex must reject panelScale=\(badScale) loc=\(loc)"
+                )
+            }
+        }
+        for badDiameter in badDiameters {
+            XCTAssertNil(
+                RadialView.arcWindowIndex(
+                    atGestureLocation: .zero,
+                    for: windowArc,
+                    layout: layout,
+                    panelScale: 1.0,
+                    canvasDiameter: badDiameter
+                ),
+                "arcWindowIndex must reject canvasDiameter=\(badDiameter)"
+            )
+        }
+        for badLoc in badLocations {
+            XCTAssertNil(
+                RadialView.arcWindowIndex(
+                    atGestureLocation: badLoc,
+                    for: windowArc,
+                    layout: layout,
+                    panelScale: 1.0,
+                    canvasDiameter: windowCanvas
+                ),
+                "arcWindowIndex must reject location=\(badLoc)"
+            )
+        }
+    }
+
+    func test_annularSectorShape_emptyWhenMaxRadiusAtOrBelowInnerRadiusOrNonFiniteRadii() {
+        // maxR <= innerRadius (exact equality 100 == 100 and strictly smaller 80 < 100, 10 < 100)
+        // must produce an empty path for both single-sector and multi-sector rings.
+        let smallRects = [
+            CGRect(x: 0, y: 0, width: 200, height: 200), // maxR = 100 == innerRadius
+            CGRect(x: 0, y: 0, width: 160, height: 160), // maxR = 80 < innerRadius
+            CGRect(x: 0, y: 0, width: 20, height: 20),   // maxR = 10 < innerRadius
+        ]
+        for sectorCount in [1, 6] {
+            for rect in smallRects {
+                let path = AnnularSectorShape(
+                    index: 0,
+                    sectorCount: sectorCount,
+                    innerRadius: 100,
+                    outerRadius: 150
+                ).path(in: rect)
+                XCTAssertTrue(
+                    path.isEmpty,
+                    "sectorCount=\(sectorCount) rect=\(rect) with maxR <= innerRadius must be empty"
+                )
+            }
+
+            let validRect = CGRect(x: 0, y: 0, width: 400, height: 400)
+            for badInner: CGFloat in [.nan, .infinity, -.infinity] {
+                XCTAssertTrue(
+                    AnnularSectorShape(
+                        index: 0,
+                        sectorCount: sectorCount,
+                        innerRadius: badInner,
+                        outerRadius: 150
+                    ).path(in: validRect).isEmpty,
+                    "sectorCount=\(sectorCount) innerRadius=\(badInner) must be empty"
+                )
+            }
+            for badOuter: CGFloat in [.nan, .infinity, -.infinity] {
+                XCTAssertTrue(
+                    AnnularSectorShape(
+                        index: 0,
+                        sectorCount: sectorCount,
+                        innerRadius: 50,
+                        outerRadius: badOuter
+                    ).path(in: validRect).isEmpty,
+                    "sectorCount=\(sectorCount) outerRadius=\(badOuter) must be empty"
+                )
+            }
+        }
+    }
+
+    func test_annularSectorShape_preservesInnerRadiusOnSubHalfPointClippedBand() {
+        let rect = CGRect(x: 0, y: 0, width: 200.6, height: 200.6) // maxR = 100.3
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+
+        for sectorCount in [1, 6] {
+            let path = AnnularSectorShape(
+                index: 0,
+                sectorCount: sectorCount,
+                innerRadius: 100,
+                outerRadius: 150
+            ).path(in: rect)
+            XCTAssertFalse(
+                path.isEmpty,
+                "sectorCount=\(sectorCount) with 0 < rOut - innerRadius < 0.5 must be non-empty"
+            )
+
+            var pointCount = 0
+            var minRadius = CGFloat.greatestFiniteMagnitude
+            path.cgPath.applyWithBlock { elementPointer in
+                let element = elementPointer.pointee
+                let count: Int
+                switch element.type {
+                case .moveToPoint, .addLineToPoint:
+                    count = 1
+                case .addQuadCurveToPoint:
+                    count = 2
+                case .addCurveToPoint:
+                    count = 3
+                case .closeSubpath:
+                    count = 0
+                @unknown default:
+                    count = 0
+                }
+                for i in 0..<count {
+                    let pt = element.points[i]
+                    let r = hypot(pt.x - center.x, pt.y - center.y)
+                    minRadius = min(minRadius, r)
+                    pointCount += 1
+                    XCTAssertGreaterThanOrEqual(
+                        r,
+                        100 - 1e-3,
+                        "sectorCount=\(sectorCount) point \(pt) bled inward past innerRadius=100 (r=\(r))"
+                    )
+                }
+            }
+            XCTAssertGreaterThan(pointCount, 0, "sectorCount=\(sectorCount) must emit path points")
+            XCTAssertGreaterThanOrEqual(minRadius, 100 - 1e-3, "sectorCount=\(sectorCount)")
+        }
+    }
 }
 
 // MARK: - Action Arc click hit-test & window shelf vs. screen edges

@@ -790,6 +790,26 @@ public struct RadialView: View {
         )
     }
 
+    /// Validates and converts a SwiftUI gesture location (y-down, origin at the
+    /// top-left of the scaled `canvasDiameter` frame) into unscaled wheel-centre
+    /// y-up coordinates. Returns `nil` when any input or intermediate result is
+    /// non-finite, or when `panelScale <= 0` or `canvasDiameter <= 0`.
+    private static func validatedCenteredPoint(
+        forGestureLocation location: CGPoint,
+        panelScale: CGFloat,
+        canvasDiameter: CGFloat
+    ) -> CGPoint? {
+        guard location.x.isFinite, location.y.isFinite,
+              panelScale.isFinite, panelScale > 0,
+              canvasDiameter.isFinite, canvasDiameter > 0 else {
+            return nil
+        }
+        let x = location.x / panelScale - canvasDiameter / 2
+        let y = canvasDiameter / 2 - location.y / panelScale
+        guard x.isFinite, y.isFinite else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
     /// Converts a SwiftUI gesture location (y-down, origin at the top-left of
     /// the scaled `canvasDiameter` frame) to unscaled wheel-centre y-up
     /// coordinates, matching the cursor poll's `centeredPoint`.
@@ -798,11 +818,11 @@ public struct RadialView: View {
         panelScale: CGFloat,
         canvasDiameter: CGFloat
     ) -> CGPoint {
-        let scale = max(panelScale, 0.001)
-        return CGPoint(
-            x: location.x / scale - canvasDiameter / 2,
-            y: canvasDiameter / 2 - location.y / scale
-        )
+        validatedCenteredPoint(
+            forGestureLocation: location,
+            panelScale: panelScale,
+            canvasDiameter: canvasDiameter
+        ) ?? .zero
     }
 
     /// Action Arc chip under a SwiftUI gesture location, or nil. Shares
@@ -817,12 +837,15 @@ public struct RadialView: View {
         canvasDiameter: CGFloat,
         visibleBounds: CGRect? = nil
     ) -> Int? {
-        ActionArcGeometry.chipIndex(
-            forCenteredPoint: centeredPoint(
-                forGestureLocation: location,
-                panelScale: panelScale,
-                canvasDiameter: canvasDiameter
-            ),
+        guard let centered = validatedCenteredPoint(
+            forGestureLocation: location,
+            panelScale: panelScale,
+            canvasDiameter: canvasDiameter
+        ) else {
+            return nil
+        }
+        return ActionArcGeometry.chipIndex(
+            forCenteredPoint: centered,
             slotIndex: arc.slotIndex,
             layout: layout,
             chipCount: arc.chips.count,
@@ -843,12 +866,14 @@ public struct RadialView: View {
         canvasDiameter: CGFloat,
         visibleBounds: CGRect? = nil
     ) -> Int? {
-        guard arc.windows.count >= 2 else { return nil }
-        let centered = centeredPoint(
-            forGestureLocation: location,
-            panelScale: panelScale,
-            canvasDiameter: canvasDiameter
-        )
+        guard arc.windows.count >= 2,
+              let centered = validatedCenteredPoint(
+                  forGestureLocation: location,
+                  panelScale: panelScale,
+                  canvasDiameter: canvasDiameter
+              ) else {
+            return nil
+        }
         let chipCenters = (0..<arc.chips.count).map {
             ActionArcGeometry.chipCenter(
                 chipIndex: $0,
@@ -874,6 +899,13 @@ public struct RadialView: View {
         let layout = ringLayout
         let scale = effectiveScale(for: layout)
         let size = canvasDiameter(for: layout)
+        guard let centered = Self.validatedCenteredPoint(
+            forGestureLocation: location,
+            panelScale: scale,
+            canvasDiameter: size
+        ) else {
+            return nil
+        }
         // Same `reachRadius` outer-radius as the global cursor timer in
         // HaloWindow. Within the panel's halo/shadow buffer the cursor
         // still counts as hovering the nearest sector, matching the
@@ -889,10 +921,8 @@ public struct RadialView: View {
             reachRadius = layout.reachRadius
         }
         let idx = layout.sectorIndex(
-            forGestureLocation: location,
-            panelScale: scale,
-            outerReachRadius: reachRadius,
-            canvasDiameter: size
+            for: centered,
+            outerReachRadius: reachRadius
         )
         // Mirror the cursor-poll's profile-strip dead-zone here so a
         // click landing in the corridor between the visible disc rim
@@ -901,11 +931,6 @@ public struct RadialView: View {
         // the strip's empty-space hit-test and hand the event to the
         // wheel's gesture.
         if practice == nil, state.activeArc == nil, idx != nil {
-            let centered = Self.centeredPoint(
-                forGestureLocation: location,
-                panelScale: scale,
-                canvasDiameter: size
-            )
             let envelopeLayout = RadialGeometry.liveRingLayout(
                 slotCount: state.effectiveEnvelopeSlotCount
             )

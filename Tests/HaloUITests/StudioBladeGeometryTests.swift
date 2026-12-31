@@ -566,4 +566,77 @@ final class StudioBladeGeometryTests: XCTestCase {
         XCTAssertLessThanOrEqual(invertedBlade.leafGradientStartRadius, invertedBlade.tip)
         XCTAssertGreaterThanOrEqual(invertedBlade.leafGradientStartRadius, 0)
     }
+
+    // MARK: - Non-positive span (tip <= base) guards across all four path builders
+
+    func test_nonPositiveSpan_returnsEmptyPathsAcrossAllBuildersAndPositiveSpanRemainsValid() {
+        let radius: CGFloat = 190
+
+        func assertAllBuildersEmpty(_ blade: StudioBladeGeometry, _ tag: String) {
+            XCTAssertTrue(blade.margin(underlapping: false).isEmpty, "\(tag) margin(false)")
+            XCTAssertTrue(blade.margin(underlapping: true).isEmpty, "\(tag) margin(true)")
+            XCTAssertTrue(blade.outline(underlapping: false).isEmpty, "\(tag) outline(false)")
+            XCTAssertTrue(blade.outline(underlapping: true).isEmpty, "\(tag) outline(true)")
+            XCTAssertTrue(blade.filament(side: -1).isEmpty, "\(tag) filament(-1)")
+            XCTAssertTrue(blade.filament(side: 1).isEmpty, "\(tag) filament(1)")
+            let (primary, branches) = blade.veins()
+            XCTAssertTrue(primary.isEmpty, "\(tag) veins.primary")
+            XCTAssertTrue(branches.isEmpty, "\(tag) veins.branches")
+        }
+
+        func assertAllBuildersNonEmpty(_ blade: StudioBladeGeometry, _ tag: String) {
+            assertNonEmptyFinitePath(blade.margin(underlapping: false), "\(tag) margin(false)")
+            assertNonEmptyFinitePath(blade.margin(underlapping: true), "\(tag) margin(true)")
+            assertNonEmptyFinitePath(blade.outline(underlapping: false), "\(tag) outline(false)")
+            assertNonEmptyFinitePath(blade.outline(underlapping: true), "\(tag) outline(true)")
+            assertNonEmptyFinitePath(blade.filament(side: -1), "\(tag) filament(-1)")
+            assertNonEmptyFinitePath(blade.filament(side: 1), "\(tag) filament(1)")
+            let (primary, branches) = blade.veins()
+            assertNonEmptyFinitePath(primary, "\(tag) veins.primary")
+            assertNonEmptyFinitePath(branches, "\(tag) veins.branches")
+        }
+
+        let emptyConfigs: [(label: String, inner: Double, outer: Double, length: Double)] = [
+            ("multi-ring inverted", 0.75, 0.55, 1.0),
+            ("multi-ring zero-thickness", 0.6, 0.6, 1.0),
+            ("multi-ring zero-length", 0.45, 0.90, 0.0),
+            ("single-ring zero-length", 0.0, 1.0, 0.0),
+        ]
+
+        let validConfigs: [(label: String, inner: Double, outer: Double, length: Double)] = [
+            ("multi-ring valid", 0.45, 0.90, 0.8),
+            ("single-ring valid", 0.0, 1.0, 0.8),
+        ]
+
+        for shape in [StudioTheme.Shape.leaf, .petal] {
+            let theme = makeTheme(shape: shape)
+            for count in [1, 6] {
+                for config in emptyConfigs {
+                    let sector = StudioSector(
+                        index: 0,
+                        count: count,
+                        theme: theme,
+                        length: config.length,
+                        innerRadiusFraction: config.inner,
+                        outerRadiusFraction: config.outer
+                    )
+                    let blade = StudioBladeGeometry(sector: sector, radius: radius)
+                    assertAllBuildersEmpty(blade, "\(shape) count=\(count) \(config.label)")
+                }
+
+                for config in validConfigs {
+                    let sector = StudioSector(
+                        index: 0,
+                        count: count,
+                        theme: theme,
+                        length: config.length,
+                        innerRadiusFraction: config.inner,
+                        outerRadiusFraction: config.outer
+                    )
+                    let blade = StudioBladeGeometry(sector: sector, radius: radius)
+                    assertAllBuildersNonEmpty(blade, "\(shape) count=\(count) \(config.label)")
+                }
+            }
+        }
+    }
 }

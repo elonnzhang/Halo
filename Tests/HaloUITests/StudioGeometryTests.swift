@@ -1765,4 +1765,191 @@ final class StudioGeometryTests: XCTestCase {
             XCTAssertEqual(cgImage.height, 380)
         }
     }
+
+    func testSingleRingAndMultiRingGlassClassicDegenerateSpanAndThinBandSafety() {
+        let rect380 = CGRect(x: 0, y: 0, width: 380, height: 380)
+
+        var glassTheme = StudioTheme()
+        glassTheme.shape = .glass
+        var classicTheme = StudioTheme()
+        classicTheme.shape = .classic
+        var bubbleTheme = StudioTheme()
+        bubbleTheme.shape = .bubble
+
+        // 1. Single-ring .glass (count == 1 and count == 6) collapses cleanly at length <= 0; positive lengths stay non-empty.
+        for count in [1, 6] {
+            for nonPositiveLength in [0.0, -0.5] {
+                let collapsed = StudioSector(index: 0, count: count, theme: glassTheme, length: nonPositiveLength).path(in: rect380)
+                XCTAssertTrue(collapsed.isEmpty, "Single-ring .glass count=\(count) length=\(nonPositiveLength) must be empty")
+            }
+
+            for positiveLength in [0.5, 1.0] {
+                let path = StudioSector(index: 0, count: count, theme: glassTheme, length: positiveLength).path(in: rect380)
+                XCTAssertFalse(path.isEmpty, "Single-ring .glass count=\(count) length=\(positiveLength) must stay non-empty")
+            }
+        }
+
+        // 2. Multi-ring .glass, .classic (and .bubble) with inverted or zero-thickness rings return empty paths.
+        let degenerateRings: [(label: String, inner: Double, outer: Double)] = [
+            ("inverted", 0.7, 0.5),
+            ("zero-thickness", 0.6, 0.6),
+        ]
+        for (shapeName, theme) in [("glass", glassTheme), ("classic", classicTheme), ("bubble", bubbleTheme)] {
+            for count in [1, 6] {
+                for ring in degenerateRings {
+                    let sector = StudioSector(
+                        index: 0,
+                        count: count,
+                        theme: theme,
+                        length: 1.0,
+                        innerRadiusFraction: ring.inner,
+                        outerRadiusFraction: ring.outer
+                    )
+                    XCTAssertTrue(
+                        sector.path(in: rect380).isEmpty,
+                        "Multi-ring \(shapeName) count=\(count) \(ring.label) ring must return empty path"
+                    )
+                }
+            }
+        }
+
+        // 3. Multi-ring .glass with a valid ring and length <= 0 returns an empty path.
+        for count in [1, 6] {
+            for nonPositiveLength in [0.0, -0.5] {
+                let collapsed = StudioSector(
+                    index: 0,
+                    count: count,
+                    theme: glassTheme,
+                    length: nonPositiveLength,
+                    innerRadiusFraction: 0.4,
+                    outerRadiusFraction: 0.8
+                )
+                XCTAssertTrue(
+                    collapsed.path(in: rect380).isEmpty,
+                    "Multi-ring .glass count=\(count) valid ring with length=\(nonPositiveLength) must be empty"
+                )
+            }
+
+            let positiveLen = StudioSector(
+                index: 0,
+                count: count,
+                theme: glassTheme,
+                length: 0.5,
+                innerRadiusFraction: 0.4,
+                outerRadiusFraction: 0.8
+            )
+            XCTAssertFalse(
+                positiveLen.path(in: rect380).isEmpty,
+                "Multi-ring .glass count=\(count) valid ring with length=0.5 must be non-empty"
+            )
+        }
+
+        // 4. Multi-ring .glass and .classic with a valid thin band (radius: 100, inner: 0.50, outer: 0.503 -> band = 0.3pt)
+        //    stay non-empty, keep every path point at radius >= 50 - 1e-3, and keep every endpoint in [50.0, 50.3].
+        let thinRect = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let thinCenter = CGPoint(x: thinRect.midX, y: thinRect.midY)
+        for (shapeName, theme) in [("glass", glassTheme), ("classic", classicTheme)] {
+            for count in [1, 6] {
+                let thinSector = StudioSector(
+                    index: 0,
+                    count: count,
+                    theme: theme,
+                    length: 1.0,
+                    innerRadiusFraction: 0.50,
+                    outerRadiusFraction: 0.503
+                )
+                let thinPath = thinSector.path(in: thinRect)
+                XCTAssertFalse(thinPath.isEmpty, "Thin-band multi-ring \(shapeName) count=\(count) must remain non-empty")
+
+                var pointCount = 0
+                var endpointCount = 0
+                thinPath.forEach { element in
+                    let allPts: [CGPoint]
+                    let endpoint: CGPoint?
+                    switch element {
+                    case .move(let to), .line(let to):
+                        allPts = [to]
+                        endpoint = to
+                    case .quadCurve(let to, let control):
+                        allPts = [control, to]
+                        endpoint = to
+                    case .curve(let to, let c1, let c2):
+                        allPts = [c1, c2, to]
+                        endpoint = to
+                    case .closeSubpath:
+                        allPts = []
+                        endpoint = nil
+                    }
+                    for pt in allPts {
+                        pointCount += 1
+                        XCTAssertTrue(pt.x.isFinite && pt.y.isFinite)
+                        let radialDist = hypot(pt.x - thinCenter.x, pt.y - thinCenter.y)
+                        XCTAssertGreaterThanOrEqual(
+                            radialDist,
+                            50.0 - 1e-3,
+                            "Thin-band \(shapeName) count=\(count) point \(pt) encroached inside rIn=50 (r=\(radialDist))"
+                        )
+                    }
+                    if let pt = endpoint {
+                        endpointCount += 1
+                        let radialDist = hypot(pt.x - thinCenter.x, pt.y - thinCenter.y)
+                        XCTAssertGreaterThanOrEqual(
+                            radialDist,
+                            50.0 - 1e-3,
+                            "Thin-band \(shapeName) count=\(count) endpoint \(pt) below rIn=50 (r=\(radialDist))"
+                        )
+                        XCTAssertLessThanOrEqual(
+                            radialDist,
+                            50.3 + 1e-3,
+                            "Thin-band \(shapeName) count=\(count) endpoint \(pt) exceeded rOut=50.3 (r=\(radialDist))"
+                        )
+                    }
+                }
+                XCTAssertGreaterThan(pointCount, 0, "Thin-band \(shapeName) path must contain points")
+                XCTAssertGreaterThan(endpointCount, 0, "Thin-band \(shapeName) path must contain endpoints")
+            }
+        }
+
+        // 5. Normal ring width with tiny positive .glass length (radius: 100, inner: 0.4, outer: 0.8, length: 0.005 -> effectiveOut = 40.2)
+        //    stays non-empty and keeps every path endpoint within [40.0 - 1e-3, 40.2 + 1e-3] (no bloat to 40.5).
+        for count in [1, 6] {
+            let tinySector = StudioSector(
+                index: 0,
+                count: count,
+                theme: glassTheme,
+                length: 0.005,
+                innerRadiusFraction: 0.4,
+                outerRadiusFraction: 0.8
+            )
+            let tinyPath = tinySector.path(in: thinRect)
+            XCTAssertFalse(tinyPath.isEmpty, "Tiny-length multi-ring .glass count=\(count) must remain non-empty")
+
+            var endpointCount = 0
+            tinyPath.forEach { element in
+                let endpoint: CGPoint?
+                switch element {
+                case .move(let to), .line(let to), .quadCurve(let to, _), .curve(let to, _, _):
+                    endpoint = to
+                case .closeSubpath:
+                    endpoint = nil
+                }
+                if let pt = endpoint {
+                    endpointCount += 1
+                    XCTAssertTrue(pt.x.isFinite && pt.y.isFinite)
+                    let radialDist = hypot(pt.x - thinCenter.x, pt.y - thinCenter.y)
+                    XCTAssertGreaterThanOrEqual(
+                        radialDist,
+                        40.0 - 1e-3,
+                        "Tiny-length .glass count=\(count) endpoint \(pt) below rIn=40.0 (r=\(radialDist))"
+                    )
+                    XCTAssertLessThanOrEqual(
+                        radialDist,
+                        40.2 + 1e-3,
+                        "Tiny-length .glass count=\(count) endpoint \(pt) bloated above effectiveOut=40.2 (r=\(radialDist))"
+                    )
+                }
+            }
+            XCTAssertGreaterThan(endpointCount, 0, "Tiny-length .glass path must contain endpoints")
+        }
+    }
 }

@@ -203,13 +203,15 @@ final class Wave193Batch415StudioRenderTests: XCTestCase {
                 XCTAssertEqual(blade.base, radius * 0.9, accuracy: 1e-6)
                 XCTAssertGreaterThanOrEqual(blade.tip, blade.base, "\(shape) count=\(count): tip must stay >= base")
 
-                assertFinitePath(blade.margin(underlapping: false), "\(shape) count=\(count) inverted margin(false)")
-                assertFinitePath(blade.margin(underlapping: true), "\(shape) count=\(count) inverted margin(true)")
-                assertFinitePath(blade.outline(underlapping: false), "\(shape) count=\(count) inverted outline(false)")
-                assertFinitePath(blade.outline(underlapping: true), "\(shape) count=\(count) inverted outline(true)")
+                XCTAssertTrue(blade.margin(underlapping: false).isEmpty, "\(shape) count=\(count) inverted margin(false) must be empty")
+                XCTAssertTrue(blade.margin(underlapping: true).isEmpty, "\(shape) count=\(count) inverted margin(true) must be empty")
+                XCTAssertTrue(blade.outline(underlapping: false).isEmpty, "\(shape) count=\(count) inverted outline(false) must be empty")
+                XCTAssertTrue(blade.outline(underlapping: true).isEmpty, "\(shape) count=\(count) inverted outline(true) must be empty")
+                XCTAssertTrue(blade.filament(side: -1).isEmpty, "\(shape) count=\(count) inverted filament(-1) must be empty")
+                XCTAssertTrue(blade.filament(side: 1).isEmpty, "\(shape) count=\(count) inverted filament(1) must be empty")
                 let (primary, branches) = blade.veins()
-                assertFinitePath(primary, "\(shape) count=\(count) inverted veins.primary")
-                assertFinitePath(branches, "\(shape) count=\(count) inverted veins.branches")
+                XCTAssertTrue(primary.isEmpty, "\(shape) count=\(count) inverted veins.primary must be empty")
+                XCTAssertTrue(branches.isEmpty, "\(shape) count=\(count) inverted veins.branches must be empty")
 
                 // Also verify post-init mutation into an inverted annular state.
                 var mutated = StudioSector(index: 1, count: count, theme: makeTheme(shape: shape))

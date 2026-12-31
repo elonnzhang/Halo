@@ -25,6 +25,9 @@ struct StudioBladeGeometry {
         let value = safeRadius * sector.outerFraction(at: 0)
         return value.isFinite ? value : 0
     }
+    private var hasPositiveSpan: Bool {
+        safeRadius > 0 && base.isFinite && tip.isFinite && tip > base
+    }
     private var halfAngle: Double { .pi / Double(sector.count) }
 
     // On the painted layer, neighboring petals tuck underneath each other.
@@ -63,7 +66,7 @@ struct StudioBladeGeometry {
     }
 
     func margin(underlapping: Bool) -> Path {
-        guard safeRadius > 0 else { return Path() }
+        guard hasPositiveSpan else { return Path() }
         let width: Double
         if sector.count == 1 {
             width = .pi
@@ -86,6 +89,7 @@ struct StudioBladeGeometry {
     }
 
     func outline(underlapping: Bool) -> Path {
+        guard hasPositiveSpan else { return Path() }
         var path = margin(underlapping: underlapping)
         guard !path.isEmpty else { return Path() }
         if sector.count == 1 {
@@ -121,7 +125,7 @@ struct StudioBladeGeometry {
     /// Longitudinal folds start close together at the base, bow away from the
     /// centerline and converge toward the free end of the petal.
     func filament(side: Double) -> Path {
-        guard safeRadius > 0, side.isFinite else { return Path() }
+        guard hasPositiveSpan, side.isFinite else { return Path() }
         var path = Path()
         path.move(to: point(side * 0.18, at: base * 0.72))
         path.addCurve(to: rim(side * 0.48),
@@ -140,7 +144,7 @@ struct StudioBladeGeometry {
 
     /// Lotus veins fan out from the petiole and bifurcate towards the margin.
     func veins() -> (primary: Path, branches: Path) {
-        guard safeRadius > 0, tip.isFinite, tip > 0 else { return (Path(), Path()) }
+        guard hasPositiveSpan else { return (Path(), Path()) }
         let safeBase = (base.isFinite && base > 0) ? base : 0
         let span = max(0, tip - safeBase)
         var primary = Path()

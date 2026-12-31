@@ -175,6 +175,7 @@ public struct StudioSector: Shape {
             }
             return Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: diameter, height: diameter))
         }
+        guard s.length > 0 else { return Path() }
         let width = max(0.004, s.halfAngle - min(0.008, s.halfAngle * 0.15))
         var path = Path()
         path.move(to: center)
@@ -235,12 +236,15 @@ public struct StudioSector: Shape {
     }
 
     private func annularPath(in rect: CGRect, radius: CGFloat) -> Path {
-        guard radius.isFinite, radius > 0 else { return Path() }
+        guard radius.isFinite, radius > 0,
+              innerRadiusFraction.isFinite, outerRadiusFraction.isFinite else {
+            return Path()
+        }
 
+        let rIn = max(0, min(1, innerRadiusFraction)) * radius
         let rOut = max(0, min(1, outerRadiusFraction)) * radius
-        let rIn = max(0, min(innerRadiusFraction * radius, rOut - 0.5))
+        guard rIn.isFinite, rOut.isFinite, rOut > rIn else { return Path() }
         let band = rOut - rIn
-        guard band > 0, rIn.isFinite, rOut.isFinite else { return Path() }
 
         if shape == .bubble {
             return bubblePath(center: CGPoint(x: rect.midX, y: rect.midY), radius: radius)
@@ -249,11 +253,13 @@ public struct StudioSector: Shape {
         let effectiveOut: CGFloat
         if shape == .glass {
             let clampedLength = length.isFinite ? min(1.0, max(0.0, length)) : 1.0
+            guard clampedLength > 0 else { return Path() }
             if clampedLength >= 1.0 {
                 effectiveOut = rOut
             } else {
-                effectiveOut = min(rOut, max(rIn + 0.5, rIn + band * CGFloat(clampedLength)))
+                effectiveOut = min(rOut, rIn + band * CGFloat(clampedLength))
             }
+            guard effectiveOut.isFinite, effectiveOut > rIn else { return Path() }
         } else {
             effectiveOut = rOut
         }

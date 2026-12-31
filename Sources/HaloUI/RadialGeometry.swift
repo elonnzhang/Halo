@@ -114,8 +114,10 @@ public struct AnnularSectorShape: Shape {
         let center = CGPoint(x: rect.midX, y: rect.midY)
         let maxR = min(rect.width, rect.height) / 2
         let rOut = min(outerRadius, maxR)
-        let rIn = max(0, min(innerRadius, rOut - 0.5))
-        guard center.x.isFinite, center.y.isFinite, rOut > 0, rOut > rIn else {
+        let rIn = max(0, innerRadius)
+        guard center.x.isFinite, center.y.isFinite,
+              rOut.isFinite, rIn.isFinite,
+              rOut > 0, rOut > rIn else {
             return Path()
         }
 
