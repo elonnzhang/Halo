@@ -215,6 +215,9 @@ struct StudioHandles: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @GestureState private var activeHandle: StudioHandleGeometry.Handle? = nil
     @State private var draggingHandle: StudioHandleGeometry.Handle? = nil
+    @State private var dragSessionToken: UInt64? = nil
+    @State private var dragSessionProfileID: UUID? = nil
+    @State private var dragInvalidated = false
 
     var body: some View {
         let isDark = colorScheme == .dark
@@ -287,15 +290,44 @@ struct StudioHandles: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .compatOnChange(of: model.contourDragInvalidationToken) { _ in
+            invalidateActiveDragSession()
+        }
+        .compatOnChange(of: model.profileID) { _ in
+            invalidateActiveDragSession()
+        }
         .compatOnChange(of: activeHandle) { current in
-            guard current == nil, draggingHandle != nil else { return }
-            draggingHandle = nil
-            model.endGesture()
+            guard current == nil else { return }
+            endHandleDragSession()
         }
         .onDisappear {
-            guard draggingHandle != nil else { return }
-            draggingHandle = nil
-            model.endGesture()
+            endHandleDragSession()
+        }
+    }
+
+    private func invalidateActiveDragSession() {
+        dragInvalidated = StudioContourHandleDragPolicy.shouldInvalidateActiveDrag(
+            isDragging: draggingHandle != nil,
+            hasActiveGesture: activeHandle != nil,
+            wasInvalidated: dragInvalidated
+        )
+        draggingHandle = nil
+        dragSessionToken = nil
+        dragSessionProfileID = nil
+    }
+
+    private func endHandleDragSession() {
+        let shouldEnd = StudioContourHandleDragPolicy.shouldEndGestureOnHandleExit(
+            hasActiveLocalDrag: draggingHandle != nil,
+            isInvalidated: dragInvalidated,
+            activeGestureKey: model.draft.continuousKey
+        )
+        draggingHandle = nil
+        dragSessionToken = nil
+        dragSessionProfileID = nil
+        dragInvalidated = false
+        if shouldEnd {
+            model.endNonWidgetGesture()
         }
     }
 
@@ -330,14 +362,40 @@ struct StudioHandles: View {
                         state = kind
                     }
                     .onChanged { drag in
-                        draggingHandle = kind
-                        model.edit(gesture: gestureKey) { current in
+                        guard !StudioContourHandleDragPolicy.shouldIgnoreDragFrame(
+                            isInvalidated: dragInvalidated,
+                            sessionToken: dragSessionToken,
+                            currentToken: model.contourDragInvalidationToken,
+                            sessionProfileID: dragSessionProfileID,
+                            currentProfileID: model.profileID
+                        ) else { return }
+                        let sessionToken: UInt64
+                        if let existingToken = dragSessionToken {
+                            sessionToken = existingToken
+                        } else {
+                            sessionToken = model.contourDragInvalidationToken
+                            dragSessionToken = sessionToken
+                        }
+                        let sessionProfileID: UUID
+                        if let existingProfileID = dragSessionProfileID {
+                            sessionProfileID = existingProfileID
+                        } else {
+                            sessionProfileID = model.profileID
+                            dragSessionProfileID = sessionProfileID
+                        }
+                        let accepted = model.editContourHandle(
+                            gesture: gestureKey,
+                            for: sessionProfileID,
+                            sessionToken: sessionToken
+                        ) { current in
                             current = geometry.update(kind, location: drag.location, theme: current)
+                        }
+                        if accepted {
+                            draggingHandle = kind
                         }
                     }
                     .onEnded { _ in
-                        draggingHandle = nil
-                        model.endGesture()
+                        endHandleDragSession()
                     }
             )
             .accessibilityElement(children: .ignore)

@@ -78,15 +78,19 @@ struct StudioInspector: View {
             lastForgedTheme = nil
         }
         .compatOnChange(of: model.draft.theme.usesGradientEndColor) { usesGradientEndColor in
-            if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnGradientEndVisibilityChange(
-                usesGradientEndColor: usesGradientEndColor
+            if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnControlVisibilityChange(
+                isOwnerTabActive: model.tab == .background,
+                isControlVisible: usesGradientEndColor
             ) {
                 model.endNonWidgetGesture()
                 StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
             }
         }
         .compatOnChange(of: model.draft.theme.shape != .classic || model.draft.theme.texture != nil) { hasWheelColorPicker in
-            if !hasWheelColorPicker {
+            if StudioWindowLifecyclePolicy.shouldDismissColorPanelOnControlVisibilityChange(
+                isOwnerTabActive: model.tab == .wheel && !model.showHandles,
+                isControlVisible: hasWheelColorPicker
+            ) {
                 model.endNonWidgetGesture()
                 StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
             }

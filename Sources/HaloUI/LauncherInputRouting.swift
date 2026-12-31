@@ -849,6 +849,33 @@ public enum LauncherArcCommitPolicy {
         !isCommitting && hasActiveArc
     }
 
+    public static func canTriggerDigitChip(
+        isCommitting: Bool,
+        hasActiveArc: Bool,
+        isChipAvailable: Bool
+    ) -> Bool {
+        !isCommitting && hasActiveArc && isChipAvailable
+    }
+
+    public static func canCommitChip(
+        isCommitting: Bool,
+        activeArcSessionID: UUID?,
+        targetArcSessionID: UUID,
+        chipIndex: Int,
+        chipCount: Int,
+        isChipAvailable: Bool
+    ) -> Bool {
+        guard !isCommitting,
+              let activeArcSessionID,
+              activeArcSessionID == targetArcSessionID,
+              chipCount > 0,
+              (0..<chipCount).contains(chipIndex),
+              isChipAvailable else {
+            return false
+        }
+        return true
+    }
+
     public static func shouldRequireHaloActiveForFallbackRestore() -> Bool {
         true
     }

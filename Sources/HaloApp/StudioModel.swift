@@ -324,7 +324,14 @@ final class StudioModel: ObservableObject {
     @Published var prompt = ""
     @Published var message = ""
     @Published var immersive = false {
-        didSet { if immersive != oldValue { wheel.phase = .idle } }
+        didSet {
+            if immersive != oldValue {
+                wheel.phase = .idle
+                if immersive {
+                    invalidateActiveContourDrag()
+                }
+            }
+        }
     }
     @Published var toolSheet = false {
         didSet {
@@ -363,7 +370,14 @@ final class StudioModel: ObservableObject {
 
     private var activeWidgetDrag: ActiveWidgetDrag?
     @Published private(set) var widgetDragInvalidationToken: UInt64 = 0
-    @Published private(set) var showHandles = false
+    @Published private(set) var contourDragInvalidationToken: UInt64 = 0
+    @Published private(set) var showHandles = false {
+        didSet {
+            if oldValue, !showHandles {
+                invalidateActiveContourDrag()
+            }
+        }
+    }
     @Published private(set) var pulse: RippleSignal?
     @Published private(set) var pulseID: UInt64 = 0
     @Published private(set) var stageFocusReset = 0
@@ -650,6 +664,7 @@ final class StudioModel: ObservableObject {
             return
         }
         exportFeedbackEpoch &+= 1
+        invalidateActiveContourDrag()
         if !loading, loadedProfiles.contains(profileID) {
             settleAndInvalidateActiveWidgetDrag(updateArtwork: false)
             draft.endGesture()
@@ -795,6 +810,7 @@ final class StudioModel: ObservableObject {
 
     func setMiniaturized(_ miniaturized: Bool) {
         if miniaturized {
+            invalidateActiveContourDrag()
             if !isMiniaturized {
                 isMiniaturized = true
             }
@@ -811,6 +827,7 @@ final class StudioModel: ObservableObject {
     func setSystemSuspended(_ suspended: Bool) {
         if suspended {
             guard isWindowOpen, !isSystemSuspended else { return }
+            invalidateActiveContourDrag()
             endNonWidgetGesture()
             isSystemSuspended = true
             suspendDisplayOnlyWork()
@@ -828,6 +845,7 @@ final class StudioModel: ObservableObject {
 
     func prepareForClose() {
         exportFeedbackEpoch &+= 1
+        invalidateActiveContourDrag()
         let preserveTheme = StudioWindowLifecyclePolicy.shouldPreserveDraftThemeArtworkOnClose(
             isLoading: loading,
             isProfileLoaded: loadedProfiles.contains(profileID)
@@ -1443,6 +1461,13 @@ final class StudioModel: ObservableObject {
         }
     }
 
+    private func invalidateActiveContourDrag() {
+        contourDragInvalidationToken &+= 1
+        if StudioContourHandleDragPolicy.isContourHandleGestureKey(draft.continuousKey) {
+            endGesture()
+        }
+    }
+
     /// Settles any in-progress widget drag in place onto its last legal
     /// wheel-avoiding coordinates (without adding a second Undo step) and
     /// bumps `widgetDragInvalidationToken` so `StudioWidgets` immediately drops
@@ -1517,6 +1542,9 @@ final class StudioModel: ObservableObject {
         guard canEditDraftLive else { return false }
         if !StudioWidgetDragPolicy.isWidgetMoveGestureKey(gesture) {
             settleAndInvalidateActiveWidgetDrag()
+        }
+        if !StudioContourHandleDragPolicy.isContourHandleGestureKey(gesture) {
+            invalidateActiveContourDrag()
         }
         guard next != theme else { return true }
         cancelInFlightOperations(clearMessage: true)
@@ -1669,6 +1697,24 @@ final class StudioModel: ObservableObject {
         return set(value, gesture: gesture)
     }
 
+    @discardableResult
+    func editContourHandle(
+        gesture: String,
+        for targetProfileID: UUID,
+        sessionToken: UInt64,
+        _ mutate: (inout StudioTheme) -> Void
+    ) -> Bool {
+        guard StudioContourHandleDragPolicy.shouldAcceptHandleEdit(
+            targetProfileID: targetProfileID,
+            currentProfileID: profileID,
+            isProfileLoaded: loadedProfiles.contains(targetProfileID),
+            canEditDraft: canEditDraftLive,
+            sessionToken: sessionToken,
+            currentToken: contourDragInvalidationToken
+        ) else { return false }
+        return edit(gesture: gesture, mutate)
+    }
+
     func binding<Value>(_ key: WritableKeyPath<StudioTheme, Value>, gesture: String? = nil) -> Binding<Value> {
         Binding(get: { self.theme[keyPath: key] }, set: { value in
             guard self.canEditDraftLive else { return }
@@ -1683,6 +1729,7 @@ final class StudioModel: ObservableObject {
 
     func history(redo: Bool) {
         guard canEditDraftLive, (redo ? draft.canRedo : draft.canUndo) else { return }
+        invalidateActiveContourDrag()
         let didCollapseDragUndo = settleAndInvalidateActiveWidgetDrag(updateArtwork: false)
         cancelInFlightOperations(clearMessage: true)
         if StudioWidgetDragPolicy.shouldExecuteHistoryStep(
@@ -1894,6 +1941,7 @@ final class StudioModel: ObservableObject {
         ) else { return }
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+        invalidateActiveContourDrag()
         settleAndInvalidateActiveWidgetDrag()
         cancelInFlightOperations(clearMessage: true)
         saving = true
@@ -2058,6 +2106,7 @@ final class StudioModel: ObservableObject {
                   isSystemSuspended: isSystemSuspended,
                   isToolSheetPresented: toolSheet
               ) else { return }
+        invalidateActiveContourDrag()
         settleAndInvalidateActiveWidgetDrag()
         let targetProfile = profileID
         let feedbackEpoch = exportFeedbackEpoch
@@ -2084,6 +2133,7 @@ final class StudioModel: ObservableObject {
         guard canImport else { return }
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+        invalidateActiveContourDrag()
         settleAndInvalidateActiveWidgetDrag()
         cancelInFlightOperations(clearMessage: true)
         let token = UUID()
@@ -2178,6 +2228,7 @@ final class StudioModel: ObservableObject {
         ) else { return }
         let targetProfile = profileID
         guard let profile = prefs.profiles.first(where: { $0.id == targetProfile }) else { return }
+        invalidateActiveContourDrag()
         settleAndInvalidateActiveWidgetDrag()
         let feedbackEpoch = exportFeedbackEpoch
         let exportSource = theme
@@ -2315,6 +2366,7 @@ final class StudioModel: ObservableObject {
             isSystemSuspended: isSystemSuspended,
             isToolSheetPresented: toolSheet
         ) else { return }
+        invalidateActiveContourDrag()
         settleAndInvalidateActiveWidgetDrag()
         endNonWidgetGesture()
         StudioWindowLifecyclePolicy.dismissSharedColorPanelIfVisible()
@@ -2363,6 +2415,7 @@ final class StudioModel: ObservableObject {
         let tool = target == .theme ? config.provider.title : "sd-cli"
         let targetProfile = profileID
         guard prefs.profiles.contains(where: { $0.id == targetProfile }) else { return }
+        invalidateActiveContourDrag()
         settleAndInvalidateActiveWidgetDrag()
         let requestID = UUID()
         let shouldReportActivity = StudioActivity.shouldReport(isTest: test)

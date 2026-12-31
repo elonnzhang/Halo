@@ -305,15 +305,18 @@ final class ActionArcController {
     /// permission start the Accessibility authorization guide instead of
     /// executing. Every other custom kind runs without AX.
     func commitChip(_ chipIdx: Int, arc: ActiveArc) {
-        guard LauncherArcCommitPolicy.canCommit(
+        guard let liveArc = state.activeArc else { return }
+        guard LauncherArcCommitPolicy.canCommitChip(
             isCommitting: isCommitting,
-            hasActiveArc: state.activeArc != nil
+            activeArcSessionID: liveArc.sessionID,
+            targetArcSessionID: arc.sessionID,
+            chipIndex: chipIdx,
+            chipCount: liveArc.chips.count,
+            isChipAvailable: liveArc.isChipAvailable(at: chipIdx)
         ) else { return }
-        guard arc.chips.indices.contains(chipIdx) else { return }
-        guard arc.isChipAvailable(at: chipIdx) else { return }
         cancelInFlightWindowRaise()
         NSWorkspaceActionRuntime.cancelPendingKeystrokes()
-        let chip = arc.chips[chipIdx]
+        let chip = liveArc.chips[chipIdx]
 
         // AX gate: if the chip needs AX and we don't have it, guide the user
         // to grant it. Restore the previous frontmost app first; the guide
@@ -340,7 +343,7 @@ final class ActionArcController {
             case .openActionEditor:
                 hideArc()
                 let fallbackApp = wheel.dismiss(animated: false, restorePreviousFront: false)
-                if !openActionEditor(arc.bundleID) {
+                if !openActionEditor(liveArc.bundleID) {
                     wheel.restoreFallbackFrontApp(fallbackApp, requireHaloActive: true)
                 }
             }
@@ -348,23 +351,23 @@ final class ActionArcController {
         }
 
         SoundEffectPlayer.shared.play(.commit)
-        state.phase = .committing(arc.slotIndex)
+        state.phase = .committing(liveArc.slotIndex)
 
         let originBundleID = state.summonOriginBundleID
         let restorePreviousFront = ArcExecutor.shouldRestorePreviousFront(
             for: chip,
-            targetBundleID: arc.bundleID,
+            targetBundleID: liveArc.bundleID,
             originBundleID: originBundleID
         )
 
         // Match layer-1's running-app commit order: fire fade first so the
         // ripple plays, then dispatch the action (synchronous / fire-and-forget).
-        wheel.fireRipple(color: rippleColor(forChip: chip, arc: arc))
+        wheel.fireRipple(color: rippleColor(forChip: chip, arc: liveArc))
         let fallbackApp = wheel.dismiss(animated: true, restorePreviousFront: restorePreviousFront)
 
-        let outcome = arcExecutor.execute(chip: chip, forBundleID: arc.bundleID)
+        let outcome = arcExecutor.execute(chip: chip, forBundleID: liveArc.bundleID)
         if outcome == .failed {
-            HaloLog.switcher.info("arc commit failed bundleID=\(arc.bundleID) chip=\(chipIdx)")
+            HaloLog.switcher.info("arc commit failed bundleID=\(liveArc.bundleID) chip=\(chipIdx)")
             if !restorePreviousFront {
                 wheel.restoreFallbackFrontApp(
                     fallbackApp,

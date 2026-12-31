@@ -795,6 +795,13 @@ public enum StudioWindowLifecyclePolicy {
         !usesGradientEndColor
     }
 
+    public static func shouldDismissColorPanelOnControlVisibilityChange(
+        isOwnerTabActive: Bool,
+        isControlVisible: Bool
+    ) -> Bool {
+        isOwnerTabActive && !isControlVisible
+    }
+
     public static func widgetMoveGestureKey(isClock: Bool) -> String {
         isClock ? "move-widget-clock" : "move-widget-agents"
     }
@@ -856,6 +863,74 @@ public enum StudioWindowLifecyclePolicy {
         if NSColorPanel.sharedColorPanelExists && NSColorPanel.shared.isVisible {
             NSColorPanel.shared.orderOut(nil)
         }
+    }
+}
+
+/// Pure drag-invalidation latch and safe gesture-exit policy shared between
+/// `StudioHandles` and `StudioModel` for Halo Studio's petal contour handles.
+public enum StudioContourHandleDragPolicy {
+    /// True when `gestureKey` identifies an active petal contour handle drag.
+    nonisolated public static func isContourHandleGestureKey(_ gestureKey: String?) -> Bool {
+        gestureKey == "petal-shape-edge" || gestureKey == "petal-shape-shoulder"
+    }
+
+    /// Returns `true` when an in-flight contour handle drag has already been
+    /// invalidated (for example by mid-drag Undo/Redo, Apply, profile switch,
+    /// non-handle edit, or leaving contour handles) so `StudioHandles` drops
+    /// trailing `.onChanged` frames from that physical gesture until it ends.
+    nonisolated public static func shouldIgnoreDragFrame(
+        isInvalidated: Bool,
+        sessionToken: UInt64?,
+        currentToken: UInt64,
+        sessionProfileID: UUID?,
+        currentProfileID: UUID
+    ) -> Bool {
+        if isInvalidated { return true }
+        if let sessionToken, sessionToken != currentToken { return true }
+        if let sessionProfileID, sessionProfileID != currentProfileID { return true }
+        return false
+    }
+
+    /// Whether a token bump or profile switch should latch invalidation for the
+    /// active physical contour handle drag until it finishes. Preserves an
+    /// existing invalidation latch (`wasInvalidated`) across subsequent bumps
+    /// or profile switches.
+    nonisolated public static func shouldInvalidateActiveDrag(
+        isDragging: Bool,
+        hasActiveGesture: Bool,
+        wasInvalidated: Bool = false
+    ) -> Bool {
+        isDragging || hasActiveGesture || wasInvalidated
+    }
+
+    /// Guards `StudioModel.editContourHandle` against stale session tokens,
+    /// cross-profile writes, unloaded profiles, and non-editable states.
+    nonisolated public static func shouldAcceptHandleEdit(
+        targetProfileID: UUID,
+        currentProfileID: UUID,
+        isProfileLoaded: Bool,
+        canEditDraft: Bool,
+        sessionToken: UInt64,
+        currentToken: UInt64
+    ) -> Bool {
+        canEditDraft
+            && isProfileLoaded
+            && targetProfileID == currentProfileID
+            && sessionToken == currentToken
+    }
+
+    /// Returns `true` only when a non-invalidated local contour handle drag is
+    /// exiting while the model's active continuous gesture is still a contour
+    /// handle gesture, preventing handle exit/disappear from prematurely ending
+    /// unrelated widget, slider, or color-picker gestures.
+    nonisolated public static func shouldEndGestureOnHandleExit(
+        hasActiveLocalDrag: Bool,
+        isInvalidated: Bool,
+        activeGestureKey: String?
+    ) -> Bool {
+        hasActiveLocalDrag
+            && !isInvalidated
+            && isContourHandleGestureKey(activeGestureKey)
     }
 }
 

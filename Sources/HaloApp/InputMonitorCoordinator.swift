@@ -367,7 +367,17 @@ final class InputMonitorCoordinator {
                 isRepeat: event.isARepeat
             ) {
             case .triggerArcChip(let chipIdx):
-                guard let arc = state.activeArc, arc.isChipAvailable(at: chipIdx) else {
+                let isCommitting: Bool
+                if case .committing = state.phase {
+                    isCommitting = true
+                } else {
+                    isCommitting = false
+                }
+                guard LauncherArcCommitPolicy.canTriggerDigitChip(
+                    isCommitting: isCommitting,
+                    hasActiveArc: state.activeArc != nil,
+                    isChipAvailable: state.activeArc?.isChipAvailable(at: chipIdx) ?? false
+                ) else {
                     return nil
                 }
                 state.arcSelectedWindowIndex = nil
