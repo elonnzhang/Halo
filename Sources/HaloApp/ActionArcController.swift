@@ -397,14 +397,14 @@ final class ActionArcController {
     /// without restoring the pre-summon app, since the target app becomes
     /// frontmost. Logs never include window titles.
     func selectWindow(_ windowID: Int, bundleID: String) {
-        guard LauncherArcCommitPolicy.canCommit(
+        guard let targetWindow = LauncherArcCommitPolicy.resolvedWindowCommit(
             isCommitting: isCommitting,
-            hasActiveArc: state.activeArc != nil
+            activeArc: state.activeArc,
+            windowID: windowID,
+            bundleID: bundleID
         ),
-        let arc = state.activeArc,
-        LauncherActionArcAnchorPolicy.bundleIDsMatch(arc.bundleID, bundleID) else { return }
+        let arc = state.activeArc else { return }
         let targetBundleID = arc.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let expectedTitle = arc.windows.first(where: { $0.id == windowID })?.title
         cancelInFlightWindowRaise()
         NSWorkspaceActionRuntime.cancelPendingKeystrokes()
         onBeforeWindowCommit?()
@@ -417,8 +417,8 @@ final class ActionArcController {
         let generation = windowRaiseGeneration
         windowRaiseTask = Task { [weak self] in
             let ok = await switcher.raise(
-                windowID: windowID,
-                title: expectedTitle,
+                windowID: targetWindow.id,
+                title: targetWindow.title,
                 bundleID: targetBundleID
             )
             guard !Task.isCancelled, let self, self.windowRaiseGeneration == generation else { return }

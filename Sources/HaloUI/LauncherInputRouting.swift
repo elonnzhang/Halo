@@ -876,6 +876,39 @@ public enum LauncherArcCommitPolicy {
         return true
     }
 
+    /// Resolves and validates a Layer-2 Action Arc window-capsule commit
+    /// against the live `ActiveArc` snapshot before `ActionArcController`
+    /// transitions into `.committing` or calls `WindowSwitcher.raise`.
+    ///
+    /// Rejects re-entrant commits, missing/non-running/non-AX arcs, mismatched
+    /// bundle IDs, negative window IDs, arcs with fewer than 2 displayed
+    /// capsules, overflow windows beyond `maxDisplayedWindows`, stale/absent
+    /// window IDs, and blank/whitespace window titles.
+    public static func resolvedWindowCommit(
+        isCommitting: Bool,
+        activeArc: ActiveArc?,
+        windowID: Int,
+        bundleID: String,
+        maxDisplayedWindows: Int = WindowSwitcher.maxDisplayedWindows
+    ) -> AppWindowSummary? {
+        guard !isCommitting,
+              let arc = activeArc,
+              arc.isAppRunning,
+              arc.axGranted,
+              windowID >= 0,
+              maxDisplayedWindows >= 2,
+              LauncherActionArcAnchorPolicy.bundleIDsMatch(arc.bundleID, bundleID) else {
+            return nil
+        }
+        let displayed = arc.windows.prefix(maxDisplayedWindows)
+        guard displayed.count >= 2,
+              let target = displayed.first(where: { $0.id == windowID }),
+              !target.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return target
+    }
+
     public static func shouldRequireHaloActiveForFallbackRestore() -> Bool {
         true
     }
@@ -1256,20 +1289,38 @@ public enum GridScrollRouting {
         case ignore
     }
 
+    /// Strips `⇧` when it is currently held solely as part of an active
+    /// hold-to-summon trigger chord (e.g. `⇧⌘Space` or `⇧⌥Space`), so
+    /// vertical trackpad pan and discrete wheel zoom stay natural while
+    /// holding the summon chord. An independently pressed `⇧` (when
+    /// `heldSummonModifiers` does not contain `.shift`) remains active for
+    /// horizontal panning.
+    public static func effectiveHasShift(
+        rawHasShift: Bool,
+        heldSummonModifiers: HotkeyModifiers
+    ) -> Bool {
+        rawHasShift && !heldSummonModifiers.contains(.shift)
+    }
+
     public static func resolve(
         deltaX: CGFloat,
         deltaY: CGFloat,
         hasPreciseScrollingDeltas: Bool,
         hasPhase: Bool,
         hasMomentumPhase: Bool,
-        hasShift: Bool
+        hasShift: Bool,
+        heldSummonModifiers: HotkeyModifiers = []
     ) -> Action {
         guard deltaX.isFinite, deltaY.isFinite else { return .ignore }
+        let effectiveShift = effectiveHasShift(
+            rawHasShift: hasShift,
+            heldSummonModifiers: heldSummonModifiers
+        )
         let isTrackpadGesture = hasPreciseScrollingDeltas || hasPhase || hasMomentumPhase
 
         if isTrackpadGesture {
             let scale: CGFloat = hasPreciseScrollingDeltas ? 1 : 12
-            if hasShift {
+            if effectiveShift {
                 let horizontal = abs(deltaX) > abs(deltaY) ? deltaX : deltaY
                 return .pan(
                     delta: CGSize(width: horizontal * scale, height: 0),
@@ -1282,7 +1333,7 @@ public enum GridScrollRouting {
             )
         }
 
-        if hasShift {
+        if effectiveShift {
             let horizontal = abs(deltaX) > abs(deltaY) ? deltaX : deltaY
             guard horizontal != 0 else { return .ignore }
             return .pan(

@@ -1504,6 +1504,136 @@ final class KeyboardLayoutResolverTests: XCTestCase {
         )
     }
 
+    func test_gridZoomAction_shiftedPlusOnJapaneseJISAndSwissLayoutsAndNegativeGuards() {
+        // Japanese JIS `⌘⇧;`: Command layer reports `characters: ";"` while
+        // `charactersIgnoringModifiers` reports shifted `"+"` on keyCode 41.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: ";",
+                charactersIgnoringModifiers: "+",
+                keyCode: 41,
+                hasShift: true
+            ),
+            .zoomIn
+        )
+
+        // Swiss German / Swiss French `⌘⇧1`: Command layer reports `characters: "1"`
+        // while `charactersIgnoringModifiers` reports shifted `"+"` on keyCode 18.
+        XCTAssertEqual(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "1",
+                charactersIgnoringModifiers: "+",
+                keyCode: 18,
+                hasShift: true
+            ),
+            .zoomIn
+        )
+
+        // Negative: unshifted `⌘;` (keyCode 41) and `⌘1` (keyCode 18) must remain nil
+        // even if `charactersIgnoringModifiers` is `"+"`.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: ";",
+                charactersIgnoringModifiers: ";",
+                keyCode: 41,
+                hasShift: false
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: ";",
+                charactersIgnoringModifiers: "+",
+                keyCode: 41,
+                hasShift: false
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "1",
+                charactersIgnoringModifiers: "1",
+                keyCode: 18,
+                hasShift: false
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "1",
+                charactersIgnoringModifiers: "+",
+                keyCode: 18,
+                hasShift: false
+            )
+        )
+
+        // Negative: wrong keyCode (30, or swapped 18/41) with `";"` / `"1"` must remain nil.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: ";",
+                charactersIgnoringModifiers: "+",
+                keyCode: 30,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "1",
+                charactersIgnoringModifiers: "+",
+                keyCode: 30,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: ";",
+                charactersIgnoringModifiers: "+",
+                keyCode: 18,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "1",
+                charactersIgnoringModifiers: "+",
+                keyCode: 41,
+                hasShift: true
+            )
+        )
+
+        // Negative: German QWERTZ `⌘⇧+` (`"*"`), Dvorak - QWERTY ⌘ `⌘⇧]` (`"}"`),
+        // and macOS screenshot shortcuts `⌘⇧3` / `⌘⇧4` remain nil.
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "*",
+                charactersIgnoringModifiers: "+",
+                keyCode: 30,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "}",
+                charactersIgnoringModifiers: "+",
+                keyCode: 30,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "3",
+                charactersIgnoringModifiers: "#",
+                keyCode: 20,
+                hasShift: true
+            )
+        )
+        XCTAssertNil(
+            KeyboardLayoutResolver.gridZoomAction(
+                characters: "4",
+                charactersIgnoringModifiers: "$",
+                keyCode: 21,
+                hasShift: true
+            )
+        )
+    }
+
     // MARK: - RunningDockOrder
 
     func test_runningDockOrder_finderFirstLaunchDateAscendingNilLastTieBreakDedupAndBlankFiltering() {

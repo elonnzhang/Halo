@@ -721,7 +721,7 @@ final class GridModeController {
     /// - Classic discrete mouse scroll wheel: continuous Digital Crown zoom
     ///   anchored at the cursor (horizontal tilt or `⇧` + vertical scroll pans
     ///   horizontally).
-    func handleScroll(_ event: NSEvent) {
+    func handleScroll(_ event: NSEvent, heldSummonModifiers: HotkeyModifiers = []) {
         let gs = state.gridState
         switch GridScrollRouting.resolve(
             deltaX: event.scrollingDeltaX,
@@ -729,7 +729,8 @@ final class GridModeController {
             hasPreciseScrollingDeltas: event.hasPreciseScrollingDeltas,
             hasPhase: !event.phase.isEmpty,
             hasMomentumPhase: !event.momentumPhase.isEmpty,
-            hasShift: event.modifierFlags.contains(.shift)
+            hasShift: event.modifierFlags.contains(.shift),
+            heldSummonModifiers: heldSummonModifiers
         ) {
         case .pan(let delta, let usesDiscreteEndPhase):
             if usesDiscreteEndPhase {

@@ -453,42 +453,103 @@ public final class HaloState: ObservableObject {
         }
         let previousWindows = arc.windows
         let previousDisplayed = Self.displayedArcWindowCount(previousWindows)
-        let selectedWindowID: Int?
+        let previousSelectedWindow: AppWindowSummary?
         if let idx = arcSelectedWindowIndex,
            previousDisplayed >= 2,
            (0..<previousDisplayed).contains(idx) {
-            selectedWindowID = previousWindows[idx].id
+            previousSelectedWindow = previousWindows[idx]
         } else {
-            selectedWindowID = nil
+            previousSelectedWindow = nil
         }
-        let hoveredWindowID: Int?
+        let previousHoveredWindow: AppWindowSummary?
         if let idx = arcHoverWindowIndex,
            previousDisplayed >= 2,
            (0..<previousDisplayed).contains(idx) {
-            hoveredWindowID = previousWindows[idx].id
+            previousHoveredWindow = previousWindows[idx]
         } else {
-            hoveredWindowID = nil
+            previousHoveredWindow = nil
         }
         activeArc?.windows = windows
         let displayed = Self.displayedArcWindowCount(windows)
         if arcSelectedWindowIndex != nil {
-            if displayed < 2 {
-                arcSelectedWindowIndex = nil
-            } else if let selectedWindowID {
-                arcSelectedWindowIndex = windows.prefix(displayed).firstIndex { $0.id == selectedWindowID }
-            } else {
-                arcSelectedWindowIndex = nil
+            let reconciled = previousSelectedWindow.flatMap {
+                Self.reconcileArcWindowIndex(
+                    previousWindow: $0,
+                    in: windows,
+                    displayedCount: displayed
+                )
+            }
+            if arcSelectedWindowIndex != reconciled {
+                arcSelectedWindowIndex = reconciled
             }
         }
         if arcHoverWindowIndex != nil {
-            if displayed < 2 {
-                arcHoverWindowIndex = nil
-            } else if let hoveredWindowID {
-                arcHoverWindowIndex = windows.prefix(displayed).firstIndex { $0.id == hoveredWindowID }
-            } else {
-                arcHoverWindowIndex = nil
+            let reconciled = previousHoveredWindow.flatMap {
+                Self.reconcileArcWindowIndex(
+                    previousWindow: $0,
+                    in: windows,
+                    displayedCount: displayed
+                )
+            }
+            if arcHoverWindowIndex != reconciled {
+                arcHoverWindowIndex = reconciled
             }
         }
+    }
+
+    /// Reconciles a previously selected or hovered Action Arc window capsule
+    /// against an updated window snapshot. Positional AX window indices shift
+    /// whenever an earlier window opens or closes, so reconciliation matches:
+    /// 1. Exact `(id, normalizedTitle)` first.
+    /// 2. Normalized title when non-empty, breaking duplicate-title ties by
+    ///    overflow-safe unsigned `id` distance (and earliest index on exact
+    ///    distance ties). Returns `nil` when a titled window is no longer
+    ///    present rather than jumping onto a successor that inherited its `id`.
+    /// 3. `id` fallback only when the previous window had an empty title.
+    internal static func reconcileArcWindowIndex(
+        previousWindow: AppWindowSummary,
+        in windows: [AppWindowSummary],
+        displayedCount: Int
+    ) -> Int? {
+        guard displayedCount >= 2 else { return nil }
+        let displayed = windows.prefix(displayedCount)
+        guard displayed.count >= 2 else { return nil }
+
+        let previousTitle = previousWindow.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let exact = displayed.firstIndex(where: {
+            $0.id == previousWindow.id
+                && $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == previousTitle
+        }) {
+            return exact
+        }
+
+        if !previousTitle.isEmpty {
+            let titleMatches = displayed.indices.filter {
+                displayed[$0].title.trimmingCharacters(in: .whitespacesAndNewlines) == previousTitle
+            }
+            guard !titleMatches.isEmpty else { return nil }
+            if titleMatches.count == 1 {
+                return titleMatches[0]
+            }
+            var bestIndex = titleMatches[0]
+            var bestDistance = unsignedIDDistance(displayed[bestIndex].id, previousWindow.id)
+            for idx in titleMatches.dropFirst() {
+                let candidateDistance = unsignedIDDistance(displayed[idx].id, previousWindow.id)
+                if candidateDistance < bestDistance {
+                    bestIndex = idx
+                    bestDistance = candidateDistance
+                }
+            }
+            return bestIndex
+        }
+
+        return displayed.firstIndex(where: { $0.id == previousWindow.id })
+    }
+
+    private static func unsignedIDDistance(_ lhs: Int, _ rhs: Int) -> UInt {
+        lhs >= rhs
+            ? UInt(bitPattern: lhs &- rhs)
+            : UInt(bitPattern: rhs &- lhs)
     }
 
     /// Drop the arc back to the slot ring. Caller decides whether this is

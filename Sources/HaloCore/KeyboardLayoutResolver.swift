@@ -228,11 +228,13 @@ public enum KeyboardLayoutResolver {
     /// - Numpad keyCodes (`69` → `.zoomIn`, `78` → `.zoomOut` when `!hasShift`,
     ///   `82` → `.reset` when `!hasShift`) resolve directly.
     /// - Layout characters resolve next: `"+"` in non-empty `characters` (any
-    ///   Shift state) → `.zoomIn`, or `charactersIgnoringModifiers == "+"` only
-    ///   when `characters` is nil, empty, or `"="` (preserving US QWERTY `⌘⇧=`
-    ///   where AppKit reports `"="` + `"+"`, without overriding conflicting
+    ///   Shift state) → `.zoomIn`, or `charactersIgnoringModifiers == "+"` when
+    ///   `characters` is nil, empty, or `"="` (preserving US QWERTY `⌘⇧=` where
+    ///   AppKit reports `"="` + `"+"`), or when `hasShift` is true on known
+    ///   shifted-`+` base keys (Japanese JIS `⌘⇧;` on keyCode `41` and Swiss
+    ///   German/French `⌘⇧1` on keyCode `18`), without overriding conflicting
     ///   Command-layer characters like `Dvorak - QWERTY ⌘` `⌘⇧]` (`"}"`) or
-    ///   German QWERTZ `⌘⇧+` (`"*"`)); shifted `"0"` (`hasShift &&
+    ///   German QWERTZ `⌘⇧+` (`"*"`); shifted `"0"` (`hasShift &&
     ///   charactersIgnoringModifiers == "0"`) → `.reset` when `characters` is
     ///   nil, empty, `"0"`, or non-ASCII (supporting layouts like French/Belgian
     ///   AZERTY `⌘⇧à` and Czech/Slovak `⌘⇧é` where `0` lives on the Shift layer,
@@ -259,7 +261,12 @@ public enum KeyboardLayoutResolver {
         }
 
         let primary = characters.flatMap { $0.isEmpty ? nil : $0 }
-        if primary == "+" || ((primary == nil || primary == "=") && charactersIgnoringModifiers == "+") {
+        let isShiftedPlusBaseKey = hasShift
+            && charactersIgnoringModifiers == "+"
+            && ((primary == ";" && keyCode == 41) || (primary == "1" && keyCode == 18))
+        if primary == "+"
+            || ((primary == nil || primary == "=") && charactersIgnoringModifiers == "+")
+            || isShiftedPlusBaseKey {
             return .zoomIn
         }
         if hasShift,

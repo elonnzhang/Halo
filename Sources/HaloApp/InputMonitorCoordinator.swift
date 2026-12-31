@@ -583,6 +583,15 @@ final class InputMonitorCoordinator {
         )
     }
 
+    private func heldSummonModifiers(for flags: NSEvent.ModifierFlags) -> HotkeyModifiers {
+        handlers.heldSummonModifiers(
+            flags.contains(.command),
+            flags.contains(.control),
+            flags.contains(.option),
+            flags.contains(.shift)
+        )
+    }
+
     // MARK: - Scroll and click-outside
 
     /// Local monitor that translates scrollWheel events into slot-cycle
@@ -621,7 +630,8 @@ final class InputMonitorCoordinator {
                 if event.timestamp > 0 {
                     self.lastGridScrollTimestamp = event.timestamp
                 }
-                self.grid.handleScroll(event)
+                let heldMods = self.heldSummonModifiers(for: event.modifierFlags)
+                self.grid.handleScroll(event, heldSummonModifiers: heldMods)
                 return nil
             }
 
@@ -721,6 +731,7 @@ final class InputMonitorCoordinator {
         ) { [weak self] event in
             let type = event.type
             let timestamp = event.timestamp
+            let flags = event.modifierFlags
             let mouse = NSEvent.mouseLocation
             Task { @MainActor in
                 guard let self,
@@ -737,7 +748,8 @@ final class InputMonitorCoordinator {
                         guard timestamp != self.lastGridScrollTimestamp else { return }
                         self.lastGridScrollTimestamp = timestamp
                     }
-                    self.grid.handleScroll(event)
+                    let heldMods = self.heldSummonModifiers(for: flags)
+                    self.grid.handleScroll(event, heldSummonModifiers: heldMods)
                 case .magnify:
                     if timestamp > 0 {
                         guard timestamp != self.lastGridMagnifyTimestamp else { return }
