@@ -5342,4 +5342,193 @@ final class LauncherInputRoutingTests: XCTestCase {
         XCTAssertEqual(lens.at.y, originCell.y, accuracy: 0.0001)
         lens.stop()
     }
+
+    // MARK: - WheelKeyRouting.tabSummonModifiers (Shift-inclusive summon hotkeys)
+
+    func test_wheelKeyRouting_tabSummonModifiers_preservesFreeHandShiftTabBackwardCyclingOnShiftHotkeys() {
+        // 1. ⇧⌘Space actively held + Tab → .perform, hasShift == false (forward +1).
+        let heldCmdShift: HotkeyModifiers = [.command, .shift]
+        let sessionCmdShift: HotkeyModifiers = [.command, .shift]
+        let activeHeldMask = WheelKeyRouting.tabSummonModifiers(
+            activeHeldModifiers: heldCmdShift,
+            sessionSummonModifiers: sessionCmdShift
+        )
+        XCTAssertEqual(activeHeldMask, [.command, .shift])
+        let activeHeldTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: true,
+            heldSummonModifiers: activeHeldMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: activeHeldTab.hasCommand,
+                hasControl: activeHeldTab.hasControl,
+                hasOption: activeHeldTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertFalse(activeHeldTab.hasShift, "Holding ⇧⌘Space + Tab must cycle forward (+1)")
+
+        // 2. ⇧⌘Space released in Toggle mode or ALL + free-hand ⇧Tab → .perform, hasShift == true (backward -1).
+        let releasedCmdShiftMask = WheelKeyRouting.tabSummonModifiers(
+            activeHeldModifiers: [],
+            sessionSummonModifiers: sessionCmdShift
+        )
+        XCTAssertEqual(releasedCmdShiftMask, [.command])
+        let freeHandShiftTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            hasShift: true,
+            heldSummonModifiers: releasedCmdShiftMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: freeHandShiftTab.hasCommand,
+                hasControl: freeHandShiftTab.hasControl,
+                hasOption: freeHandShiftTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertTrue(freeHandShiftTab.hasShift, "Free-hand ⇧Tab after releasing ⇧⌘Space must cycle backward (-1)")
+
+        // 3. ⇧⌘Space partial release (⇧ lifted while ⌘ stays held) + deliberate ⌘⇧Tab → .perform, hasShift == true (backward -1).
+        let partialReleaseMask = WheelKeyRouting.tabSummonModifiers(
+            activeHeldModifiers: [.command],
+            sessionSummonModifiers: sessionCmdShift
+        )
+        XCTAssertEqual(partialReleaseMask, [.command])
+        let deliberateCmdShiftTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: true,
+            heldSummonModifiers: partialReleaseMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: deliberateCmdShiftTab.hasCommand,
+                hasControl: deliberateCmdShiftTab.hasControl,
+                hasOption: deliberateCmdShiftTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertTrue(deliberateCmdShiftTab.hasShift, "Deliberate ⌘⇧Tab after lifting ⇧ must cycle backward (-1)")
+
+        // 4. ⌥⇧Space / ⌃⇧Space released + re-pressed ⌥Tab / ⌥⇧Tab / ⌃Tab / ⌃⇧Tab:
+        //    session non-Shift modifier is stripped, .shift is preserved, and unrelated ⌘Tab passes through.
+        let optionShiftMask = WheelKeyRouting.tabSummonModifiers(
+            activeHeldModifiers: [],
+            sessionSummonModifiers: [.option, .shift]
+        )
+        XCTAssertEqual(optionShiftMask, [.option])
+
+        let repressesOptTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: false,
+            heldSummonModifiers: optionShiftMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: repressesOptTab.hasCommand,
+                hasControl: repressesOptTab.hasControl,
+                hasOption: repressesOptTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertFalse(repressesOptTab.hasShift)
+
+        let repressesOptShiftTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            hasShift: true,
+            heldSummonModifiers: optionShiftMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: repressesOptShiftTab.hasCommand,
+                hasControl: repressesOptShiftTab.hasControl,
+                hasOption: repressesOptShiftTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertTrue(repressesOptShiftTab.hasShift)
+
+        let unrelatedCmdTabUnderOptShift = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: optionShiftMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: unrelatedCmdTabUnderOptShift.hasCommand,
+                hasControl: unrelatedCmdTabUnderOptShift.hasControl,
+                hasOption: unrelatedCmdTabUnderOptShift.hasOption
+            ),
+            .passThrough
+        )
+
+        let controlShiftMask = WheelKeyRouting.tabSummonModifiers(
+            activeHeldModifiers: [],
+            sessionSummonModifiers: [.control, .shift]
+        )
+        XCTAssertEqual(controlShiftMask, [.control])
+
+        let repressesCtrlTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: true,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: controlShiftMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: repressesCtrlTab.hasCommand,
+                hasControl: repressesCtrlTab.hasControl,
+                hasOption: repressesCtrlTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertFalse(repressesCtrlTab.hasShift)
+
+        let repressesCtrlShiftTab = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: false,
+            hasControl: true,
+            hasOption: false,
+            hasShift: true,
+            heldSummonModifiers: controlShiftMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: repressesCtrlShiftTab.hasCommand,
+                hasControl: repressesCtrlShiftTab.hasControl,
+                hasOption: repressesCtrlShiftTab.hasOption
+            ),
+            .perform
+        )
+        XCTAssertTrue(repressesCtrlShiftTab.hasShift)
+
+        let unrelatedCmdTabUnderCtrlShift = WheelKeyRouting.strippingHeldSummonModifiers(
+            hasCommand: true,
+            hasControl: false,
+            hasOption: false,
+            hasShift: false,
+            heldSummonModifiers: controlShiftMask
+        )
+        XCTAssertEqual(
+            WheelKeyRouting.profileCycleTabAction(
+                hasCommand: unrelatedCmdTabUnderCtrlShift.hasCommand,
+                hasControl: unrelatedCmdTabUnderCtrlShift.hasControl,
+                hasOption: unrelatedCmdTabUnderCtrlShift.hasOption
+            ),
+            .passThrough
+        )
+    }
 }

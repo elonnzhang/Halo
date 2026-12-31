@@ -725,4 +725,93 @@ final class ConstellationGeometryTests: XCTestCase {
             }
         }
     }
+
+    func testCrowdedTwelveSlotTwelveRunnerUpAvoidsSevereOuterRadiusCollapse() {
+        let highScoreSlotted = (0..<12).map { i in
+            slot(i, score: 1.0 - Double(i) * 0.05, activations: 80 - i * 4)
+        }
+        let highScoreRunnerUps = (0..<12).map { i in
+            runnerUp("crowded\(i)", activations: 40 - i * 2, score: 0.9 - Double(i) * 0.06)
+        }
+        let highScoreInputs = highScoreSlotted + highScoreRunnerUps
+        let standardMixedInputs = mixedInputs(slots: 12, runnerUps: 12)
+
+        let stageExpectations: [(size: CGSize, minOuterZeroRadius: CGFloat)] = [
+            (CGSize(width: 560, height: 158), 9.5),
+            (CGSize(width: 640, height: 170), 13.5),
+        ]
+
+        for (size, minRadius) in stageExpectations {
+            for (label, inputs) in [("high-score", highScoreInputs), ("standard-mixed", standardMixedInputs)] {
+                let result = ConstellationGeometry.layout(nodes: inputs, in: size)
+                let ctx = "size=\(Int(size.width))x\(Int(size.height)) case=\(label)"
+                XCTAssertEqual(result.count, 24, ctx)
+                assertInsideCanvas(result, size)
+                assertNoOverlap(result)
+
+                for orbit in [0, 1] {
+                    let orbitNodes = result.filter { $0.orbit == orbit }
+                        .sorted { $0.input.normalizedScore < $1.input.normalizedScore }
+                    XCTAssertEqual(orbitNodes.count, 12, ctx)
+                    for (lhs, rhs) in zip(orbitNodes, orbitNodes.dropFirst()) where lhs.input.normalizedScore < rhs.input.normalizedScore {
+                        XCTAssertLessThan(lhs.radius, rhs.radius, "Monotonicity broken in \(ctx) orbit=\(orbit)")
+                    }
+                }
+
+                let outer = result.filter { $0.orbit == 1 }
+                XCTAssertGreaterThanOrEqual(
+                    outer[0].radius,
+                    minRadius,
+                    "Outer star radius collapsed in \(ctx): got \(outer[0].radius) < \(minRadius)"
+                )
+            }
+        }
+    }
+
+    func testCrowdedTwentyFourEqualHighConstellationsAt640x170And560x158() {
+        // 1. 24 equal-high nodes split 12 slots + 12 runner-ups (and 7 slots + 17 runner-ups):
+        //    best-clearance fallback in `relaxOuter` keeps every outer star at full `maxNodeRadius` (20pt)
+        //    with zero overlap (without fallback, 12+12 at 560x158 shrank to ~15.71pt and 7+17 at 640x170 to ~16.75pt).
+        let fullOuterCases: [(size: CGSize, slots: Int, runnerUps: Int)] = [
+            (CGSize(width: 560, height: 158), 12, 12),
+            (CGSize(width: 640, height: 170), 12, 12),
+            (CGSize(width: 640, height: 170), 7, 17),
+        ]
+        for testCase in fullOuterCases {
+            let slotted = (0..<testCase.slots).map { slot($0, score: 1.0, activations: 60) }
+            let extras = (0..<testCase.runnerUps).map { runnerUp("eqMix\($0)", activations: 50, score: 1.0) }
+            let result = ConstellationGeometry.layout(nodes: slotted + extras, in: testCase.size)
+            let ctx = "size=\(Int(testCase.size.width))x\(Int(testCase.size.height)) \(testCase.slots)+\(testCase.runnerUps)"
+            XCTAssertEqual(result.count, 24, ctx)
+            assertInsideCanvas(result, testCase.size)
+            assertNoOverlap(result)
+            let outer = result.filter { $0.orbit == 1 }
+            XCTAssertEqual(outer.count, testCase.runnerUps, ctx)
+            for node in outer {
+                XCTAssertEqual(
+                    node.radius,
+                    ConstellationGeometry.maxNodeRadius,
+                    accuracy: 1e-6,
+                    "Expected full maxNodeRadius (20pt) for \(node.id) in \(ctx)"
+                )
+            }
+        }
+
+        // 2. 24 equal-high runner-ups (0 slots + 24 outer) at 640x170:
+        //    the outer ellipse perimeter (~937pt) is shorter than 24 * 40pt (960pt),
+        //    so `fitOrbitRadii` uniformly scales all 24 outer stars to ~16.20pt with zero overlap.
+        let size640 = CGSize(width: 640, height: 170)
+        let allRunnerUps = (0..<24).map { runnerUp("eqHigh\($0)", activations: 50, score: 1.0) }
+        let runnerUpResult = ConstellationGeometry.layout(nodes: allRunnerUps, in: size640)
+        XCTAssertEqual(runnerUpResult.count, 24)
+        XCTAssertTrue(runnerUpResult.allSatisfy { $0.orbit == 1 })
+        assertInsideCanvas(runnerUpResult, size640)
+        assertNoOverlap(runnerUpResult)
+        let firstRadius = runnerUpResult[0].radius
+        XCTAssertGreaterThanOrEqual(firstRadius, 16.0)
+        XCTAssertLessThanOrEqual(firstRadius, ConstellationGeometry.maxNodeRadius)
+        for node in runnerUpResult {
+            XCTAssertEqual(node.radius, firstRadius, accuracy: 1e-6)
+        }
+    }
 }

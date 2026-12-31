@@ -354,14 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     )
                 },
                 tabSummonModifiers: { [weak self] in
-                    guard let self else { return [] }
-                    return WheelKeyRouting.heldSummonModifiers(
-                        isHotkeyHeld: self.hotkey?.isHoldEngaged ?? false,
-                        hotkeyModifiers: self.prefs.summonHotkey.modifiers,
-                        isDoubleTapHeld: self.doubleTapMonitor?.isHolding ?? false,
-                        doubleTapTrigger: self.prefs.doubleTapTrigger,
-                        sessionSummonModifiers: self.sessionSummonModifiers
-                    )
+                    self?.sessionSummonModifiers ?? []
                 },
                 onModifierFlagsChanged: { [weak self] hasCommand, hasControl, hasOption, hasShift in
                     guard let self else { return }

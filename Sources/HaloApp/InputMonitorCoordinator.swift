@@ -258,10 +258,14 @@ final class InputMonitorCoordinator {
         // chords (`⌃Tab`, `⌃⇧Tab`, `⌥Tab`, `⌘Tab`) pass through untouched even
         // on key-repeat; Halo-owned repeats are swallowed.
         if keyCode == 48 { // Tab
-            // For Tab / ⇧Tab, strip the entire summon session's trigger
-            // modifiers (even if the user briefly released and re-pressed ⌥ or
-            // ⌥⌘ inside ALL) so cycling across Wheel ↔ ALL never gets stuck.
-            let tabHeldMods = heldMods.union(handlers.tabSummonModifiers())
+            // For Tab / ⇧Tab, strip non-Shift summon modifiers across the whole
+            // session (even if the user briefly released and re-pressed ⌥ or
+            // ⌥⌘ inside ALL), while stripping ⇧ only when it is actively held
+            // from the summon chord so free-hand ⇧Tab still cycles backward.
+            let tabHeldMods = WheelKeyRouting.tabSummonModifiers(
+                activeHeldModifiers: heldMods,
+                sessionSummonModifiers: handlers.tabSummonModifiers()
+            )
             let tabEffective = WheelKeyRouting.strippingHeldSummonModifiers(
                 hasCommand: hasCommand,
                 hasControl: hasControl,

@@ -246,7 +246,9 @@ public enum ConstellationGeometry {
 
     /// Lightweight anti-overlap: an outer node that crowds an inner node or
     /// its own neighbours slides a little along its orbit (a fixed,
-    /// deterministic set of offsets) to the first position that is clear.
+    /// deterministic set of offsets) to the first position that is clear, or
+    /// to the candidate maximizing minimum clearance if no offset clears all
+    /// neighbours completely.
     private static func relaxOuter(
         _ outer: [ConstellationNodeLayout],
         avoiding inner: [ConstellationNodeLayout],
@@ -265,6 +267,10 @@ public enum ConstellationGeometry {
             let base = (CGFloat(index) + 0.5) / count
             let others = inner + placed.enumerated().filter { $0.offset != index }.map(\.element)
             guard overlaps(node, others) else { continue }
+            let initialClearance = minClearance(node, others)
+            var bestCandidate = node
+            var bestClearance = initialClearance
+            var foundClear = false
             for offset in offsets.dropFirst() {
                 let point = table.point(atFraction: base + offset / count, center: center, axes: axes)
                 let candidate = ConstellationNodeLayout(
@@ -275,11 +281,36 @@ public enum ConstellationGeometry {
                 )
                 if !overlaps(candidate, others) {
                     placed[index] = candidate
+                    foundClear = true
                     break
                 }
+                let clearance = minClearance(candidate, others)
+                if clearance > bestClearance {
+                    bestClearance = clearance
+                    bestCandidate = candidate
+                }
+            }
+            if !foundClear && bestClearance > initialClearance {
+                placed[index] = bestCandidate
             }
         }
         return placed
+    }
+
+    private static func minClearance(
+        _ node: ConstellationNodeLayout,
+        _ others: [ConstellationNodeLayout]
+    ) -> CGFloat {
+        guard !others.isEmpty else { return .greatestFiniteMagnitude }
+        var minimum: CGFloat = .greatestFiniteMagnitude
+        for other in others {
+            let clearance = hypot(node.center.x - other.center.x, node.center.y - other.center.y)
+                - (node.radius + other.radius)
+            if clearance < minimum {
+                minimum = clearance
+            }
+        }
+        return minimum
     }
 
     /// Uniformly scales down an orbit's node radii only when at least one pair

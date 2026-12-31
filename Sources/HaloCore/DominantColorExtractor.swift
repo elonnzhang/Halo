@@ -40,6 +40,12 @@ public struct DominantColorExtractor {
     private let lightnessLow = 0.20
     private let lightnessHigh = 0.92
 
+    /// Saturated yellows and neon-limes naturally sit at high OKLCH lightness
+    /// (`0.92...0.968`) with high chroma, whereas white, cream, and pale tinted
+    /// card backgrounds stay below `C <= 0.092`. Pixels at or above this chroma
+    /// floor bypass `lightnessHigh` without admitting pale card backdrops.
+    private let vividLightChromaFloor = 0.12
+
     #if canImport(CoreImage)
     public func extract(from ciImage: CIImage) -> IdentityColor? {
         let extent = ciImage.extent
@@ -182,7 +188,7 @@ public struct DominantColorExtractor {
 
                 let id = IdentityColor.fromSRGB(r: r, g: g, b: b)
                 guard id.chroma > pixelChromaFloor else { continue }
-                guard id.lightness > lightnessLow && id.lightness < lightnessHigh else { continue }
+                guard id.lightness > lightnessLow && (id.lightness < lightnessHigh || id.chroma >= vividLightChromaFloor) else { continue }
 
                 let bin = max(0, min(binCount - 1, Int(id.hue / binSize)))
                 let w = id.chroma * a

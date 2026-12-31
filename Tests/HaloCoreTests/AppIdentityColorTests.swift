@@ -122,6 +122,140 @@ final class AppIdentityColorTests: XCTestCase {
                        "low-frequency slot should be pushed away by exactly one pushAmount, not cascade")
     }
 
+    func test_resolver_threeIdenticalChromaticCandidates_fanOutSymmetrically() {
+        // N=8 → conflictThreshold = 27°, pushAmount = 18°
+        // 3 tied candidates at 220°: slot 0 stays 220°, slot 1 pushes +18° (238°),
+        // slot 2 fans -18° (202°) so all three have >= pushAmount pairwise separation.
+        let tied = IdentityColor(lightness: 0.65, chroma: 0.20, hue: 220)
+        let resolver = IdentityConflictResolver()
+
+        let resolved = resolver.resolve(
+            candidates: [tied, tied, tied, nil, nil, nil, nil, nil],
+            usageOrder: [0, 1, 2, 3, 4, 5, 6, 7],
+            n: 8
+        )
+
+        XCTAssertEqual(resolved[0].hue, 220, accuracy: 0.01)
+        XCTAssertEqual(resolved[1].hue, 238, accuracy: 0.01)
+        XCTAssertEqual(resolved[2].hue, 202, accuracy: 0.01)
+
+        let pushAmount = 360.0 / 8.0 * 0.4
+        XCTAssertGreaterThanOrEqual(IdentityColor.hueDistance(resolved[0].hue, resolved[1].hue), pushAmount - 1e-9)
+        XCTAssertGreaterThanOrEqual(IdentityColor.hueDistance(resolved[0].hue, resolved[2].hue), pushAmount - 1e-9)
+        XCTAssertGreaterThanOrEqual(IdentityColor.hueDistance(resolved[1].hue, resolved[2].hue), pushAmount - 1e-9)
+    }
+
+    func test_resolver_tiedHueWithPositiveSideObstacle_pushesCounterClockwise() {
+        // N=8 → conflictThreshold = 27°, pushAmount = 18°
+        // Slot 0 = 220°, Slot 1 = 248° (28° away, outside conflictThreshold → stays 248°).
+        // Slot 2 tied at 220° sees +18° (238°, 10° from 248°) vs -18° (202°, 18° from 220°),
+        // so it pushes -18° to 202°.
+        let resolver = IdentityConflictResolver()
+        let resolved = resolver.resolve(
+            candidates: [
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 220),
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 248),
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 220),
+                nil, nil, nil, nil, nil,
+            ],
+            usageOrder: [0, 1, 2, 3, 4, 5, 6, 7],
+            n: 8
+        )
+
+        XCTAssertEqual(resolved[0].hue, 220, accuracy: 0.01)
+        XCTAssertEqual(resolved[1].hue, 248, accuracy: 0.01)
+        XCTAssertEqual(resolved[2].hue, 202, accuracy: 0.01)
+    }
+
+    func test_resolver_wrapAroundTieAtZero360_fansCircularly() {
+        // N=8 → pushAmount = 18°
+        // Exact and near-zero wrap-around ties at 0° / 359.999999999° fan
+        // circularly across {0°, +pushAmount, 360° - pushAmount}.
+        let resolver = IdentityConflictResolver()
+        let pushAmount = 360.0 / 8.0 * 0.4
+
+        // 1. Exact 0° tie: Slot 0 stays 0°, Slot 1 pushes +18°, Slot 2 fans to 342°.
+        let exactZero = resolver.resolve(
+            candidates: [
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 0.0),
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 0.0),
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 0.0),
+                nil, nil, nil, nil, nil,
+            ],
+            usageOrder: [0, 1, 2, 3, 4, 5, 6, 7],
+            n: 8
+        )
+        XCTAssertEqual(IdentityColor.hueDistance(exactZero[0].hue, 0.0), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(IdentityColor.hueDistance(exactZero[1].hue, pushAmount), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(IdentityColor.hueDistance(exactZero[2].hue, 360.0 - pushAmount), 0.0, accuracy: 1e-6)
+
+        // 2. Near-zero seam tie (0°, 359.999999999°, 0°): Slot 1 sits 1e-9 CCW of 0°
+        // so -pushAmount clears 0° by 2e-9 more than +pushAmount → Slot 1 lands at 342°,
+        // and Slot 2 fans to the open +18° side.
+        let seamTie = resolver.resolve(
+            candidates: [
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 0.0),
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 359.999999999),
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 0.0),
+                nil, nil, nil, nil, nil,
+            ],
+            usageOrder: [0, 1, 2, 3, 4, 5, 6, 7],
+            n: 8
+        )
+        XCTAssertEqual(IdentityColor.hueDistance(seamTie[0].hue, 0.0), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(IdentityColor.hueDistance(seamTie[1].hue, 360.0 - pushAmount), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(IdentityColor.hueDistance(seamTie[2].hue, pushAmount), 0.0, accuracy: 1e-6)
+
+        // 3. Reversed seam order (359.999999999°, 0°, 0°) also fans circularly to {0°, 18°, 342°}.
+        let reversedOrder = resolver.resolve(
+            candidates: [
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 359.999999999),
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 0.0),
+                IdentityColor(lightness: 0.65, chroma: 0.20, hue: 0.0),
+                nil, nil, nil, nil, nil,
+            ],
+            usageOrder: [0, 1, 2, 3, 4, 5, 6, 7],
+            n: 8
+        )
+        XCTAssertEqual(IdentityColor.hueDistance(reversedOrder[0].hue, 0.0), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(IdentityColor.hueDistance(reversedOrder[1].hue, pushAmount), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(IdentityColor.hueDistance(reversedOrder[2].hue, 360.0 - pushAmount), 0.0, accuracy: 1e-6)
+    }
+
+    func test_resolver_twoSlotTiePushesClockwise_andFourSlotTieRespectsSinglePushCap() {
+        // N=8 → pushAmount = 18°
+        let tied = IdentityColor(lightness: 0.65, chroma: 0.20, hue: 220)
+        let resolver = IdentityConflictResolver()
+
+        // Regression guard: 2-slot identical tie still deterministically pushes +pushAmount.
+        let twoSlot = resolver.resolve(
+            candidates: [tied, tied, nil, nil, nil, nil, nil, nil],
+            usageOrder: [0, 1, 2, 3, 4, 5, 6, 7],
+            n: 8
+        )
+        XCTAssertEqual(twoSlot[0].hue, 220, accuracy: 0.01)
+        XCTAssertEqual(twoSlot[1].hue, 238, accuracy: 0.01)
+
+        // Regression guard: 4+ tied slots stay capped at one pushAmount per pass (no cascade).
+        let fourSlot = resolver.resolve(
+            candidates: [tied, tied, tied, tied, nil, nil, nil, nil],
+            usageOrder: [0, 1, 2, 3, 4, 5, 6, 7],
+            n: 8
+        )
+        XCTAssertEqual(fourSlot[0].hue, 220, accuracy: 0.01)
+        XCTAssertEqual(fourSlot[1].hue, 238, accuracy: 0.01)
+        XCTAssertEqual(fourSlot[2].hue, 202, accuracy: 0.01)
+        XCTAssertEqual(fourSlot[3].hue, 238, accuracy: 0.01)
+        for idx in 1..<4 {
+            XCTAssertEqual(
+                IdentityColor.hueDistance(fourSlot[idx].hue, 220),
+                18,
+                accuracy: 0.01,
+                "slot \(idx) must move by at most one pushAmount"
+            )
+        }
+    }
+
     func test_resolver_neutralSlotsDoNotParticipateInConflict() {
         // A chroma-0 neutral has no hue identity; it must not trigger pushes
         // for or against itself.

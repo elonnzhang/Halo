@@ -1355,6 +1355,23 @@ public enum WheelKeyRouting {
         )
     }
 
+    /// Returns the summon modifier mask stripped specifically for `Tab`/`⇧Tab`
+    /// profile cycling.
+    ///
+    /// Non-Shift summon modifiers from `sessionSummonModifiers` remain
+    /// strippable across the entire summon session so releasing and re-pressing
+    /// a trigger modifier (such as `⌥`, `⌘`, `⌃`, or `⌥⌘`) inside ALL Launchpad
+    /// keeps cycling cleanly. `.shift` is stripped only when it is actively held
+    /// from the summon chord (`activeHeldModifiers`), so free-hand `⇧Tab` still
+    /// cycles backward (`-1`) even when the summon hotkey includes `⇧` (e.g.
+    /// `⇧⌘Space`).
+    public static func tabSummonModifiers(
+        activeHeldModifiers: HotkeyModifiers,
+        sessionSummonModifiers: HotkeyModifiers
+    ) -> HotkeyModifiers {
+        activeHeldModifiers.union(sessionSummonModifiers.subtracting(.shift))
+    }
+
     /// Removes the active hold-to-summon trigger's modifier flags from a key
     /// event so hold-to-summon users can press `Tab`/`⇧Tab`, `Esc`, arrows,
     /// digits, or `Return` while still holding their summon key (`⌥`, `⌥⌘`,

@@ -161,6 +161,84 @@ final class Wave178ColorPipelineTests: XCTestCase {
         XCTAssertNil(extractRGBA8(extractor, bytes: transparentBytes, width: 10, height: 10))
     }
 
+    // MARK: - Task 405: Chroma-aware upper lightness gate in DominantColorExtractor
+
+    func test_extractor_vividBrightYellowAndNeonLimeOnWhiteCard_extractsBrandHue() throws {
+        let extractor = DominantColorExtractor()
+        let whiteCard: (UInt8, UInt8, UInt8, UInt8) = (0xFA, 0xFA, 0xFA, 255) // #FAFAFA
+        let vividGlyphs: [(name: String, pixel: (UInt8, UInt8, UInt8, UInt8))] = [
+            ("#FFFF00", (0xFF, 0xFF, 0x00, 255)),
+            ("#FFFC00", (0xFF, 0xFC, 0x00, 255)),
+            ("#FFEE00", (0xFF, 0xEE, 0x00, 255)),
+            ("#FFF236", (0xFF, 0xF2, 0x36, 255)),
+            ("#FFF066", (0xFF, 0xF0, 0x66, 255)),
+            ("#CCFF00", (0xCC, 0xFF, 0x00, 255)),
+        ]
+
+        for glyph in vividGlyphs {
+            let bytes = makeRGBA8Buffer(segments: [
+                (whiteCard, 75),
+                (glyph.pixel, 25),
+            ])
+            let extracted = try XCTUnwrap(
+                extractRGBA8(extractor, bytes: bytes, width: 10, height: 10),
+                "Expected non-nil extraction for vivid glyph \(glyph.name) on #FAFAFA card"
+            )
+            let expected = IdentityColor.fromSRGB(
+                r: Double(glyph.pixel.0) / 255.0,
+                g: Double(glyph.pixel.1) / 255.0,
+                b: Double(glyph.pixel.2) / 255.0
+            )
+            XCTAssertLessThanOrEqual(
+                IdentityColor.hueDistance(extracted.hue, expected.hue),
+                3.0,
+                "Vivid glyph \(glyph.name) hue drift exceeded 3°: got \(extracted.hue)°, expected \(expected.hue)°"
+            )
+        }
+    }
+
+    func test_extractor_whiteCreamAndPaleTintedCardBuffers_returnNil() {
+        let extractor = DominantColorExtractor()
+        let paleCards: [(name: String, pixel: (UInt8, UInt8, UInt8, UInt8))] = [
+            ("#FFFFFF", (0xFF, 0xFF, 0xFF, 255)),
+            ("#FAFAFA", (0xFA, 0xFA, 0xFA, 255)),
+            ("#F5F5F7", (0xF5, 0xF5, 0xF7, 255)),
+            ("#FFFDF5", (0xFF, 0xFD, 0xF5, 255)),
+            ("#FFF5CC", (0xFF, 0xF5, 0xCC, 255)),
+            ("#EEF6FF", (0xEE, 0xF6, 0xFF, 255)),
+            ("#FFF0A8", (0xFF, 0xF0, 0xA8, 255)),
+        ]
+
+        for card in paleCards {
+            let bytes = makeRGBA8Buffer(segments: [(card.pixel, 100)])
+            XCTAssertNil(
+                extractRGBA8(extractor, bytes: bytes, width: 10, height: 10),
+                "Solid pale/card buffer \(card.name) must still return nil"
+            )
+        }
+    }
+
+    func test_extractor_brightYellowGlyphOnPaleCreamCard_extractsCleanlyWithoutContamination() throws {
+        let extractor = DominantColorExtractor()
+        let paleCream: (UInt8, UInt8, UInt8, UInt8) = (0xFF, 0xF5, 0xCC, 255) // #FFF5CC
+        let brightYellow: (UInt8, UInt8, UInt8, UInt8) = (0xFF, 0xFC, 0x00, 255) // #FFFC00
+
+        let bytes = makeRGBA8Buffer(segments: [
+            (paleCream, 80),
+            (brightYellow, 20),
+        ])
+        let extracted = try XCTUnwrap(extractRGBA8(extractor, bytes: bytes, width: 10, height: 10))
+        let expected = IdentityColor.fromSRGB(
+            r: Double(brightYellow.0) / 255.0,
+            g: Double(brightYellow.1) / 255.0,
+            b: Double(brightYellow.2) / 255.0
+        )
+
+        XCTAssertEqual(extracted.lightness, expected.lightness, accuracy: 1e-12)
+        XCTAssertEqual(extracted.chroma, expected.chroma, accuracy: 1e-12)
+        XCTAssertEqual(extracted.hue, expected.hue, accuracy: 1e-12)
+    }
+
     // MARK: - Helpers
 
     private func rgba8Pixel(lightness: Double, chroma: Double, hue: Double) -> (UInt8, UInt8, UInt8, UInt8) {

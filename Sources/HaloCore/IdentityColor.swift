@@ -188,11 +188,14 @@ public struct IdentityConflictResolver {
         // Hue-collision push: when two extracted colours land within
         // `conflictThreshold` of each other, the lower-frequency slot's hue is
         // nudged away from the conflicting higher-frequency neighbour by one
-        // `pushAmount` along the shortest circular direction. `lockedOrder`
-        // preserves `usageOrder` iteration so multi-neighbour ties are
-        // deterministic. Capped at one push per pass to prevent the cascading
-        // "green icon → pink" regression covered by
-        // `test_resolver_pushIsCappedAtOnePerPass…`.
+        // `pushAmount` along the shortest circular direction. When the two
+        // hues are tied (`d <= 1e-9`), both ±`pushAmount` candidates are scored
+        // by their minimum hue distance to all already-locked chromatic slots
+        // so 3+ tied slots fan out symmetrically while 2-slot ties keep the
+        // deterministic `+pushAmount` direction. `lockedOrder` preserves
+        // `usageOrder` iteration so multi-neighbour ties are deterministic.
+        // Capped at one push per pass to prevent the cascading "green icon →
+        // pink" regression covered by `test_resolver_pushIsCappedAtOnePerPass…`.
         //
         // Neutral (chroma 0) slots have no hue identity, so they don't push
         // and aren't pushed against.
@@ -209,8 +212,22 @@ public struct IdentityConflictResolver {
             for previous in lockedOrder where resolved[previous].chroma > 0 {
                 let d = IdentityColor.hueDistance(resolved[slot].hue, resolved[previous].hue)
                 if d < conflictThreshold {
-                    let delta = IdentityColor.wrapHue(resolved[slot].hue - resolved[previous].hue)
-                    let signedPush = (delta == 0 || delta <= 180.0) ? pushAmount : -pushAmount
+                    let signedPush: Double
+                    if d <= 1e-9 {
+                        let plus = IdentityColor.wrapHue(resolved[slot].hue + pushAmount)
+                        let minus = IdentityColor.wrapHue(resolved[slot].hue - pushAmount)
+                        var plusMinDist = Double.infinity
+                        var minusMinDist = Double.infinity
+                        for lockedSlot in lockedOrder where resolved[lockedSlot].chroma > 0 {
+                            let lockedHue = resolved[lockedSlot].hue
+                            plusMinDist = min(plusMinDist, IdentityColor.hueDistance(plus, lockedHue))
+                            minusMinDist = min(minusMinDist, IdentityColor.hueDistance(minus, lockedHue))
+                        }
+                        signedPush = (minusMinDist > plusMinDist + 1e-9) ? -pushAmount : pushAmount
+                    } else {
+                        let delta = IdentityColor.wrapHue(resolved[slot].hue - resolved[previous].hue)
+                        signedPush = (delta <= 180.0) ? pushAmount : -pushAmount
+                    }
                     let pushedHue = IdentityColor.wrapHue(resolved[slot].hue + signedPush)
                     resolved[slot] = IdentityColor(
                         lightness: resolved[slot].lightness,
