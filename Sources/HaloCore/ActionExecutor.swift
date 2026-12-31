@@ -223,6 +223,25 @@ public struct ActionExecutor: Sendable {
                 guard (1...65535).contains(port) else { return nil }
             } else if components.rangeOfPort != nil {
                 return nil
+            } else {
+                let afterAuthorityPrefix = afterScheme.dropFirst(2)
+                let authorityEnd = afterAuthorityPrefix.firstIndex {
+                    $0 == "/" || $0 == "?" || $0 == "#"
+                } ?? afterAuthorityPrefix.endIndex
+                let authority = afterAuthorityPrefix[..<authorityEnd]
+                let hostPort: Substring
+                if let atIndex = authority.lastIndex(of: "@") {
+                    hostPort = authority[authority.index(after: atIndex)...]
+                } else {
+                    hostPort = authority
+                }
+                if hostPort.hasPrefix("[") {
+                    guard let closeBracket = hostPort.firstIndex(of: "]") else { return nil }
+                    let afterBracket = hostPort[hostPort.index(after: closeBracket)...]
+                    guard afterBracket.isEmpty else { return nil }
+                } else if hostPort.contains(":") {
+                    return nil
+                }
             }
             return url
         }

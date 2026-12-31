@@ -468,9 +468,13 @@ public enum AppIconResolver {
 
     private static let negativeConfigLock = OSAllocatedUnfairLock(initialState: NegativeCacheConfig())
 
-    private static func normalizedBundleID(_ bundleID: String) -> String? {
+    private static func trimmedBundleID(_ bundleID: String) -> String? {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func cacheKey(forTrimmedBundleID trimmed: String) -> String {
+        trimmed.lowercased()
     }
 
     private static func validatedExplicitURL(_ url: URL?) -> URL? {
@@ -494,7 +498,10 @@ public enum AppIconResolver {
         return false
     }
 
-    private static func resolveApplicationURL(forKey key: String) -> URL? {
+    private static func resolveApplicationURL(
+        forTrimmedBundleID trimmed: String,
+        cacheKey key: String
+    ) -> URL? {
         let (ttl, clock, resolver) = negativeConfigLock.withLock { config in
             (config.ttl, config.clock, config.urlResolver)
         }
@@ -504,7 +511,7 @@ public enum AppIconResolver {
         }
         let missingEpoch = missingCache.beginLoad(forKey: key)
         defer { missingCache.endLoad(forKey: key) }
-        guard let url = resolver(key) else {
+        guard let url = resolver(trimmed) else {
             let expiresAt = now + ttl
             if ttl.isFinite, ttl > 0, now.isFinite, expiresAt.isFinite {
                 missingCache.setValue(expiresAt, forKey: key, ifEpoch: missingEpoch)
@@ -534,7 +541,7 @@ public enum AppIconResolver {
     /// LaunchServices so relocated or unregistered running apps are still
     /// recognized. Does not consult or write `missingCache`.
     public static func liveApplicationURL(for bundleID: String) -> URL? {
-        guard let trimmed = normalizedBundleID(bundleID) else { return nil }
+        guard let trimmed = trimmedBundleID(bundleID) else { return nil }
         return resolvedApplicationURL(
             runningURL: NSRunningApplication.haloLiveInstance(forBundleID: trimmed)?.bundleURL,
             workspaceURL: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: trimmed) }
@@ -545,8 +552,11 @@ public enum AppIconResolver {
     /// negative cache so name and icon lookups never redundantly storm
     /// LaunchServices XPC for uninstalled apps.
     public static func applicationURL(for bundleID: String) -> URL? {
-        guard let key = normalizedBundleID(bundleID) else { return nil }
-        return resolveApplicationURL(forKey: key)
+        guard let trimmed = trimmedBundleID(bundleID) else { return nil }
+        return resolveApplicationURL(
+            forTrimmedBundleID: trimmed,
+            cacheKey: cacheKey(forTrimmedBundleID: trimmed)
+        )
     }
 
     /// Resolve an application bundle's human-facing display name from its
@@ -631,15 +641,16 @@ public enum AppIconResolver {
     /// Clear any cached negative lookup for `bundleID` (for example when an
     /// application launches or is newly installed).
     public static func invalidateMissing(for bundleID: String) {
-        guard let key = normalizedBundleID(bundleID) else { return }
-        missingCache.removeValue(forKey: key)
+        guard let trimmed = trimmedBundleID(bundleID) else { return }
+        missingCache.removeValue(forKey: cacheKey(forTrimmedBundleID: trimmed))
     }
 
     /// Evict cached `NSImage`, pre-decoded `CGImage`, and negative lookup
     /// entries for `bundleID` so a reinstalled or updated application decodes
     /// its fresh icon instead of reusing stale bitmaps.
     public static func invalidateIcon(for bundleID: String) {
-        guard let key = normalizedBundleID(bundleID) else { return }
+        guard let trimmed = trimmedBundleID(bundleID) else { return }
+        let key = cacheKey(forTrimmedBundleID: trimmed)
         cache.removeValue(forKey: key)
         cgCache.removeValue(forKey: key)
         missingCache.removeValue(forKey: key)
@@ -647,17 +658,18 @@ public enum AppIconResolver {
 
     /// Non-blocking `NSImage` cache lookup with zero LaunchServices or disk I/O.
     public static func cachedIcon(for bundleID: String) -> NSImage? {
-        guard let key = normalizedBundleID(bundleID) else { return nil }
-        return cache.value(forKey: key)
+        guard let trimmed = trimmedBundleID(bundleID) else { return nil }
+        return cache.value(forKey: cacheKey(forTrimmedBundleID: trimmed))
     }
 
     public static func icon(for bundleID: String) -> NSImage? {
-        guard let key = normalizedBundleID(bundleID) else { return nil }
+        guard let trimmed = trimmedBundleID(bundleID) else { return nil }
+        let key = cacheKey(forTrimmedBundleID: trimmed)
         if let cached = cache.value(forKey: key) {
             return cached
         }
         let iconEpoch = cache.epoch(forKey: key)
-        guard let url = resolveApplicationURL(forKey: key)
+        guard let url = resolveApplicationURL(forTrimmedBundleID: trimmed, cacheKey: key)
         else { return nil }
         let image = NSWorkspace.shared.icon(forFile: url.path)
         return cache.getOrInsert(image, forKey: key, ifEpoch: iconEpoch)
@@ -679,7 +691,8 @@ public enum AppIconResolver {
     /// views draw from `cache`, and stale writebacks across concurrent
     /// invalidations.
     public static func cgIcon(for bundleID: String, url: URL? = nil) -> CGImage? {
-        guard let key = normalizedBundleID(bundleID) else { return nil }
+        guard let trimmed = trimmedBundleID(bundleID) else { return nil }
+        let key = cacheKey(forTrimmedBundleID: trimmed)
         if let cached = cgCache.value(forKey: key) {
             return cached
         }
@@ -689,7 +702,10 @@ public enum AppIconResolver {
         if let explicitURL = validatedExplicitURL(url) {
             resolvedURL = explicitURL
         } else {
-            guard let discoveredURL = resolveApplicationURL(forKey: key) else { return nil }
+            guard let discoveredURL = resolveApplicationURL(
+                forTrimmedBundleID: trimmed,
+                cacheKey: key
+            ) else { return nil }
             resolvedURL = discoveredURL
         }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
@@ -709,8 +725,8 @@ public enum AppIconResolver {
 
     /// Non-blocking cache lookup for rendering hot paths.
     public static func cachedCGIcon(for bundleID: String) -> CGImage? {
-        guard let key = normalizedBundleID(bundleID) else { return nil }
-        return cgCache.value(forKey: key)
+        guard let trimmed = trimmedBundleID(bundleID) else { return nil }
+        return cgCache.value(forKey: cacheKey(forTrimmedBundleID: trimmed))
     }
 
     public static func frontmostIcon() -> NSImage? {
@@ -722,14 +738,18 @@ public enum AppIconResolver {
 
     /// Warm the `NSImage` cache off-main without rasterizing 160×160 `CGImage` bitmaps.
     public static func prefetchIcon(bundleID: String, url: URL? = nil) {
-        guard let key = normalizedBundleID(bundleID) else { return }
+        guard let trimmed = trimmedBundleID(bundleID) else { return }
+        let key = cacheKey(forTrimmedBundleID: trimmed)
         if cache.value(forKey: key) != nil { return }
         let iconEpoch = cache.epoch(forKey: key)
         let resolvedURL: URL
         if let explicitURL = validatedExplicitURL(url) {
             resolvedURL = explicitURL
         } else {
-            guard let discoveredURL = resolveApplicationURL(forKey: key) else { return }
+            guard let discoveredURL = resolveApplicationURL(
+                forTrimmedBundleID: trimmed,
+                cacheKey: key
+            ) else { return }
             resolvedURL = discoveredURL
         }
         let loaded = NSWorkspace.shared.icon(forFile: resolvedURL.path)
@@ -836,9 +856,9 @@ public enum AppIconResolver {
     }
 
     internal static func _isMissingCachedForTests(_ bundleID: String) -> Bool {
-        guard let key = normalizedBundleID(bundleID) else { return false }
+        guard let trimmed = trimmedBundleID(bundleID) else { return false }
         let clock = negativeConfigLock.withLock { $0.clock }
-        return isMissingCached(key, now: clock())
+        return isMissingCached(cacheKey(forTrimmedBundleID: trimmed), now: clock())
     }
 
     internal static func _missingCacheCountLimit() -> Int { missingCache.countLimit }

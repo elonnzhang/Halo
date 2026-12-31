@@ -1017,6 +1017,7 @@ public enum DiagnosticLogParser {
         guard let levelClose = line[levelStart...].firstIndex(of: "]") else { return nil }
         let rawLevel = String(line[levelStart..<levelClose])
         let level = DiagnosticLogLevel(rawLevelString: rawLevel)
+        guard level != .unknown else { return nil }
 
         // 3. ` [<category>]`
         let afterLevelClose = line.index(after: levelClose)
@@ -1026,6 +1027,7 @@ public enum DiagnosticLogParser {
         let catStart = line.index(after: catOpen)
         guard let catClose = line[catStart...].firstIndex(of: "]") else { return nil }
         let category = String(line[catStart..<catClose]).trimmingCharacters(in: .whitespaces)
+        guard !category.isEmpty else { return nil }
 
         // 4. Optional ` <message>`
         let afterCatClose = line.index(after: catClose)

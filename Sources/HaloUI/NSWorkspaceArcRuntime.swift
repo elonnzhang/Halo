@@ -46,6 +46,125 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
         return ids
     }
 
+    /// Pure candidate-matching helper mirroring `matchingRunningApplications(forTrimmedBundleID:)`:
+    /// trims `bundleID`, returns `[]` when blank, prefers exact-case matches when at least one
+    /// live non-prohibited exact-case candidate exists, and otherwise falls back to case-insensitive
+    /// matching across `candidates`, skipping `nil` or blank candidate bundle IDs.
+    internal static func matchingRunningCandidates(
+        forBundleID bundleID: String,
+        in candidates: [LiveRunningCandidate]
+    ) -> [LiveRunningCandidate] {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let exact = candidates.filter { $0.bundleIdentifier == trimmed }
+        if exact.contains(where: {
+            !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy != .prohibited
+        }) {
+            return exact
+        }
+        return candidates.filter { candidate in
+            guard let raw = candidate.bundleIdentifier else { return false }
+            let candidateID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !candidateID.isEmpty
+                && candidateID.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+    }
+
+    /// Composes `matchingRunningCandidates(forBundleID:in:)` with `selectTargets(...)`
+    /// so bundle-ID case-folding, self-exclusion, termination/PID filtering, and
+    /// `.regular > .accessory > .prohibited` priority are deterministically testable.
+    internal static func selectTargets(
+        forBundleID bundleID: String,
+        in candidates: [LiveRunningCandidate],
+        selfBundleID: String?,
+        selfPID: pid_t? = nil
+    ) -> [LiveRunningCandidate] {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let matched = matchingRunningCandidates(forBundleID: trimmed, in: candidates)
+        guard !matched.isEmpty else { return [] }
+        let processCandidates = matched.map {
+            ArcProcessCandidate(
+                processIdentifier: $0.processIdentifier,
+                isTerminated: $0.isTerminated,
+                activationPolicy: $0.activationPolicy
+            )
+        }
+        let selected = selectTargets(
+            bundleID: trimmed,
+            selfBundleID: selfBundleID,
+            selfPID: selfPID,
+            candidates: processCandidates
+        )
+        guard !selected.isEmpty else { return [] }
+        var remaining = matched
+        var result: [LiveRunningCandidate] = []
+        result.reserveCapacity(selected.count)
+        for target in selected {
+            if let index = remaining.firstIndex(where: {
+                $0.processIdentifier == target.processIdentifier
+                    && $0.isTerminated == target.isTerminated
+                    && $0.activationPolicy == target.activationPolicy
+            }) {
+                result.append(remaining.remove(at: index))
+            }
+        }
+        return result
+    }
+
+    /// Composes `matchingRunningCandidates(forBundleID:in:)` with
+    /// `selectLiveRunningTarget(bundleID:candidates:)` for deterministic testing
+    /// of case-insensitive live-instance lookup.
+    internal static func selectLiveRunningTarget(
+        forBundleID bundleID: String,
+        in candidates: [LiveRunningCandidate]
+    ) -> LiveRunningCandidate? {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let matched = matchingRunningCandidates(forBundleID: trimmed, in: candidates)
+        guard !matched.isEmpty else { return nil }
+        let processCandidates = matched.map {
+            ArcProcessCandidate(
+                processIdentifier: $0.processIdentifier,
+                isTerminated: $0.isTerminated,
+                activationPolicy: $0.activationPolicy
+            )
+        }
+        guard let selected = selectLiveRunningTarget(
+            bundleID: trimmed,
+            candidates: processCandidates
+        ) else {
+            return nil
+        }
+        return matched.first(where: {
+            $0.processIdentifier == selected.processIdentifier
+                && $0.isTerminated == selected.isTerminated
+                && $0.activationPolicy == selected.activationPolicy
+        })
+    }
+
+    /// Resolves running `NSRunningApplication` instances matching `trimmed`
+    /// (assumed trimmed). Tries AppKit's exact-case fast path first and falls
+    /// back to a case-insensitive scan of `NSWorkspace.shared.runningApplications`
+    /// when no live non-prohibited exact-case match exists.
+    internal static func matchingRunningApplications(
+        forTrimmedBundleID trimmed: String
+    ) -> [NSRunningApplication] {
+        guard !trimmed.isEmpty else { return [] }
+        let exact = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed)
+        if exact.contains(where: {
+            !$0.isTerminated && $0.processIdentifier > 0 && $0.activationPolicy != .prohibited
+        }) {
+            return exact
+        }
+        return NSWorkspace.shared.runningApplications.filter { app in
+            guard let raw = app.bundleIdentifier else { return false }
+            let candidateID = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !candidateID.isEmpty
+                && candidateID.caseInsensitiveCompare(trimmed) == .orderedSame
+        }
+    }
+
     /// Selects Action Arc target processes for `bundleID`:
     /// - Rejects blank targets and Halo's own bundle ID (case-insensitively).
     /// - Excludes Halo's own process (`selfPID > 0 && candidate.processIdentifier == selfPID`),
@@ -161,7 +280,7 @@ public struct NSWorkspaceArcRuntime: ArcRuntime {
            trimmed.caseInsensitiveCompare(selfID) == .orderedSame {
             return []
         }
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed)
+        let running = matchingRunningApplications(forTrimmedBundleID: trimmed)
         guard !running.isEmpty else { return [] }
         let candidates = running.map {
             ArcProcessCandidate(
@@ -200,7 +319,7 @@ extension NSRunningApplication {
     public static func haloLiveInstance(forBundleID bundleID: String) -> NSRunningApplication? {
         let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: trimmed)
+        let running = NSWorkspaceArcRuntime.matchingRunningApplications(forTrimmedBundleID: trimmed)
         guard !running.isEmpty else { return nil }
         let candidates = running.map {
             NSWorkspaceArcRuntime.ArcProcessCandidate(
