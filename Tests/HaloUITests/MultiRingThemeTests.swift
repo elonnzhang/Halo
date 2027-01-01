@@ -420,19 +420,26 @@ final class MultiRingThemeTests: XCTestCase {
                             }
 
                             // Verify points strictly inside inner/outer neighboring rings are NOT contained.
+                            // Probe slightly off the blade centerline (±0.02 rad, well inside every
+                            // sector's ±15°..±22.5° wedge) so macOS 26 CoreGraphics's horizontal
+                            // scanline ray-cast on 3/9 o'clock sectors does not hit the exact
+                            // `sample == 0` polyline tip vertex degeneracy.
                             let angle = 2 * .pi / Double(ring.count) * Double(localIndex)
                             let tooInnerR = ring.innerRadius - 1.5
                             let tooOuterR = ring.outerRadius + 1.5
-                            let innerProbe = CGPoint(
-                                x: center.x + sin(angle) * tooInnerR,
-                                y: center.y - cos(angle) * tooInnerR
-                            )
-                            let outerProbe = CGPoint(
-                                x: center.x + sin(angle) * tooOuterR,
-                                y: center.y - cos(angle) * tooOuterR
-                            )
-                            XCTAssertFalse(path.contains(innerProbe), "\(shape) spilled past innerRadius")
-                            XCTAssertFalse(path.contains(outerProbe), "\(shape) spilled past outerRadius")
+                            for offset in [-0.02, 0.02] {
+                                let probeAngle = angle + offset
+                                let innerProbe = CGPoint(
+                                    x: center.x + sin(probeAngle) * tooInnerR,
+                                    y: center.y - cos(probeAngle) * tooInnerR
+                                )
+                                let outerProbe = CGPoint(
+                                    x: center.x + sin(probeAngle) * tooOuterR,
+                                    y: center.y - cos(probeAngle) * tooOuterR
+                                )
+                                XCTAssertFalse(path.contains(innerProbe), "\(shape) spilled past innerRadius")
+                                XCTAssertFalse(path.contains(outerProbe), "\(shape) spilled past outerRadius")
+                            }
                         }
                     }
                 }

@@ -1093,7 +1093,7 @@ final class VisualContactSheetTests: XCTestCase {
             let hcNormalGridState = makeWave33HoneycombState()
             let gridNormalView = ZStack {
                 SyntheticBackdropView(style: mode.backdrop)
-                HoneycombGridView(state: hcNormalGridState)
+                HoneycombGridView(state: hcNormalGridState, reduceTransparencyOverride: false)
             }
             .frame(width: standardCanvas, height: standardCanvas)
             .clipped()
@@ -1114,7 +1114,7 @@ final class VisualContactSheetTests: XCTestCase {
             let hcHighGridState = makeWave33HoneycombState()
             let gridHCView = ZStack {
                 SyntheticBackdropView(style: mode.backdrop)
-                HoneycombGridView(state: hcHighGridState)
+                HoneycombGridView(state: hcHighGridState, reduceTransparencyOverride: false)
             }
             .frame(width: standardCanvas, height: standardCanvas)
             .clipped()
@@ -2808,7 +2808,7 @@ final class VisualContactSheetTests: XCTestCase {
                     AppConstellationView(nodes: VisualContactSheetTests.makeConstellationNodes())
                         .frame(width: canvasSide - 60, height: canvasSide * 0.62)
                 } else {
-                    RadialView(state: state)
+                    RadialView(state: state, reduceTransparencyOverride: false)
                 }
             }
             .frame(width: canvasSide, height: canvasSide)

@@ -256,6 +256,7 @@ final class HoneycombLensGeometryTests: XCTestCase {
     func testDirectHitTestAndAnimatedSearchReflow() {
         let state = GridState()
         let lens = state.lens
+        lens.reduceMotionOverride = false
         let ids = (0..<19).map { "app.\($0)" }
         lens.sync(ids: ids, metrics: m)
 
