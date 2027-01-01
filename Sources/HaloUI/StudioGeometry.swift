@@ -517,7 +517,7 @@ public enum StudioGeometry {
         let spanY = bounds.height - size.height
         let corners: [(Double, Double)] = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
 
-        var best: (rect: CGRect, dist: CGFloat)?
+        var best: (rect: CGRect, dist: Double)?
         for (cx, cy) in corners {
             let rect = CGRect(
                 x: bounds.minX + spanX * cx,

@@ -748,7 +748,7 @@ public enum ActionArcGeometry {
         )
         let hitR = chipDiameter / 2 + hitPadding
         let hitR2 = hitR * hitR
-        var best: (idx: Int, d2: CGFloat)?
+        var best: (idx: Int, d2: Double)?
         forEachChipAngleOffset(forChipCount: chipCount, radius: r) { i, offset in
             let a = baseAngle + offset
             let dx = (cos(a) * r + shift.x) - point.x
