@@ -78,6 +78,15 @@ public struct StudioHistory<Value: Equatable & Sendable>: Equatable, Sendable {
         return true
     }
 
+    /// Removes the most recent redo snapshot when it equals `current`,
+    /// preventing no-op redo entries after an in-place theme normalization or settle.
+    @discardableResult
+    public mutating func discardRedoTopIfEqual(to current: Value) -> Bool {
+        guard future.last == current else { return false }
+        future.removeLast()
+        return true
+    }
+
     /// Resets both undo and redo stacks to empty.
     public mutating func clear() {
         past.removeAll()

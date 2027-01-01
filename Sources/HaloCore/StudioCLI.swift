@@ -535,16 +535,21 @@ public enum StudioCLI {
         // symlink, FIFO, or non-regular output file instead of following or falling back.
         let rawPayload: Data
         if caps.hasOutputLastMessage {
+            let outputFileData: Data?
             switch try readBoundedRegularFile(
                 at: workspace.outputFile,
                 maxBytes: config.maxStdoutBytes,
                 invalidFileError: .invalidJSONOutput
             ) {
-            case .data(let fileData) where !fileData.isEmpty:
-                rawPayload = fileData
-            case .data, .missing:
-                rawPayload = outcome.stdout
+            case .data(let fileData):
+                outputFileData = fileData
+            case .missing:
+                outputFileData = nil
             }
+            rawPayload = selectCodexOutputPayload(
+                outputFileData: outputFileData,
+                stdout: outcome.stdout
+            )
         } else {
             rawPayload = outcome.stdout
         }
@@ -1505,6 +1510,25 @@ public enum StudioCLI {
             if !trimmed.isEmpty { return String(trimmed.prefix(64)) }
         }
         return nil
+    }
+
+    /// Selects between the `-o` last-message file and `stdout` for `codex exec`.
+    /// Falls back to `stdout` when `-o` is missing, empty, or valid UTF-8
+    /// containing only whitespace/newlines (e.g. a trailing `"\n"`).
+    /// Non-UTF-8 or non-blank file payloads are preserved so forged or
+    /// malformed `-o` output still fails closed in `extractValidatedJSONData`.
+    internal static func selectCodexOutputPayload(
+        outputFileData: Data?,
+        stdout: Data
+    ) -> Data {
+        guard let fileData = outputFileData, !fileData.isEmpty else {
+            return stdout
+        }
+        if let text = String(data: fileData, encoding: .utf8),
+           text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return stdout
+        }
+        return fileData
     }
 
     internal static func extractValidatedJSONData(from raw: Data, maxBytes: Int) throws -> Data {

@@ -483,7 +483,9 @@ public struct StudioDraft: Sendable {
     public mutating func replaceCurrentWithoutHistory(_ next: StudioTheme) -> Bool {
         theme = next
         continuousKey = nil
-        return history.discardTopIfEqual(to: theme)
+        let discardedUndo = history.discardTopIfEqual(to: theme)
+        _ = history.discardRedoTopIfEqual(to: theme)
+        return discardedUndo
     }
 
     public mutating func undo() {
@@ -501,5 +503,13 @@ public struct StudioDraft: Sendable {
     public mutating func markApplied() {
         endGesture()
         applied = theme
+    }
+
+    public mutating func replaceThemeAndMarkApplied(_ next: StudioTheme) {
+        endGesture()
+        theme = next
+        applied = next
+        _ = history.discardTopIfEqual(to: theme)
+        _ = history.discardRedoTopIfEqual(to: theme)
     }
 }

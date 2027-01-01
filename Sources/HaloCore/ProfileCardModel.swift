@@ -902,7 +902,9 @@ public struct ProfileCardModel: Equatable, Sendable {
             }
             return allValidIdentifierSegments && commonReverseDNSTLDs.contains(first.lowercased())
         }
-        return first.allSatisfy { $0.isASCII && $0.isLowercase } && commonReverseDNSTLDs.contains(first)
+        return first.allSatisfy { $0.isASCII && $0.isLowercase }
+            && commonReverseDNSTLDs.contains(first)
+            && parts[1].lowercased() != "app"
     }
 
     private static func lastReverseDNSComponent(from identifier: String) -> String {

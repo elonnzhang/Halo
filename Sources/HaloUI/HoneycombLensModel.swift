@@ -1096,6 +1096,7 @@ public final class HoneycombLensModel: ObservableObject {
     /// when Reduce Motion becomes active mid-flight (zero `@Published` writes
     /// so it stays safe to call inside `advance(dt:)`).
     private func settleActiveMotionForReduceMotion() {
+        let wasPinching = isPinching
         cancelActivePinchIdle()
         isPinching = false
 
@@ -1145,6 +1146,15 @@ public final class HoneycombLensModel: ObservableObject {
         hoverBlend = desiredHoverBlend
         if hoverBlend == 0 { lastHoveredID = nil }
         notePanOverscrollIfNeeded()
+
+        if zoomBadgePercent != nil && (wasPinching || zoomBadgeTask == nil) {
+            let settledZoom = zoom
+            zoomBadgeTask?.cancel()
+            zoomBadgeTask = Task { @MainActor [weak self] in
+                guard !Task.isCancelled, let self, !self.isPinching else { return }
+                self.bumpZoomBadge(target: settledZoom)
+            }
+        }
     }
 
     private func wakeDisplay() {
