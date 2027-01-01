@@ -662,7 +662,7 @@ private struct StudioEditor: View {
             isToolSheetPresented: model.toolSheet
         )
         return HStack(spacing: 12) {
-            Picker("Profile", selection: Binding(get: { model.profileID }, set: model.selectProfile)) {
+            Picker("Profile", selection: Binding(get: { model.profileID }, set: { model.selectProfile($0) })) {
                 ForEach(prefs.profiles) { profile in Text(profile.name).tag(profile.id) }
             }
             .frame(maxWidth: 230, alignment: .leading).disabled(!model.canSelectProfile)
