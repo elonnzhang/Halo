@@ -10,7 +10,7 @@ Single, self-contained macOS app. **No Accessibility permission** required for t
 ![Halo](./attachment/launcher.png)
 ## Status
 
-**v1.3.0** (2026-12-29) — watchOS Launchpad ALL grid (curved-bezel plateau, 120 Hz Metal `Canvas`, free inertial & two-finger trackpad pan, Digital Crown pinch/wheel zoom, identity-color glow, running dots, fuzzy/acronym search), Halo Studio per-profile themes, auto-switch profiles by frontmost app, shareable profile visual cards, interactive Practice Arena, `.haloprofile` export/import, Config Doctor, 7-day Ranking Insights & Activity Log viewer, focus-aware menu bar quick exclude, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor with `SMAppService` Login Item, and full Liquid Glass on macOS 26.
+**v1.4.0** (2027-01-01) — Reliability, visual polish, and international-input hardening across the entire launcher (3,069 automated tests): end-to-end case-insensitive Bundle ID parity across Wheel, ALL Launchpad, Action Arc, Practice Arena, Halo Studio, Settings, Config Doctor, and `.haloprofile` import/export; hold-to-summon `⇧` stripping on ALL scroll/zoom and full international keyboard support (JIS, Swiss, German QWERTZ, French AZERTY, Czech, Dvorak, Numpad, ISO `§`); title-tracked & proximity-matched Action Arc window switching with commit guards; WCAG AA/AAA Share Card & Reduce Transparency material upgrades; perceptual OKLCH Studio Theme Forge gamut mapping, net-diff layer reporting, and glitch-free Undo/Redo; plus watchOS Launchpad ALL grid, Halo Studio, auto-switch profiles, Practice Arena, Config Doctor, [PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) Accessibility guide, macOS 13+ floor, and full Liquid Glass on macOS 26.
 
 ## Install
 

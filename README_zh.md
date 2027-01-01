@@ -11,7 +11,7 @@
 
 ## 状态
 
-**v1.3.0**（2026-12-29）—— watchOS Launchpad 风格 ALL 网格（曲面边界平台、120 Hz Metal `Canvas` 渲染、自由惯性与双指触控板平移、Digital Crown 捏合/滚轮连续缩放、身份色光晕、运行绿点、首字母缩写与模糊搜索）、Halo Studio 场景主题工作台、按前台应用自动切换场景、可分享场景视觉卡片、互动式练习场（Practice Arena）、`.haloprofile` 导出导入、Config Doctor 配置诊断、7 天排序洞察与活动日志查看器、前台感知菜单栏一键排除、[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 辅助功能引导、macOS 13+ 最低系统要求与 `SMAppService` 登录项、以及 macOS 26 完整 Liquid Glass。
+**v1.4.0**（2027-01-01）—— 全链路可靠性、视觉打磨与多国键盘输入深化（3,069 项自动化测试全绿）：Wheel、ALL Launchpad、Action Arc、Practice Arena、Halo Studio、Settings、Config Doctor 与 `.haloprofile` 导入导出全链路 Bundle ID 大小写一致性；ALL 滚轮与缩放自动剥离按住中的呼出 `⇧` 并完整支持多国键盘布局（JIS、瑞士、德语 QWERTZ、法语 AZERTY、捷克、Dvorak、数字小键盘、ISO `§`）；Action Arc 同应用窗口胶囊基于标题追踪与就近匹配并增加提交防护；分享卡片与「降低透明度」WCAG AA/AAA 对比度升级；Halo Studio 感知 OKLCH 色域映射、净变更图层统计与无空转 Undo/Redo；同时延续 watchOS Launchpad ALL 网格、Halo Studio、场景自动切换、互动式练习场、Config Doctor、[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) 辅助功能引导、macOS 13+ 与 macOS 26 完整 Liquid Glass。
 
 ## 安装
 

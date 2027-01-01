@@ -4,6 +4,8 @@ All notable changes to Halo.
 
 ## [Unreleased]
 
+## [1.4.0] — 2027-01-01
+
 ### Launcher, Liquid Glass & Reliability
 
 - **Studio Undo/Redo stack pruning on Apply/settle, Reduce Motion pinch zoom-badge recovery, lowercase `.app` Share Card stem preservation & whitespace-only `codex -o` `stdout` fallback**: Added `StudioHistory.discardRedoTopIfEqual(to:)` (`StudioHistory`), `StudioDraft.replaceThemeAndMarkApplied(_:)` (`StudioTheme`), and matching pruning in `StudioDraft.replaceCurrentWithoutHistory(_:)` and `StudioModel.Draft` (`StudioModel`) so Apply-time stale-picture cleanup or in-place settlements prune duplicate top Undo/Redo entries without leaving no-op `⌘Z`/`⌘⇧Z` steps while preserving `discardedUndo` return semantics; updated `HoneycombLensModel.settleActiveMotionForReduceMotion()` (`HoneycombLensModel`) to schedule a deferred `@MainActor` `zoomBadgeTask` when Reduce Motion interrupts an active pinch, refreshing `zoomBadgePercent` to the clamped zoom and restoring the 850 ms auto-hide timer while preserving zero synchronous `@Published` writes inside `advance(dt:)`; updated `ProfileCardModel.looksLikeReverseDNS(_:)` (`ProfileCardModel`) to exclude 2-segment `.app` bundle filenames (`parts[1].lowercased() != "app"`) so `"studio.app"`, `"cloud.app"`, `"dev.app"`, and `"design.app"` resolve to their stem instead of `"app"`; and added `StudioCLI.selectCodexOutputPayload(outputFileData:stdout:)` (`StudioCLI`) so `codex exec -o` files containing only whitespace/newlines fall back to `stdout` while keeping symlinks, FIFOs, oversized files, invalid UTF-8, and non-blank malformed JSON strictly fail-closed.
